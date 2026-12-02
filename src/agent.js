@@ -69,7 +69,7 @@ const { createBatchVerifications } = require('./routes/batch-eligibility');
 const { getWeeklyReport } = require('./routes/clinics');
 const { composeDigest, renderDigestEmail } = require('./digest');
 
-const GEMINI_MODELS = ['gemini-2.0-flash-001', 'gemini-1.5-flash', 'gemini-2.5-flash'];
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 const GEMINI_TIMEOUT_MS = 20000;
 
 function geminiUrl(model) {
@@ -539,11 +539,14 @@ function geminiConfigured() {
  * back to the data-grounded answer. No API call is ever made without
  * a key, and tests stub global fetch.
  *
- * Model fallback: the unversioned alias `gemini-2.0-flash` returns
- * 404 ("model not found") for some API keys/projects under v1beta,
- * even with a valid key and the API enabled — so we try the versioned
- * model names in order and use the first one that answers. One shared
- * 20s timeout covers all attempts.
+ * Model fallback: Google retires model names — the 1.5/2.0/2.5-flash
+ * names all return 404 ("model not found") for this key under v1beta
+ * even with a valid key and the API enabled — so we try the models
+ * that actually exist for the account, in order, and use the first one
+ * that answers. (Verified 2 Dec 2026 via the AI Studio model picker:
+ * gemini-3.8-flash, gemini-4-hydrogen and gemini-3.5-flash-lite are
+ * the free-tier text models.) One shared 20s timeout covers all
+ * attempts.
  */
 async function geminiChat({ message, facts, lang }) {
   const key = process.env.GEMINI_API_KEY;

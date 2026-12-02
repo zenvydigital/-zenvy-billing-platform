@@ -97,7 +97,7 @@ async function main() {
       if (geminiMode === 'fail') {
         return { ok: false, status: 500, json: async () => ({ error: { message: 'mock Gemini failure' } }) };
       }
-      if (geminiMode === 'fail-first' && u.includes('gemini-2.0-flash-001')) {
+      if (geminiMode === 'fail-first' && u.includes('gemini-3.8-flash')) {
         return { ok: false, status: 404, json: async () => ({ error: { message: 'mock model not found' } }) };
       }
       return {
@@ -375,8 +375,8 @@ async function main() {
     && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.');
   check('model fallback tried the first model then the next one',
     geminiCalls.length === geminiBeforeFirst + 2
-    && geminiCalls[geminiBeforeFirst].url.includes('gemini-2.0-flash-001')
-    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-1.5-flash'));
+    && geminiCalls[geminiBeforeFirst].url.includes('gemini-3.8-flash')
+    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-4-hydrogen'));
   geminiMode = 'ok';
   delete process.env.GEMINI_API_KEY;
 
