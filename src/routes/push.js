@@ -17,6 +17,11 @@
  *
  * Server push uses the `web-push` library (payload encryption is
  * part of the Web Push protocol — a raw HTTP POST cannot do it).
+ * web-push v4 is ESM-only: a top-level require() of it crashes the
+ * server on runtimes without require(esm) — Vercel's Node 26 function
+ * runtime rejects it with ERR_REQUIRE_ESM at startup and every
+ * request 500s. So it is loaded LAZILY with dynamic import(), only
+ * inside the send paths, never at require time (see loadWebPush).
  * The VAPID keys come from env (VAPID_PUBLIC_KEY /
  * VAPID_PRIVATE_KEY, see .env.example + scripts/generate-vapid.js)
  * and are read at send time, never invented or stored in code. If
@@ -33,11 +38,28 @@
  */
 
 const express = require('express');
-const webPush = require('web-push');
 const { query } = require('../db');
 const { ApiError } = require('../util');
 const { requireAuth, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+
+/**
+ * Lazy web-push loader. web-push v4 is ESM-only, so require('web-push')
+ * at module load crashes the server on runtimes without require(esm)
+ * (Vercel's Node 26 function runtime: ERR_REQUIRE_ESM at startup,
+ * every request 500s). Dynamic import() works in all CommonJS modules
+ * and is only ever reached inside the send paths, after the VAPID +
+ * subscription checks have passed. Cached after the first load.
+ */
+let webPushPromise = null;
+function loadWebPush() {
+  if (!webPushPromise) {
+    // web-push v4 has named exports only (no default export), so the
+    // module namespace itself is the API object.
+    webPushPromise = import('web-push').then((m) => m.default ?? m);
+  }
+  return webPushPromise;
+}
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -48,7 +70,8 @@ function vapidConfigured() {
   return Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
 }
 
-function vapidDetails() {
+async function vapidDetails() {
+  const webPush = await loadWebPush();
   webPush.setVapidDetails(VAPID_SUBJECT, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
 }
 
@@ -177,7 +200,8 @@ async function sendPushToClinic(q, clinicId, payload) {
     [clinicId]
   );
   if (rows.length === 0) return result;
-  vapidDetails();
+  const webPush = await loadWebPush();
+  await vapidDetails();
   const body = JSON.stringify({
     title: payload.title || 'Zenvy Billing',
     body: payload.body || 'You have a new billing alert.',

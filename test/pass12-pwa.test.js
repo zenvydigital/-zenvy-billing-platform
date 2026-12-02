@@ -32,6 +32,10 @@
  *     and owner-only (biller gets 403).
  *   - sendPushToClinic() with no keys returns configured:false
  *     and sends nothing, without throwing.
+ *   - regression: requiring the push router (and the full app) must
+ *     NOT load web-push at startup — web-push v4 is ESM-only and a
+ *     top-level require() crashes the server on runtimes without
+ *     require(esm) (Vercel Node 26: ERR_REQUIRE_ESM, preview down).
  *   - audit rows are written for subscribe + unsubscribe.
  *
  * Run with: node test/pass12-pwa.test.js
@@ -284,6 +288,17 @@ async function main() {
   const helperResult = await sendPushToClinic(memPool.query.bind(memPool), clinicA, { title: 't', body: 'b' });
   check('sendPushToClinic with no VAPID keys reports configured:false and sends nothing',
     helperResult.configured === false && helperResult.sent === 0 && helperResult.failed === 0);
+
+  // --- regression: web-push v4 is ESM-only. A top-level require() of it
+  //     crashes the whole server at startup on runtimes without
+  //     require(esm) (Vercel Node 26: ERR_REQUIRE_ESM, every request
+  //     500s — preview down 2 Dec 2026). It must load lazily, via
+  //     dynamic import() inside the send paths only. --------------------
+  check('requiring the push router does not load web-push at startup',
+    !Object.keys(require.cache).some((k) => k.includes('web-push')));
+  require('../src/app');
+  check('requiring the full app does not load web-push at startup either',
+    !Object.keys(require.cache).some((k) => k.includes('web-push')));
 
   // --- audit rows -----------------------------------------------------------
   const auditRows = await q(
