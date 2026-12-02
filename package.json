@@ -25,7 +25,9 @@
     "test:pass2": "node test/pass2.test.js",
     "test:pass3": "node test/pass3.test.js",
     "test:pass4": "node test/pass4.test.js",
-    "test:pass5": "node test/pass5.test.js"
+    "test:pass5": "node test/pass5.test.js",
+    "test:pass5-emails": "node test/pass5-emails.test.js",
+    "test:pass6": "node test/pass6.test.js"
   },
   "type": "commonjs",
   "version": "0.1.0"

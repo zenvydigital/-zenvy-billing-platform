@@ -197,6 +197,7 @@ function showTrial() {
           <button class="btn" type="submit">Start 7-day free trial</button>
         </form>
         <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
+        <p class="muted">By starting your trial you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
       </div>
     </div>`;
 }
@@ -868,11 +869,74 @@ async function renderSettings() {
   </div>` : ''}`;
 }
 
+// ------------------------------------------------------- Paddle checkout
+
+let paddleLoading = null; // in-flight Paddle.js <script> load promise
+function loadPaddle() {
+  if (window.Paddle) return Promise.resolve();
+  if (paddleLoading) return paddleLoading;
+  paddleLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.paddle.com/paddle/v2/paddle.js';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Could not load the Paddle checkout script — check your connection and try again.'));
+    document.head.appendChild(s);
+  });
+  return paddleLoading;
+}
+
+/** Open Paddle checkout for the $500/month price (pri_01m8vc7jaa99zxdj0ah34cbq55).
+ *  Fails gracefully when the client-side token is not set: no dead checkout,
+ *  no silent failure — a clear message and the billing email instead.
+ *  On payment the Paddle webhook activates the subscription; this polls the
+ *  subscription endpoint until it flips to active (or 6 tries pass). */
+async function openPaddleCheckout() {
+  const cfg = await get('/api/config');
+  const p = cfg.paddle;
+  if (!p.configured || !p.clientToken) {
+    toast('Checkout is not set up yet — the Paddle client-side token is missing. Email billing@zenvydigitals.online and we will activate your subscription.', true);
+    return;
+  }
+  await loadPaddle();
+  window.Paddle.Initialize({
+    token: p.clientToken,
+    environment: p.environment,
+    eventCallback(data) {
+      if (!data || !data.name) return;
+      if (data.name === 'checkout.completed') {
+        toast('Payment received — your subscription activates in a moment.');
+        let tries = 0;
+        const poll = async () => {
+          tries += 1;
+          try {
+            const r = await get(`/api/clinics/${cid()}/subscription`);
+            if (r.subscription.status === 'active' || tries >= 6) { state.cache = {}; renderTab(); return; }
+          } catch { /* keep polling */ }
+          setTimeout(poll, 3000);
+        };
+        setTimeout(poll, 3000);
+      } else if (data.name === 'checkout.error') {
+        toast('Checkout failed — ' + ((data.data && data.data.message) ? data.data.message : 'please try again.'), true);
+      }
+    },
+  });
+  window.Paddle.Checkout.open({
+    settings: { displayMode: 'overlay', theme: 'light', locale: 'en' },
+    items: [{ priceId: p.priceId, quantity: 1 }],
+    customer: { email: state.user.email },
+    customData: { clinic_id: String(cid()) },
+  });
+}
+
 // ------------------------------------------------------------- subscribe
 
 async function renderSubscribe() {
   const c = clinic();
-  const { subscription: s } = await get(`/api/clinics/${cid()}/subscription`);
+  const [{ subscription: s }, cfg] = await Promise.all([
+    get(`/api/clinics/${cid()}/subscription`),
+    get('/api/config'),
+  ]);
   const statusPill = { none: '', trial: 'warn', active: 'ok', paused: 'warn', cancelled: 'bad' }[s.status] || '';
   const actions = [];
   if (s.status === 'none' || s.status === 'cancelled') {
@@ -896,7 +960,9 @@ async function renderSubscribe() {
   <div class="card">
     <h2>Subscribe — Zenvy Billing Platform <span class="pill ${statusPill}">${esc(s.status)}</span></h2>
     <p>${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong> · <strong>$${s.priceMonthly}/month</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</p>
-    <p>Paddle: ${s.paddle.configured ? esc(s.paddle.mode) : '<strong>not connected yet</strong> — checkout runs in sandbox until Paddle is connected. No real charges are possible right now.'}</p>
+    <p>${cfg.paddle.configured
+      ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
+      : '<strong>Online checkout is being set up</strong> — to activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
     <div class="btnrow">${actions.join('')}</div>
   </div>
   <div class="card">
@@ -1350,8 +1416,11 @@ document.addEventListener('click', async (e) => {
       const r = await post(`/api/clinics/${cid()}/subscription/trial`, {});
       toast(`Trial started — ends ${r.subscription.trialEndsAt}. No card required.`);
     } else if (action === 'sub-activate') {
-      await post(`/api/clinics/${cid()}/subscription/activate`, {});
-      toast('Subscription active — $500/month, month-to-month.');
+      // Opens Paddle checkout ($500/month). Activation comes from the Paddle
+      // webhook once payment succeeds — this never marks a clinic active
+      // without a payment. The /activate API endpoint stays as the manual
+      // (owner) fallback and for tests; the button no longer calls it.
+      await openPaddleCheckout();
     } else if (action === 'sub-pause') {
       await post(`/api/clinics/${cid()}/subscription/pause`, {});
       toast('Subscription paused — resume any time.');

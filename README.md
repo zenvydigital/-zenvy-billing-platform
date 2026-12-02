@@ -27,6 +27,10 @@ SQL Editor migrations (001–006), Vercel env vars, daily-sweep cron.
 Koyeb free tier is dead since Feb 2026 and Zeabur's free hosted tier is gone.
 See DEPLOY.md.)
 
+## Paddle checkout (live catalogue, client token still needed)
+
+**Paddle product (created 2026-12-02):** "Zenvy Digitals Billing Platform" (`pro_01m8vc6vhtt5t90fb6xhv1xtxq`), recurring price **$500.00 USD/month** (`pri_01m8vc7jaa99zxdj0ah34cbq55`), no trial in Paddle — the 7-day free trial is managed inside the app. The Subscribe button opens Paddle.js v2 checkout with that price; on payment the Paddle webhook activates the clinic. **Still needed before checkout can go live:** the Paddle **client-side token** — Paddle dashboard → Developer Tools → Authentication → client-side token — set as the `PADDLE_CLIENT_TOKEN` Vercel env var (it must match `PADDLE_ENV`: sandbox token with `sandbox`, live token with `live`). Until it is set, `GET /api/config` reports `configured: false` and the Subscribe button shows a clear "checkout is not set up yet" message instead of a dead checkout. The token is publishable by design (it can only open checkouts); the server-side `PADDLE_API_KEY` is never sent to the browser. Legal pages live at `/terms.html`, `/privacy.html`, `/refund.html` (linked from the footer and the trial signup page) — Paddle's verification asks for them, plus on-site prices matching the Paddle catalogue.
+
 ## Public trial signup (Pass 5)
 
 A clinic with no account signs up from the website's Subscribe button:

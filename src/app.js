@@ -15,6 +15,10 @@
  * Serves:
  *   GET /health   — liveness + DB status (used by Render's health check)
  *   GET /         — the app UI (public/index.html + public/app.js)
+ *   GET /terms, /privacy, /refund — public legal pages (static HTML in
+ *     public/: Terms of Service, Privacy Policy, Refund Policy)
+ *   GET /api/config — public Paddle checkout config (client-side token,
+ *     price ID, environment; never the server API key)
  *   /api/auth     — register / login / logout / me
  *   /api/clinics  — clinics, flags, dashboard, AR, reports, alerts, audit
  *   /api/clinics/:clinicId/* — patients, referrals, verifications,
@@ -66,6 +70,7 @@ app.get('/health', async (req, res) => {
 });
 
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/config', require('./routes/config'));
 app.use('/api/public', require('./routes/public'));
 app.use('/api/demo', require('./routes/demo').router);
 app.use('/api/clinics/:clinicId/demo', require('./routes/demo').clinicDemo);

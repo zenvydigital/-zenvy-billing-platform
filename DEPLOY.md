@@ -120,7 +120,15 @@ designed (`POST /api/internal/run-daily`, header `x-cron-secret: <CRON_SECRET>`)
    email goes out (check the Vercel function log for the honest reason).
 8. Paddle: only after Rza's Paddle account is verified + domain `app.zenvydigitals.online`
    approved in Paddle → Website approval → set keys in Vercel env → test Subscribe flow
-   in sandbox first, then live.
+   in sandbox first, then live. Keys needed in Vercel: `PADDLE_API_KEY`,
+   `PADDLE_WEBHOOK_SECRET`, `PADDLE_ENV` (sandbox/live) and
+   `PADDLE_CLIENT_TOKEN` — the publishable client-side token from Paddle
+   dashboard → Developer Tools → Authentication → client-side token. It
+   must match `PADDLE_ENV` (sandbox token with `sandbox`, live token with
+   `live`). Without it, `GET /api/config` reports `configured: false` and
+   the Subscribe button shows "checkout is not set up yet" instead of
+   opening a dead checkout. Do NOT deploy a checkout change until the
+   token is set.
 
 ### A7. Honest Vercel Hobby limits (verified Oct–Nov 2026 from Vercel's own docs)
 - **Function max duration 300 s** (5 min) — default and maximum on Hobby; a run

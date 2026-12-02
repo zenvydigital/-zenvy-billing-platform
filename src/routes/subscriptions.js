@@ -9,10 +9,12 @@
  *   cancelled → trial / active again (re-subscribe)
  *
  * Paddle is the payment processor (sandbox first, clearly labelled).
- * Until Paddle is connected these endpoints are the honest stand-in:
- * they record the lifecycle the clinic agreed to, and the Paddle webhook
- * (routes/paddle-webhook.js) takes over once live. No card data is ever
- * stored here.
+ * The Subscribe button in the UI opens Paddle.js checkout (price
+ * pri_01m8vc7jaa99zxdj0ah34cbq55, $500/month); the Paddle webhook
+ * (routes/paddle-webhook.js) activates the clinic once payment succeeds.
+ * The /activate endpoint below stays as the MANUAL (owner) fallback and
+ * for tests — the UI never calls it to activate a clinic without payment.
+ * No card data is ever stored here.
  */
 
 const express = require('express');
@@ -98,7 +100,11 @@ router.post('/trial', requireClinicOwner, async (req, res, next) => {
   }
 });
 
-/** Activate the $500/month subscription (after trial, or re-subscribe). */
+/** Activate the $500/month subscription — MANUAL (owner) fallback only.
+ *  The UI activates through Paddle checkout; the webhook flips the clinic
+ *  to active once payment succeeds. This endpoint exists so the owner can
+ *  activate a clinic directly (e.g. a clinic that paid another way) and
+ *  for tests. It must never be called by the Subscribe button. */
 router.post('/activate', requireClinicOwner, async (req, res, next) => {
   try {
     const c = req.clinic;
