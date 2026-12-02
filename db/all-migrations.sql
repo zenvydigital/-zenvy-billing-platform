@@ -12,7 +12,7 @@
 -- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 020_agent_tasks.sql, in order, with exactly FOUR adjustments so this
+-- 020_agent_tasks.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -20,19 +20,24 @@
 --   (2) 004_pass3.sql's two ADD COLUMN statements use IF NOT EXISTS.
 --   (3) 008_locations.sql's three ADD COLUMN location_id use IF NOT EXISTS.
 --   (4) 009_copay.sql's ADD COLUMN copay_amount uses IF NOT EXISTS.
+--   (5) 013_security.sql's ADD CONSTRAINT users_token_version_check is
+--       preceded by DROP CONSTRAINT IF EXISTS (2 Dec 2026: the plain
+--       ADD CONSTRAINT aborted a re-run at this line with error 42710
+--       "constraint already exists", before 017–020 could apply).
 -- Everything else (CREATE TABLE/INDEX IF NOT EXISTS, INSERT ... ON CONFLICT
--- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS) was
--- already idempotent. 015/016 need no adjustment (IF NOT EXISTS +
--- idempotent UPDATE). The footer records all 16 files in schema_migrations,
--- so a later `npm run migrate` (Render/local) skips them as already applied.
+-- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS, and the
+-- DROP-then-ADD constraint pairs in 006/011) was already idempotent.
+-- 016 needs no adjustment (IF NOT EXISTS + idempotent UPDATE). The footer
+-- records all 20 files in schema_migrations, so a later `npm run migrate`
+-- (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
 -- blocks UPDATE on audit_log; pg_trigger lists audit_log_no_update).
--- Re-running this file on real Postgres is safe (CREATE TABLE IF NOT
--- EXISTS is a no-op there). pg-mem cannot re-run it — that is an emulator
--- limit, not a SQL problem; the file has never run on real Postgres yet
--- (no Postgres exists on the build VM), so its first live run is the
--- Supabase SQL Editor step in DEPLOY.md.
+-- Re-running this file on real Postgres is safe (every statement above
+-- is a no-op the second time). pg-mem cannot re-run it — that is an
+-- emulator limit, not a SQL problem. First live run: 2 Dec 2026,
+-- 001–016 applied in the Supabase SQL Editor; the 017–020 re-run is
+-- the second live run.
 -- NEVER put credentials in this file. No secrets are in it.
 -- ============================================================================
 
@@ -760,6 +765,10 @@ ALTER TABLE clinics ADD COLUMN IF NOT EXISTS accent_color TEXT;
 -- until the first revoke-all for its clinic.
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+-- (all-migrations.sql adjustment: DROP first — a plain ADD CONSTRAINT
+-- errors on a re-run because the constraint already exists, which
+-- aborted the file at this line on 2 Dec 2026 before 017–020 applied.)
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_token_version_check;
 ALTER TABLE users ADD CONSTRAINT users_token_version_check CHECK (token_version >= 0);
 
 -- ==================== 014_reconciliation.sql ====================
