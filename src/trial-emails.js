@@ -37,7 +37,7 @@
 const { sendEmail } = require('./resend');
 const { brandingFor, poweredByLine } = require('./branding');
 const {
-  LOGO_URL, SUPPORT_EMAIL, esc, emailLayout, codeBlock, textFooter,
+  LOGO_URL, APP_URL, SUPPORT_EMAIL, esc, emailLayout, codeBlock, ctaButton, textFooter,
 } = require('./email-layout');
 
 const NOTIFY_TO = 'billing@zenvydigitals.online';
@@ -191,7 +191,9 @@ async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) 
  * Returns { subject, html, text }. The 6-digit code is shown large and
  * clear, expires in 30 minutes, and the email says to ignore it if it
  * was not requested. Purpose 'password_reset' gets its own subject
- * and wording. Subjects unchanged from Pass 8.
+ * and wording. Subjects unchanged from Pass 8. Pass 10 adds the gold
+ * call-to-action button ("Verify my account" / "Reset my password")
+ * that opens the app — the code stays the only 6-digit run in the HTML.
  */
 function renderCodeEmail({ code, purpose }) {
   const isReset = purpose === 'password_reset';
@@ -202,11 +204,17 @@ function renderCodeEmail({ code, purpose }) {
   const reason = isReset
     ? 'You received this email because someone asked to reset the password for a Zenvy Billing Platform account with this email address.'
     : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
+  // Meta/Google style (Pass 10): labelled code box + gold button that
+  // opens the app, where the code is entered. The button URL carries
+  // no digits, so the code stays the first (and only) 6-digit run in
+  // the HTML — Gmail's code card and /(\d{6})/ extraction keep working.
+  const ctaLabel = isReset ? 'Reset my password' : 'Verify my account';
   const html = emailLayout({
     title: isReset ? 'Reset your password' : 'Verify your email',
     bodyHtml: `<p>Hello,</p>
 <p>${line}</p>
 ${codeBlock(code)}
+${ctaButton({ label: ctaLabel, url: APP_URL })}
 <p>This code expires in <strong>30 minutes</strong>. If you did not ask for this code, ignore this email — your account is unchanged.</p>
 <p>Questions? Write to ${NOTIFY_TO}.</p>
 <p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`,
@@ -219,6 +227,8 @@ Hello,
 ${line}
 
 Your code: ${code}
+
+${ctaLabel}: ${APP_URL}
 
 This code expires in 30 minutes. If you did not ask for this code, ignore this email — your account is unchanged.
 

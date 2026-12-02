@@ -24,6 +24,16 @@
  * the plain text always carries the same facts as the HTML (code,
  * links, amounts, dates).
  *
+ * Pass 10: the code emails look like Meta/Google login-code emails —
+ * a labelled, oversized code box plus a gold call-to-action button
+ * ("Verify my account" / "Reset my password") that opens the app.
+ * The code stays ONE contiguous 6-digit string inside a single
+ * element (never split into per-digit spans): Gmail's "Code
+ * Requested" card and Pass 8's /(\d{6})/ extraction both need the
+ * plain run, and letter-spacing is CSS only, so it copies cleanly
+ * as one token. The button URL carries no digits, so no other
+ * 6-digit run can appear before the code in the HTML.
+ *
  * Nothing here sends email and nothing here logs a code. The
  * "never throws / never half-activates" contract lives in
  * src/resend.js and the callers (src/trial-emails.js,
@@ -31,6 +41,7 @@
  */
 
 const LOGO_URL = 'https://app.zenvydigitals.online/logo.png';
+const APP_URL = process.env.APP_BASE_URL || 'https://app.zenvydigitals.online';
 const BRAND_NAME = 'Zenvy Digitals';
 const SUPPORT_EMAIL = 'billing@zenvydigitals.online';
 const WEBSITE_URL = 'https://zenvydigitals.online';
@@ -98,12 +109,25 @@ ${footerReason}<p style="margin:0 0 4px 0">Questions? Write to <a href="mailto:$
 }
 
 /**
- * The 6-digit code, prominent and copy-friendly: large, letter-spaced,
- * on a light gold-tinted box with a navy border, so it reads clearly
- * in any client and copies cleanly as one token.
+ * The 6-digit code, prominent and copy-friendly: a small caps label
+ * above a large, letter-spaced code on a light gold-tinted box with
+ * a navy border, so it reads clearly in any client and copies
+ * cleanly as one token. The code is ONE contiguous string inside a
+ * single element — never split into per-digit spans — so Gmail's
+ * code card and /(\d{6})/ extraction keep working.
  */
 function codeBlock(code) {
-  return `<p style="text-align:center;margin:20px 0;"><span style="display:inline-block;background-color:#fef9e7;border:1px solid ${GOLD};border-radius:8px;padding:14px 24px;font-size:32px;font-weight:bold;letter-spacing:8px;color:${NAVY};font-family:'Courier New',monospace;">${esc(code)}</span></p>`;
+  return `<p style="text-align:center;margin:20px 0 0 0;font-size:12px;font-weight:bold;letter-spacing:2px;color:${MUTED};">YOUR 6-DIGIT CODE</p>
+<p style="text-align:center;margin:8px 0 20px 0;"><span style="display:inline-block;background-color:#fef9e7;border:1px solid ${GOLD};border-radius:8px;padding:16px 28px;font-size:32px;font-weight:bold;letter-spacing:8px;color:${NAVY};font-family:'Courier New',monospace;">${esc(code)}</span></p>`;
+}
+
+/**
+ * Gold call-to-action button (Pass 10): navy text on the Zenvy gold,
+ * centred, big enough to tap on a phone. `url` must carry no digits
+ * that could look like a code — the app URL has none.
+ */
+function ctaButton({ label, url }) {
+  return `<p style="text-align:center;margin:24px 0 8px 0;"><a href="${esc(url)}" style="display:inline-block;background-color:${GOLD};color:${NAVY};font-size:16px;font-weight:bold;text-decoration:none;border-radius:8px;padding:13px 32px;">${esc(label)}</a></p>`;
 }
 
 /**
@@ -121,7 +145,7 @@ function textFooter(reason) {
 }
 
 module.exports = {
-  LOGO_URL, BRAND_NAME, SUPPORT_EMAIL, WEBSITE_URL, TAGLINE,
+  LOGO_URL, APP_URL, BRAND_NAME, SUPPORT_EMAIL, WEBSITE_URL, TAGLINE,
   NAVY, NAVY_700, GOLD, INK, MUTED, LINE, PAGE_BG,
-  esc, emailLayout, codeBlock, textFooter,
+  esc, emailLayout, codeBlock, ctaButton, textFooter,
 };
