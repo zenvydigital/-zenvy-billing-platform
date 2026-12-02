@@ -39,7 +39,7 @@ function check(name, cond) {
 }
 
 const {
-  LOGO_URL, SUPPORT_EMAIL, NAVY, GOLD, emailLayout, codeBlock,
+  LOGO_LIGHT_URL, SUPPORT_EMAIL, NAVY, GOLD, emailLayout, codeBlock,
 } = require('../src/email-layout');
 const {
   renderCodeEmail, renderWelcomeEmail, renderNotifyEmail, sendCodeEmail,
@@ -51,7 +51,7 @@ const { sendEmail } = require('../src/resend');
 const CLINIC = { name: 'Bright Path ABA', tagline: 'Care that counts', accent_color: '#1a73e8' };
 
 function brandedHtmlChecks(label, html) {
-  check(`${label}: HTML contains the Zenvy logo URL`, html.includes(LOGO_URL));
+  check(`${label}: HTML contains the Zenvy logo URL (light variant, visible on navy)`, html.includes(LOGO_LIGHT_URL));
   check(`${label}: HTML contains the Zenvy Digitals wordmark`, html.includes('Zenvy Digitals'));
   check(`${label}: HTML uses the Zenvy navy header`, html.includes(NAVY));
   check(`${label}: HTML uses the Zenvy gold rule`, html.includes(GOLD));
@@ -185,7 +185,7 @@ async function main() {
     r = await sendCodeEmail({ to: 'b@example.com', code: '482913', purpose: 'signup_verify' });
     check('sendCodeEmail success returns delivered:true + id', r.delivered === true && r.id === 're_test9');
     check('successful send carries the plain-text fallback', resendCalls.length === 1 && typeof resendCalls[0].text === 'string' && resendCalls[0].text.includes('482913'));
-    check('successful send carries branded HTML with the logo', resendCalls[0].html.includes(LOGO_URL));
+    check('successful send carries branded HTML with the logo', resendCalls[0].html.includes(LOGO_LIGHT_URL));
     check('successful send subject is unchanged', resendCalls[0].subject === 'Your Zenvy verification code');
 
     global.fetch = async (url, opts) => {

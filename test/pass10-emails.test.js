@@ -23,6 +23,22 @@
  *   - The code is the ONLY 6-digit run in the HTML and in the text:
  *     the button URL carries no digits.
  *
+ * Pass 10 fix (Rza's live Gmail screenshot, 2 Dec 21:34 PKT):
+ *   (1) The navy Z logo was INVISIBLE on the navy header — the header
+ *       now uses logo-light.png (white Z, gold arrow kept), and tests
+ *       assert the header references it and NOT the dark logo.png.
+ *   (2) Gmail did NOT show its "Code Requested" card above our reset
+ *       email. That card is Gmail's own UI and cannot be forced — it
+ *       appears when Gmail detects a clean code in plain text near the
+ *       top, Meta-style — so the code email now also carries a plain
+ *       unstyled line ("Your verification code is 482913") early in
+ *       the body, before the styled code box. The code therefore
+ *       appears twice in the HTML (plain line + box), but it is still
+ *       the ONLY 6-digit VALUE anywhere: every 6-digit run found is
+ *       the same code, and the first match is still the code (Pass 8
+ *       extraction). The plain-text fallback still carries the code
+ *       once ("Your code: 482913").
+ *
  * Also confirms the "New trial started" notification email renders
  * with the Pass 9 branded layout (the plain-looking version Rza
  * screenshotted was sent 19:55 PKT, before Pass 9 went live at
@@ -44,7 +60,7 @@ function check(name, cond) {
 }
 
 const {
-  LOGO_URL, APP_URL, SUPPORT_EMAIL, NAVY, GOLD,
+  LOGO_URL, LOGO_LIGHT_URL, APP_URL, SUPPORT_EMAIL, NAVY, GOLD,
   emailLayout, codeBlock, ctaButton,
 } = require('../src/email-layout');
 const {
@@ -55,6 +71,13 @@ const APP = 'https://app.zenvydigitals.online';
 
 function sixDigitRuns(s) {
   return s.match(/\d{6}/g) || [];
+}
+
+// Distinct 6-digit VALUES in a string. The code may legitimately appear
+// twice in the code-email HTML (plain line + styled box) — both runs are
+// the same code, so the distinct set must still have exactly one member.
+function distinctSixDigitRuns(s) {
+  return [...new Set(sixDigitRuns(s))];
 }
 
 async function main() {
@@ -78,12 +101,19 @@ async function main() {
   // --- (a) signup verification code, Meta style --------------------------
   const code = renderCodeEmail({ code: '482913', purpose: 'signup_verify' });
   check('code email (signup): subject unchanged from Pass 8', code.subject === 'Your Zenvy verification code');
-  check('code email (signup): HTML has the Zenvy logo', code.html.includes(LOGO_URL));
+  check('code email (signup): HTML has the Zenvy logo (light variant)', code.html.includes(LOGO_LIGHT_URL) && code.html.includes('logo-light.png'));
+  check('code email (signup): header does NOT use the dark logo (invisible on navy)', !code.html.includes(LOGO_URL));
   check('code email (signup): HTML has the navy header + gold rule', code.html.includes(NAVY) && code.html.includes(GOLD));
   check('code email (signup): HTML has the gold Verify my account button', code.html.includes('Verify my account') && code.html.includes(`href="${APP}"`) && code.html.includes(`background-color:${GOLD}`));
   check('code email (signup): HTML shows the labelled code box', code.html.includes('YOUR 6-DIGIT CODE') && code.html.includes('>482913<'));
-  check('code email (signup): the code is the ONLY 6-digit run in the HTML',
-    sixDigitRuns(code.html).length === 1 && sixDigitRuns(code.html)[0] === '482913');
+  check('code email (signup): HTML has the plain Meta-style code line, early in the body',
+    code.html.includes('<p>Your verification code is 482913</p>'));
+  check('code email (signup): the plain code line comes before the code box',
+    code.html.indexOf('Your verification code is 482913') < code.html.indexOf('YOUR 6-DIGIT CODE'));
+  check('code email (signup): the code is the ONLY 6-digit VALUE in the HTML (plain line + box, same code)',
+    sixDigitRuns(code.html).length === 2
+    && distinctSixDigitRuns(code.html).length === 1
+    && distinctSixDigitRuns(code.html)[0] === '482913');
   check('code email (signup): first 6-digit run in the HTML is the code (Pass 8 extraction)',
     code.html.match(/(\d{6})/)[1] === '482913');
   check('code email (signup): HTML says it expires in 30 minutes', /30 minutes/.test(code.html));
@@ -98,11 +128,18 @@ async function main() {
   // --- (b) password-reset code, Meta style --------------------------------
   const reset = renderCodeEmail({ code: '771204', purpose: 'password_reset' });
   check('code email (reset): subject unchanged from Pass 8', reset.subject === 'Your Zenvy password reset code');
-  check('code email (reset): HTML has the Zenvy logo + navy + gold', reset.html.includes(LOGO_URL) && reset.html.includes(NAVY) && reset.html.includes(GOLD));
+  check('code email (reset): HTML has the Zenvy logo (light variant) + navy + gold', reset.html.includes(LOGO_LIGHT_URL) && reset.html.includes(NAVY) && reset.html.includes(GOLD));
+  check('code email (reset): header does NOT use the dark logo (invisible on navy)', !reset.html.includes(LOGO_URL));
   check('code email (reset): HTML has the gold Reset my password button', reset.html.includes('Reset my password') && reset.html.includes(`href="${APP}"`));
   check('code email (reset): HTML shows the labelled code box', reset.html.includes('YOUR 6-DIGIT CODE') && reset.html.includes('>771204<'));
-  check('code email (reset): the code is the ONLY 6-digit run in the HTML',
-    sixDigitRuns(reset.html).length === 1 && sixDigitRuns(reset.html)[0] === '771204');
+  check('code email (reset): HTML has the plain Meta-style code line, early in the body',
+    reset.html.includes('<p>Your password reset code is 771204</p>'));
+  check('code email (reset): the plain code line comes before the code box',
+    reset.html.indexOf('Your password reset code is 771204') < reset.html.indexOf('YOUR 6-DIGIT CODE'));
+  check('code email (reset): the code is the ONLY 6-digit VALUE in the HTML (plain line + box, same code)',
+    sixDigitRuns(reset.html).length === 2
+    && distinctSixDigitRuns(reset.html).length === 1
+    && distinctSixDigitRuns(reset.html)[0] === '771204');
   check('code email (reset): HTML wording is about resetting the password', /reset the password/.test(reset.html));
   check('code email (reset): plain text carries the code + Reset link', reset.text.includes('Your code: 771204') && reset.text.includes(`Reset my password: ${APP}`));
   check('code email (reset): the code is the ONLY 6-digit run in the text',
@@ -114,7 +151,7 @@ async function main() {
     trialEndsAt: '2026-12-09', startedAt: '2026-12-02T14:54:53.974Z', sampleDataLoaded: true,
   });
   check('notify: subject unchanged from Pass 5', notify.subject === 'New trial started — Brretha Aba');
-  check('notify: HTML is the branded layout (logo + navy + gold)', notify.html.includes(LOGO_URL) && notify.html.includes(NAVY) && notify.html.includes(GOLD));
+  check('notify: HTML is the branded layout (light logo + navy + gold)', notify.html.includes(LOGO_LIGHT_URL) && notify.html.includes(NAVY) && notify.html.includes(GOLD));
   check('notify: HTML has the Zenvy header, not a bare paragraph', notify.html.startsWith('<!DOCTYPE html>') && notify.html.includes('Zenvy Digitals'));
   check('notify: HTML footer says why the email arrived', /You received this email because/.test(notify.html));
   for (const fact of ['Brretha Aba', 'Muhammad Anis', 'aniskhanoffline@gmail.com', '2026-12-02T14:54:53.974Z', '2026-12-09', '$500/month']) {

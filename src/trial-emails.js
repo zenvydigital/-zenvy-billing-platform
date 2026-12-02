@@ -209,9 +209,22 @@ function renderCodeEmail({ code, purpose }) {
   // no digits, so the code stays the first (and only) 6-digit run in
   // the HTML — Gmail's code card and /(\d{6})/ extraction keep working.
   const ctaLabel = isReset ? 'Reset my password' : 'Verify my account';
+  // Pass 10 fix: a plain, unstyled line with the code, early in the
+  // body, Meta-style ("Your verification code is 123456"). Gmail's
+  // "Code Requested" card is Gmail's own UI and cannot be forced from
+  // the email — it appears when Gmail detects a clean code in plain
+  // text near the top, which is what this line is for. The styled
+  // code box stays below it. The code now appears twice in the HTML
+  // (plain line + box) but it is still the ONLY 6-digit VALUE anywhere
+  // — both runs are the same code, so /(\d{6})/ extraction still finds
+  // the code first, and no other 6-digit token exists.
+  const plainCodeLine = isReset
+    ? `Your password reset code is ${esc(code)}`
+    : `Your verification code is ${esc(code)}`;
   const html = emailLayout({
     title: isReset ? 'Reset your password' : 'Verify your email',
     bodyHtml: `<p>Hello,</p>
+<p>${plainCodeLine}</p>
 <p>${line}</p>
 ${codeBlock(code)}
 ${ctaButton({ label: ctaLabel, url: APP_URL })}

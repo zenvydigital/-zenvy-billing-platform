@@ -10,7 +10,9 @@
  *
  *   - Navy header band (#0b1f3a, the Zenvy brand navy from
  *     public/style.css) with the Zenvy logo
- *     (https://app.zenvydigitals.online/logo.png) and the
+ *     (https://app.zenvydigitals.online/logo-light.png — the LIGHT
+ *     variant: the navy Z monogram recoloured white, gold arrow kept,
+ *     so it is visible on the navy header) and the
  *     "Zenvy Digitals" wordmark, underlined by a gold rule (#c9a227).
  *   - Clean white body card on a light Google-style grey page
  *     (#f8f9fa), near-black text (#202124), 15px readable type.
@@ -41,6 +43,15 @@
  */
 
 const LOGO_URL = 'https://app.zenvydigitals.online/logo.png';
+// Pass 10 fix: the email header is navy (#0b1f3a) and the logo above is
+// the NAVY Z monogram, so it vanished against the header — Rza's Gmail
+// screenshot showed a bare navy band with no visible logo. The header
+// therefore uses the light variant (public/logo-light.png: same mark,
+// navy pixels recoloured white, gold arrow kept, transparency kept),
+// which is clearly visible on navy. The dark logo stays the right
+// asset for light backgrounds (the app's own pages) — emails only use
+// the light one, because every email header is navy.
+const LOGO_LIGHT_URL = 'https://app.zenvydigitals.online/logo-light.png';
 const APP_URL = process.env.APP_BASE_URL || 'https://app.zenvydigitals.online';
 const BRAND_NAME = 'Zenvy Digitals';
 const SUPPORT_EMAIL = 'billing@zenvydigitals.online';
@@ -88,7 +99,7 @@ function emailLayout({ title, bodyHtml, reason }) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;border-collapse:collapse;">
 <tr><td style="background-color:${NAVY};border-radius:12px 12px 0 0;padding:20px 24px;">
 <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>
-<td style="vertical-align:middle;padding-right:12px;"><img src="${LOGO_URL}" alt="Zenvy Digitals logo" width="40" height="40" style="display:block;border:0;"></td>
+<td style="vertical-align:middle;padding-right:12px;"><img src="${LOGO_LIGHT_URL}" alt="Zenvy Digitals logo" width="40" height="40" style="display:block;border:0;"></td>
 <td style="vertical-align:middle;"><span style="color:#ffffff;font-size:20px;font-weight:bold;letter-spacing:0.2px;">Zenvy Digitals</span><br><span style="color:${GOLD};font-size:12px;letter-spacing:0.5px;">${esc(TAGLINE)}</span></td>
 </tr></table>
 </td></tr>
@@ -145,7 +156,7 @@ function textFooter(reason) {
 }
 
 module.exports = {
-  LOGO_URL, APP_URL, BRAND_NAME, SUPPORT_EMAIL, WEBSITE_URL, TAGLINE,
+  LOGO_URL, LOGO_LIGHT_URL, APP_URL, BRAND_NAME, SUPPORT_EMAIL, WEBSITE_URL, TAGLINE,
   NAVY, NAVY_700, GOLD, INK, MUTED, LINE, PAGE_BG,
   esc, emailLayout, codeBlock, ctaButton, textFooter,
 };
