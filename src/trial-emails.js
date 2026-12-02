@@ -13,6 +13,17 @@
  *       data already loaded), contact billing@zenvydigitals.online.
  *   (b) Notification email to billing@zenvydigitals.online: a new trial
  *       started — clinic name, contact name, work email, time.
+ *   (c) Verification / password-reset code email (Pass 8.1 + 8.2).
+ *
+ * Pass 9: every email is built on the shared branded layout
+ * (src/email-layout.js) — navy Zenvy header with the logo, gold rule,
+ * clean white body, footer with billing@zenvydigitals.online and
+ * zenvydigitals.online — and carries a plain-text fallback with the
+ * same facts (code, dates, links). The render functions
+ * (renderCodeEmail / renderWelcomeEmail / renderNotifyEmail) return
+ * { subject, html, text } and are pure — renderable offline for tests.
+ * The clinic's own name/tagline/accent still appear inside the body
+ * (white-label), but the email itself is unmistakably Zenvy's.
  *
  * sendTrialEmails() NEVER throws and NEVER fails the signup: each send is
  * raced against an 8-second timeout so a hung Resend cannot stall the
@@ -25,23 +36,26 @@
 
 const { sendEmail } = require('./resend');
 const { brandingFor, poweredByLine } = require('./branding');
+const {
+  LOGO_URL, SUPPORT_EMAIL, esc, emailLayout, codeBlock, textFooter,
+} = require('./email-layout');
 
 const NOTIFY_TO = 'billing@zenvydigitals.online';
 const SEND_TIMEOUT_MS = 8000;
 
-function esc(s) {
-  return String(s === null || s === undefined ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Small white-label line for the clinic inside a Zenvy email body. */
+function clinicLine(branding, clinicName) {
+  const b = branding || { name: clinicName, tagline: null, accentColor: null };
+  const accent = b.accentColor || '#1a73e8';
+  const tagline = b.tagline ? ` — ${esc(b.tagline)}` : '';
+  return `<p style="margin:0 0 16px 0;border-left:4px solid ${esc(accent)};padding-left:12px;"><strong style="color:${esc(accent)}">${esc(b.name || clinicName)}</strong>${tagline}</p>`;
 }
 
-function welcomeHtml({ clinicName, name, trialEndsAt, sampleDataLoaded, branding }) {
+function welcomeBodyHtml({ clinicName, name, trialEndsAt, sampleDataLoaded, branding }) {
   const sampleLine = sampleDataLoaded
     ? '<li><strong>Sample data is already loaded</strong> in your clinic — 3 sample patients, 4 claims (one clean, one the scrubber catches, one paid, one denied), an open denial and AR to explore. It is clearly marked SAMPLE DATA and you can remove it in one click from the dashboard checklist.</li>'
     : '<li>Your clinic starts empty — load the one-click sample data from the dashboard checklist to see the platform working before you add real data.</li>';
-  const b = branding || { name: clinicName, tagline: null, accentColor: null };
-  const accent = b.accentColor || '#1a73e8';
-  const header = `<div style="border-left:4px solid ${esc(accent)};padding-left:12px"><p style="margin:0"><strong style="color:${esc(accent)}">${esc(b.name || clinicName)}</strong>${b.tagline ? ` — ${esc(b.tagline)}` : ''}</p></div>`;
-  return `${header}
+  return `${clinicLine(branding, clinicName)}
 <p>Hello ${esc(name)},</p>
 <p>Welcome to Zenvy Digitals — your free trial for <strong>${esc(clinicName)}</strong> has started.</p>
 <ul>
@@ -52,11 +66,48 @@ ${sampleLine}
 <li><strong>Real patient data stays blocked until your BAA is signed</strong> — record it from Settings when you are ready.</li>
 </ul>
 <p>Questions? Reply to this email or write to ${NOTIFY_TO} — the Zenvy team helps with onboarding and data import, free.</p>
-<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>
-<p style="color:#888;font-size:12px">${esc(poweredByLine())}</p>`;
+<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;
 }
 
-function notifyHtml({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
+function welcomeText({ clinicName, name, trialEndsAt, sampleDataLoaded }) {
+  const sampleLine = sampleDataLoaded
+    ? 'Sample data is already loaded in your clinic — 3 sample patients, 4 claims (one clean, one the scrubber catches, one paid, one denied), an open denial and AR to explore. It is clearly marked SAMPLE DATA and you can remove it in one click from the dashboard checklist.'
+    : 'Your clinic starts empty — load the one-click sample data from the dashboard checklist to see the platform working before you add real data.';
+  return `Zenvy Digitals — Your trial started
+
+Hello ${name},
+
+Welcome to Zenvy Digitals — your free trial for ${clinicName} has started.
+
+- 7-day free trial — no card required. Your trial ends on ${trialEndsAt}.
+- After the trial: $500/month per clinic, month-to-month, cancel any time.
+- ${sampleLine}
+- What to do first: follow the Quick-Start checklist on your dashboard — record your BAA, add your first patient (initials only), add an authorization, create a claim, and watch the scrubber catch mistakes before a payer does.
+- Real patient data stays blocked until your BAA is signed — record it from Settings when you are ready.
+
+Questions? Reply to this email or write to ${NOTIFY_TO} — the Zenvy team helps with onboarding and data import, free.
+
+— Zenvy Digitals · ABA Billing, Handled Properly${textFooter('You received this email because a free trial was started for your clinic on the Zenvy Billing Platform.')}`;
+}
+
+/** Branded welcome HTML (kept export for callers/tests that used it). */
+function welcomeHtml(args) {
+  return emailLayout({
+    title: 'Your Zenvy trial started',
+    bodyHtml: welcomeBodyHtml(args),
+    reason: 'You received this email because a free trial was started for your clinic on the Zenvy Billing Platform.',
+  });
+}
+
+function renderWelcomeEmail(args) {
+  return {
+    subject: `Your Zenvy trial started — ${args.clinicName} (7 days free)`,
+    html: welcomeHtml(args),
+    text: welcomeText(args),
+  };
+}
+
+function notifyBodyHtml({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
   return `<p>A new free trial started on the Zenvy Billing Platform.</p>
 <ul>
 <li><strong>Clinic:</strong> ${esc(clinicName)}</li>
@@ -66,6 +117,37 @@ function notifyHtml({ clinicName, name, email, trialEndsAt, startedAt, sampleDat
 <li><strong>Sample data:</strong> ${sampleDataLoaded ? 'loaded' : 'NOT loaded (load failed — see server log)'}</li>
 </ul>
 <p>Plan: platform-500 ($500/month after the trial). No card on file.</p>`;
+}
+
+function notifyText({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
+  return `Zenvy Digitals — New trial started
+
+A new free trial started on the Zenvy Billing Platform.
+
+- Clinic: ${clinicName}
+- Contact: ${name} (${email})
+- Started: ${startedAt}
+- Trial ends: ${trialEndsAt} (7 days)
+- Sample data: ${sampleDataLoaded ? 'loaded' : 'NOT loaded (load failed — see server log)'}
+
+Plan: platform-500 ($500/month after the trial). No card on file.${textFooter('You received this email because a new trial started on the Zenvy Billing Platform.')}`;
+}
+
+/** Branded notification HTML (kept export for callers/tests that used it). */
+function notifyHtml(args) {
+  return emailLayout({
+    title: 'New trial started',
+    bodyHtml: notifyBodyHtml(args),
+    reason: 'You received this email because a new trial started on the Zenvy Billing Platform.',
+  });
+}
+
+function renderNotifyEmail(args) {
+  return {
+    subject: `New trial started — ${args.clinicName}`,
+    html: notifyHtml(args),
+    text: notifyText(args),
+  };
 }
 
 function withTimeout(promise, ms, label) {
@@ -84,17 +166,15 @@ function withTimeout(promise, ms, label) {
 async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) {
   const startedAt = new Date().toISOString();
   const branding = brandingFor(clinic);
+  const welcome = renderWelcomeEmail({
+    clinicName: clinic.name, name: user.name, trialEndsAt, sampleDataLoaded, branding,
+  });
+  const notify = renderNotifyEmail({
+    clinicName: clinic.name, name: user.name, email: user.email, trialEndsAt, startedAt, sampleDataLoaded,
+  });
   const jobs = [
-    ['welcome', sendEmail({
-      to: user.email,
-      subject: `Your Zenvy trial started — ${clinic.name} (7 days free)`,
-      html: welcomeHtml({ clinicName: clinic.name, name: user.name, trialEndsAt, sampleDataLoaded, branding }),
-    })],
-    ['notify', sendEmail({
-      to: NOTIFY_TO,
-      subject: `New trial started — ${clinic.name}`,
-      html: notifyHtml({ clinicName: clinic.name, name: user.name, email: user.email, trialEndsAt, startedAt, sampleDataLoaded }),
-    })],
+    ['welcome', sendEmail({ to: user.email, subject: welcome.subject, html: welcome.html, text: welcome.text })],
+    ['notify', sendEmail({ to: NOTIFY_TO, subject: notify.subject, html: notify.html, text: notify.text })],
   ];
   const outcomes = {};
   await Promise.all(jobs.map(async ([key, p]) => {
@@ -107,28 +187,58 @@ async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) 
 }
 
 /**
- * Verification / password-reset code email (Pass 8.1 + 8.2).
- * Same "never throws" contract as sendTrialEmails: raced against the
- * 8-second timeout, returns the sendEmail outcome ({ delivered, id }
- * or { delivered: false, error }). The 6-digit code is shown large and
+ * Render the verification / password-reset code email (pure, offline).
+ * Returns { subject, html, text }. The 6-digit code is shown large and
  * clear, expires in 30 minutes, and the email says to ignore it if it
  * was not requested. Purpose 'password_reset' gets its own subject
- * and wording.
+ * and wording. Subjects unchanged from Pass 8.
  */
-async function sendCodeEmail({ to, code, purpose }) {
+function renderCodeEmail({ code, purpose }) {
   const isReset = purpose === 'password_reset';
   const subject = isReset ? 'Your Zenvy password reset code' : 'Your Zenvy verification code';
   const line = isReset
     ? 'You asked to reset the password for your Zenvy Billing Platform account. Enter this 6-digit code to set a new password:'
     : 'To finish creating your Zenvy Billing Platform account, enter this 6-digit code:';
-  const html = `<p>Hello,</p>
+  const reason = isReset
+    ? 'You received this email because someone asked to reset the password for a Zenvy Billing Platform account with this email address.'
+    : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
+  const html = emailLayout({
+    title: isReset ? 'Reset your password' : 'Verify your email',
+    bodyHtml: `<p>Hello,</p>
 <p>${line}</p>
-<p style="font-size:32px;letter-spacing:8px;margin:16px 0"><strong>${esc(code)}</strong></p>
+${codeBlock(code)}
 <p>This code expires in <strong>30 minutes</strong>. If you did not ask for this code, ignore this email — your account is unchanged.</p>
 <p>Questions? Write to ${NOTIFY_TO}.</p>
-<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;
+<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`,
+    reason,
+  });
+  const text = `Zenvy Digitals — ${isReset ? 'Reset your password' : 'Verify your email'}
+
+Hello,
+
+${line}
+
+Your code: ${code}
+
+This code expires in 30 minutes. If you did not ask for this code, ignore this email — your account is unchanged.
+
+Questions? Write to ${NOTIFY_TO}.
+
+— Zenvy Digitals · ABA Billing, Handled Properly${textFooter(reason)}`;
+  return { subject, html, text };
+}
+
+/**
+ * Verification / password-reset code email (Pass 8.1 + 8.2).
+ * Same "never throws" contract as sendTrialEmails: raced against the
+ * 8-second timeout, returns the sendEmail outcome ({ delivered, id }
+ * or { delivered: false, error }). The code itself is never logged.
+ */
+async function sendCodeEmail({ to, code, purpose }) {
+  const isReset = purpose === 'password_reset';
+  const rendered = renderCodeEmail({ code, purpose });
   const r = await withTimeout(
-    sendEmail({ to, subject, html }),
+    sendEmail({ to, subject: rendered.subject, html: rendered.html, text: rendered.text }),
     SEND_TIMEOUT_MS,
     'verification code email'
   );
@@ -137,4 +247,9 @@ async function sendCodeEmail({ to, code, purpose }) {
   return r;
 }
 
-module.exports = { sendTrialEmails, sendCodeEmail, NOTIFY_TO, welcomeHtml, notifyHtml };
+module.exports = {
+  sendTrialEmails, sendCodeEmail, NOTIFY_TO,
+  welcomeHtml, notifyHtml, welcomeText, notifyText,
+  renderCodeEmail, renderWelcomeEmail, renderNotifyEmail,
+  LOGO_URL, SUPPORT_EMAIL, poweredByLine,
+};

@@ -17,17 +17,21 @@ const FROM = 'Zenvy Digitals <billing@zenvydigitals.online>';
  * Returns { delivered: true, id } or { delivered: false, error }.
  * Never throws for a missing key or a network failure — the caller
  * records the failure honestly.
+ * `text` is the plain-text fallback (Pass 9): every branded HTML email
+ * carries one, with the same facts as the HTML.
  */
-async function sendEmail({ to, subject, html }) {
+async function sendEmail({ to, subject, html, text }) {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     return { delivered: false, error: 'Resend API key is not configured — email not sent.' };
   }
   try {
+    const body = { from: FROM, to: [to], subject, html };
+    if (text) body.text = text;
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: FROM, to: [to], subject, html }),
+      body: JSON.stringify(body),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {

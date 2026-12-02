@@ -3,8 +3,8 @@
 /**
  * Clinics: CRUD + owner-only flags + dashboard / AR / reports / audit read.
  *
- * Flags (owner-only to change): baa_signed, payer_calls_opt_in,
- * alerts_enabled, alert_email. A biller may update contact details only.
+ * Flags (owner-only to change): baa_signed, alerts_enabled, alert_email.
+ * A biller may update contact details only.
  * Only a Zenvy platform owner (clinic_id NULL) may create or delete clinics.
  */
 
@@ -18,7 +18,7 @@ const router = express.Router();
 router.use(requireAuth);
 
 const GENERAL_FIELDS = ['name', 'city', 'state', 'timezone', 'contact_name', 'contact_email', 'status'];
-const FLAG_FIELDS = ['baa_signed', 'payer_calls_opt_in', 'alerts_enabled', 'alert_email'];
+const FLAG_FIELDS = ['baa_signed', 'alerts_enabled', 'alert_email'];
 
 function cleanClinic(c) {
   return cleanRow(c, [], ['trial_ends_at']);
@@ -76,7 +76,7 @@ router.patch('/:clinicId', loadClinic, requireWrite, async (req, res, next) => {
   try {
     const wantsFlags = FLAG_FIELDS.some((f) => req.body[f] !== undefined);
     if (wantsFlags && req.user.role !== 'owner' && req.user.role !== 'clinic') {
-      throw new ApiError(403, 'Only the clinic owner can change BAA, payer-call opt-in or alert settings.');
+      throw new ApiError(403, 'Only the clinic owner can change BAA or alert settings.');
     }
     if (req.body.status !== undefined && !['active', 'paused'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be active or paused.');
@@ -220,8 +220,7 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND status = 'active') AS patients,
          (SELECT count(*)::int FROM sessions WHERE clinic_id = $1 AND status = 'completed') AS sessions,
          (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1) AS auths,
-         (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AS sample_patients,
-         (SELECT count(*)::int FROM payer_call_queue WHERE clinic_id = $1 AND status = 'queued') AS queued_calls`,
+         (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AS sample_patients`,
       [cid]
     );
     res.json({
@@ -243,7 +242,6 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
         // counts as [n] arrays in tests; real Postgres returns plain
         // ints. Either way the API answers with a number.
         hasSampleData: Number(counts[0].sample_patients) > 0,
-        queuedCalls: Number(counts[0].queued_calls),
       },
     });
   } catch (err) {

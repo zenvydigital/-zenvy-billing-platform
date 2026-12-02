@@ -3,7 +3,8 @@
 /**
  * Vendor integrations (Pass 4, extended Pass 7) — CentralReach, Rethink BH,
  * Catalyst, Availity, Office Ally, Waystar, Change Healthcare, Optum,
- * Trizetto, WPS EDI, Twilio.
+ * Trizetto, WPS EDI. (Pass 9: the phone vendor was removed with payer
+ * calls — clinics call payers themselves now.)
  *
  * Every vendor starts in Simulation mode. There is NO live connection
  * until the real vendor account, credentials and approvals exist —
@@ -296,33 +297,9 @@ const VENDORS = {
       'The clinic authorizes Zenvy Digitals as its submitter, then Zenvy tests with one real claim in Simulation mode first and switches a payer to live only after the payer confirms receipt.',
     ],
   },
-  twilio: {
-    label: 'Twilio',
-    kind: 'Phone — Sara payer calls',
-    what: 'The phone line Sara calls payers on. Live calling needs a Twilio account, a US number and an approved business profile.',
-    edi: 'No EDI — voice only.',
-    authKind: 'api_key',
-    credentialFields: [
-      { key: 'account_sid', label: 'Account SID' },
-      { key: 'auth_token', label: 'Auth token' },
-    ],
-    syncIn: [
-      'Call delivery status for payer calls placed through Twilio',
-      'Payer-call outcomes recorded against the call queue',
-    ],
-    syncOut: [
-      'Outbound payer calls (voice) placed by Sara',
-    ],
-    steps: [
-      'Zenvy creates a Twilio account and verifies a US phone number for the platform.',
-      'Twilio approves the Business Primary Customer Profile (required for accounts created outside the US/Canada before +1 numbers can be called).',
-      'The Twilio Account SID, Auth Token and number are stored only on the server (.env) — never in the website or the app code.',
-      'Payer calls stay opt-in per clinic: a clinic that has not enabled payer calls is never called, live or simulated.',
-    ],
-  },
 };
 
-const VENDOR_ORDER = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio'];
+const VENDOR_ORDER = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi'];
 
 /**
  * Per-clinic connection status (self-service, Pass 7 extension).

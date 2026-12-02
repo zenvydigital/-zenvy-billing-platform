@@ -145,7 +145,7 @@ async function main() {
   // --- create: one provider per status band ---------------------------
   const seed = [
     { name: 'Lapsed Lucy', role: 'BCBA', credential_number: 'BCBA-L1', payer: 'BCBS', expiry_date: d(-5), expect: 'lapsed' },
-    { name: 'Soon Sara', role: 'RBT', credential_number: 'RBT-S1', payer: 'Aetna', expiry_date: d(10), expect: 'expiring' },
+    { name: 'Soon Sam', role: 'RBT', credential_number: 'RBT-S1', payer: 'Aetna', expiry_date: d(10), expect: 'expiring' },
     { name: 'Mid Mike', role: 'BCaBA', credential_number: 'BCABA-M1', payer: null, expiry_date: d(45), expect: 'expiring' },
     { name: 'Far Farah', role: 'BCBA', credential_number: 'BCBA-F1', payer: 'UHC', expiry_date: d(75), expect: 'expiring' },
     { name: 'Safe Sam', role: 'RBT', credential_number: 'RBT-S2', payer: null, expiry_date: d(200), expect: 'valid' },
@@ -163,10 +163,10 @@ async function main() {
   r = await req('GET', `/api/clinics/${clinicA}/credentials`, undefined, ownerCookie);
   check('list returns all 5', r.status === 200 && r.json.credentials.length === 5);
   const order = r.json.credentials.map((c) => c.name);
-  check('list sorted expiry soonest first', JSON.stringify(order) === JSON.stringify(['Lapsed Lucy', 'Soon Sara', 'Mid Mike', 'Far Farah', 'Safe Sam']));
+  check('list sorted expiry soonest first', JSON.stringify(order) === JSON.stringify(['Lapsed Lucy', 'Soon Sam', 'Mid Mike', 'Far Farah', 'Safe Sam']));
   const byName = Object.fromEntries(r.json.credentials.map((c) => [c.name, c]));
   check('lapsed: days_left -5', byName['Lapsed Lucy'].days_left === -5 && byName['Lapsed Lucy'].status === 'lapsed');
-  check('expiring 10 days out', byName['Soon Sara'].days_left === 10 && byName['Soon Sara'].status === 'expiring');
+  check('expiring 10 days out', byName['Soon Sam'].days_left === 10 && byName['Soon Sam'].status === 'expiring');
   check('expiring 45 days out', byName['Mid Mike'].days_left === 45 && byName['Mid Mike'].status === 'expiring');
   check('expiring 75 days out', byName['Far Farah'].days_left === 75 && byName['Far Farah'].status === 'expiring');
   check('valid 200 days out', byName['Safe Sam'].days_left === 200 && byName['Safe Sam'].status === 'valid');
@@ -177,9 +177,9 @@ async function main() {
   check('expiring endpoint answers', r.status === 200 && r.json.ok === true);
   check('summary counts', r.json.summary.lapsed === 1 && r.json.summary.within_30 === 1
     && r.json.summary.within_60 === 2 && r.json.summary.within_90 === 3 && r.json.summary.total === 5);
-  check('within_30 band holds only Soon Sara', r.json.bands.within_30.length === 1 && r.json.bands.within_30[0].name === 'Soon Sara');
-  check('within_60 band holds Soon Sara + Mid Mike', r.json.bands.within_60.length === 2);
-  check('within_90 band holds Soon Sara + Mid Mike + Far Farah', r.json.bands.within_90.length === 3);
+  check('within_30 band holds only Soon Sam', r.json.bands.within_30.length === 1 && r.json.bands.within_30[0].name === 'Soon Sam');
+  check('within_60 band holds Soon Sam + Mid Mike', r.json.bands.within_60.length === 2);
+  check('within_90 band holds Soon Sam + Mid Mike + Far Farah', r.json.bands.within_90.length === 3);
   check('lapsed band holds only Lapsed Lucy', r.json.bands.lapsed.length === 1 && r.json.bands.lapsed[0].name === 'Lapsed Lucy');
 
   // --- clinic scoping: clinic B cannot touch clinic A ----------------

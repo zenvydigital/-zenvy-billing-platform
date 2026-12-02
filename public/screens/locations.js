@@ -56,7 +56,7 @@ async function renderLocations() {
       <td>${owner && canWrite() ? `
         ${l.is_primary ? '' : `<button class="btn ghost small" data-action="set-primary-location" data-id="${l.id}">Set primary</button>`}
         <button class="btn danger small" data-action="delete-location" data-id="${l.id}" ${l.is_primary ? 'disabled title="Set another location as primary first"' : ''}>Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No locations yet — add the first one above (it becomes the primary location).</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No locations yet — add the first one above (it becomes the primary location).</td></tr>'}</tbody></table>
   </div>
   ${owner && canWrite() && locations.length > 0 ? `
   <div class="card">
@@ -78,7 +78,7 @@ async function renderLocations() {
     <tbody>${summary.map((s) => `<tr>
       <td><strong>${esc(s.location_name)}</strong>${s.is_primary ? ' ' + pillFor('active') : ''}</td>
       <td>${s.claim_count}</td><td>${money(s.billed)}</td><td>${money(s.recovered)}</td><td>${money(s.open_ar)}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No claims yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No claims yet.</td></tr>'}</tbody></table>
   </div>
   ${canWrite() && locations.length > 0 ? `
   <div class="card">

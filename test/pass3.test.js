@@ -224,23 +224,22 @@ async function main() {
 
   // --- automation rules + daily sweep -----------------------------------------
   r = await req('GET', '/api/automation/rules');
-  check('5 automation rules, all on', r.json.rules.length === 5 && r.json.rules.every((x) => x.enabled === true));
+  check('4 automation rules, all on (call runner removed in Pass 9)',
+    r.json.rules.length === 4 && r.json.rules.every((x) => x.enabled === true)
+    && !r.json.rules.some((x) => x.key === 'call_runner'));
+  check('call_runner rule cannot be toggled (404)',
+    (await req('PATCH', '/api/automation/rules/call_runner', { enabled: false })).status === 404);
+  check('call_runner rule cannot be run (404)',
+    (await req('POST', '/api/automation/run/call_runner', {})).status === 404);
 
   r = await req('GET', '/api/automation/runs');
   check('run history starts empty', r.json.runs.length === 0);
 
-  r = await req('PATCH', `/api/clinics/${clinicId}`, { payer_calls_opt_in: true });
-  check('payer-call opt-in enabled for the sweep', r.status === 200 && r.json.clinic.payer_calls_opt_in === true);
-
-  r = await req('POST', `/api/clinics/${clinicId}/call-queue`, { claim_id: claimId, question: 'Why was this claim denied for CO-97?' });
-  check('queue item added for the call runner', r.status === 201);
-  const queueId = r.json.queueItem.id;
-
   r = await req('POST', '/api/automation/run-daily', {});
-  check('daily sweep runs all 5 rules', r.status === 200 && Object.values(r.json.sweep.rules).every((x) => x.ran === true));
+  check('daily sweep runs all 4 rules', r.status === 200 && Object.values(r.json.sweep.rules).every((x) => x.ran === true));
+  check('sweep has no call_runner rule at all', r.json.sweep.rules.call_runner === undefined);
   check('sweep resolved the pending eligibility (simulation)', r.json.sweep.rules.eligibility_checks.result.resolved === 1);
   check('sweep flagged the expiring auth + near appeal deadline', r.json.sweep.rules.auth_scan.result.expiring === 1 && r.json.sweep.rules.followup_scan.result.denialsNearDeadline === 1);
-  check('call runner processed the queued call (simulation)', r.json.sweep.rules.call_runner.result.processed === 1);
 
   r = await req('GET', `/api/clinics/${clinicId}/verifications`);
   const tkVer = r.json.verifications.find((v) => v.patient_id === tkId);
@@ -255,17 +254,11 @@ async function main() {
   r = await req('POST', `/api/clinics/${clinicId}/claims/${claimId}/scrub`, {});
   check('scrub still passes on an expiring auth', r.json.scrub.passed === true);
 
-  r = await req('GET', `/api/clinics/${clinicId}/call-queue`);
-  check('queue item done after sweep', r.json.queue.find((q) => q.id === queueId).status === 'done');
-
-  r = await req('GET', `/api/clinics/${clinicId}/payer-calls`);
-  check('sweep logged a simulated Sara call (pending)', r.json.calls.length === 1 && r.json.calls[0].caller === 'sara' && r.json.calls[0].outcome === 'pending' && r.json.calls[0].is_simulated === true);
-
   r = await req('GET', `/api/clinics/${clinicId}/alert-digests`);
   check('sweep did not duplicate today’s digest', r.json.digests.length === 1);
 
   r = await req('GET', '/api/automation/runs');
-  check('run history has all 5 rule runs', r.json.runs.length >= 5);
+  check('run history has all 4 rule runs', r.json.runs.length >= 4);
 
   r = await req('PATCH', '/api/automation/rules/alert_digest', { enabled: false });
   check('alert_digest rule toggled off', r.status === 200 && r.json.rule.enabled === false);
@@ -316,8 +309,15 @@ async function main() {
   // --- UI static check ---------------------------------------------------------------
   const homeRes = await fetch(`${base}/`);
   check('app UI serves', homeRes.status === 200);
+  const homeHtml = await homeRes.text();
+  check('simulation banner no longer mentions calls',
+    homeHtml.includes('Clearinghouse submits and vendor connections run on the built-in simulator')
+    && !/Sara/i.test(homeHtml));
   const appJs = await (await fetch(`${base}/app.js`)).text();
   check('UI has Subscribe / Automation / Costs tabs + actions', ['renderSubscribe', 'renderAutomation', 'renderCosts', 'sub-trial', 'run-daily', 'send-digest', 'goto-subscribe'].every((s) => appJs.includes(s)));
+  check('UI has no Payer Calls tab, page or calls code anywhere',
+    !appJs.includes('Payer Calls') && !appJs.includes('renderCalls') && !/Sara/i.test(appJs)
+    && !appJs.includes('payer-calls') && !appJs.includes('call-queue') && !appJs.includes('toggle-optin'));
 
   server.close();
   await memPool.end();

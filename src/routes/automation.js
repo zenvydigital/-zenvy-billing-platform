@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Automation (Pass 3): the 5 automation rules + run history + manual runs.
+ * Automation (Pass 3): the 4 automation rules + run history + manual runs.
  *
  * Platform-level, Zenvy-owner-only (clinic users never see it):
- *   GET  /api/automation/rules        — the 5 rules + on/off + last run
+ *   GET  /api/automation/rules        — the 4 rules + on/off + last run
  *   PATCH /api/automation/rules/:key  — toggle a rule on/off
  *   GET  /api/automation/runs         — run history, newest first
  *   POST /api/automation/run/:key     — run one rule now (manual runs
@@ -35,7 +35,10 @@ router.use(requireZenvyOwner);
 
 router.get('/rules', async (req, res, next) => {
   try {
-    const { rows } = await query('SELECT * FROM automation_rules ORDER BY rule_key');
+    // Pass 9 removed the call-runner rule: the DB seed row is left in
+    // place (no migration) but is never listed, toggled or run — the
+    // rule no longer exists as a product feature.
+    const { rows } = await query("SELECT * FROM automation_rules WHERE rule_key <> 'call_runner' ORDER BY rule_key");
     res.json({
       ok: true,
       rules: rows.map((r) => ({

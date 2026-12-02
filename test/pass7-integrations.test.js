@@ -6,9 +6,9 @@
  * Runs the real Express app over HTTP against an in-memory Postgres
  * (pg-mem). No live DB, no network, no real keys, no real data.
  *
- * Covers: GET /api/integrations returns all 11 vendors (CentralReach,
+ * Covers: GET /api/integrations returns all 10 vendors (CentralReach,
  * Rethink BH, Catalyst, Availity, Office Ally, Waystar, Change
- * Healthcare, Optum, Trizetto, WPS EDI, Twilio) each with syncIn /
+ * Healthcare, Optum, Trizetto, WPS EDI) each with syncIn /
  * syncOut, authorization steps, mode 'simulation' and lastSyncAt null,
  * plus the exact `split` and `bridge` wording; the EHR two-way mapping
  * (sessions/authorizations/roster in, claim status/payments/denials out)
@@ -54,7 +54,7 @@ const BRIDGE =
   'Until a live connection exists, the working path is file upload: ERA file, aging report and CSV import — the bridge, not a failure.';
 
 const ALL_VENDORS = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar',
-  'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio'];
+  'change_healthcare', 'optum', 'trizetto', 'wps_edi'];
 const EHR_VENDORS = ['centralreach', 'rethink', 'catalyst'];
 const CLEARINGHOUSES_837 = ['waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi'];
 
@@ -141,11 +141,11 @@ async function main() {
   const billerACookie = await makeUser('Biller A', 'billera@example.com', 'biller', clinicA);
   const viewerACookie = await makeUser('Viewer A', 'viewera@example.com', 'viewer', clinicA);
 
-  // --- 1. GET /api/integrations: 11 vendors, sync mapping, split/bridge
+  // --- 1. GET /api/integrations: 10 vendors, sync mapping, split/bridge
   r = await req(base, 'GET', '/api/integrations', undefined, ownerCookie);
   check('integrations page answers', r.status === 200 && r.json.ok === true);
-  check('all 11 vendors present, in order',
-    r.json.integrations.length === 11
+  check('all 10 vendors present, in order',
+    r.json.integrations.length === 10
     && JSON.stringify(r.json.integrations.map((v) => v.vendor)) === JSON.stringify(ALL_VENDORS));
   check('every vendor has syncIn/syncOut, steps, simulation mode, lastSyncAt null',
     r.json.integrations.every((v) => Array.isArray(v.syncIn) && v.syncIn.length > 0
@@ -182,9 +182,8 @@ async function main() {
     /271/.test(byVendor.get('availity').syncIn.join(' '))
     && /835/.test(byVendor.get('availity').syncIn.join(' '))
     && /270/.test(byVendor.get('availity').syncOut.join(' ')));
-  check('twilio: voice only, no EDI',
-    byVendor.get('twilio').edi === 'No EDI — voice only.'
-    && /Outbound payer calls/.test(byVendor.get('twilio').syncOut.join(' ')));
+  check('no phone vendor any more (removed with payer calls in Pass 9)',
+    !byVendor.has('twilio') && !/Sara|Payer Calls|payer-calls/i.test(JSON.stringify(r.json)));
 
   // --- 2. live refusal for EVERY vendor --------------------------------
   for (const v of ALL_VENDORS) {
@@ -193,7 +192,7 @@ async function main() {
       r.status === 409 && /cannot be switched to Live/.test(r.json.error || ''));
   }
   r = await req(base, 'GET', '/api/integrations', undefined, ownerCookie);
-  check('all 11 still in simulation after the refusals',
+  check('all 10 still in simulation after the refusals',
     r.json.integrations.every((v) => v.mode === 'simulation' && v.lastSyncAt === null));
   r = await req(base, 'POST', '/api/integrations/not_a_vendor/mode', { mode: 'live' }, ownerCookie);
   check('unknown vendor mode change is 404', r.status === 404);
@@ -203,8 +202,10 @@ async function main() {
   check('mode off is allowed', r.status === 200 && r.json.mode === 'off');
   r = await req(base, 'POST', '/api/integrations/waystar/mode', { mode: 'simulation' }, ownerCookie);
   check('mode simulation is allowed', r.status === 200 && r.json.mode === 'simulation');
-  r = await req(base, 'POST', '/api/integrations/twilio/mode', { mode: 'live' }, ownerACookie);
+  r = await req(base, 'POST', '/api/integrations/waystar/mode', { mode: 'live' }, ownerACookie);
   check('clinic owner cannot change vendor modes (403)', r.status === 403);
+  r = await req(base, 'POST', '/api/integrations/twilio/mode', { mode: 'live' }, ownerCookie);
+  check('removed phone vendor is an unknown vendor now (404)', r.status === 404);
   r = await req(base, 'GET', '/api/integrations');
   check('integrations page needs auth (401)', r.status === 401);
 

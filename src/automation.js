@@ -1,7 +1,10 @@
 'use strict';
 
 /**
- * Automation engine (Pass 3): the 5 automation rules + daily sweep.
+ * Automation engine (Pass 3): the 4 automation rules + daily sweep.
+ *
+ * (Pass 9: the call-runner rule was removed — clinics handle payer
+ * contact themselves now, so there is no call queue and no call runner.)
  *
  * Rules (seeded ON in 003_platform.sql; the owner toggles each):
  *   eligibility_checks — re-check pending verifications (simulation:
@@ -12,9 +15,6 @@
  *     still cover claims — the scrubber accepts 'active' and 'expiring'.
  *   followup_scan — list open denials with appeal deadlines ≤14 days
  *     and submitted claims older than 30 days (read-only; no state change).
- *   call_runner — process ONE queued payer call per run, for opt-in
- *     clinics only (simulation: logs a Sara call with outcome 'pending'
- *     — payer line busy, queued for retry — no live Twilio call).
  *   alert_digest — compose + queue + attempt delivery of today's digest
  *     for every clinic with alerts on and an alert email set.
  *
@@ -30,13 +30,12 @@ const { daysUntil } = require('./util');
 const { audit } = require('./audit');
 const { queueAndSendDigest } = require('./digest');
 
-const RULE_ORDER = ['eligibility_checks', 'auth_scan', 'followup_scan', 'call_runner', 'alert_digest'];
+const RULE_ORDER = ['eligibility_checks', 'auth_scan', 'followup_scan', 'alert_digest'];
 
 const RULE_LABELS = {
   eligibility_checks: 'Eligibility re-checks',
   auth_scan: 'Authorization expiry scan',
   followup_scan: 'Denial + AR follow-up scan',
-  call_runner: 'Sara payer-call runner',
   alert_digest: 'Email alert digest',
 };
 
@@ -122,42 +121,6 @@ async function runFollowupScan(q) {
   };
 }
 
-/** call_runner: process ONE queued payer call (opt-in clinics only, simulation). */
-async function runCallRunner(q) {
-  const { rows } = await q(
-    `SELECT q.* FROM payer_call_queue q
-      JOIN clinics c ON c.id = q.clinic_id
-     WHERE q.status = 'queued' AND c.payer_calls_opt_in = TRUE
-     ORDER BY q.created_at ASC LIMIT 1`
-  );
-  if (rows.length === 0) {
-    return { processed: 0, note: 'Queue is empty (or no opt-in clinic has a queued call).' };
-  }
-  const item = rows[0];
-  await q(`UPDATE payer_call_queue SET status = 'processing', updated_at = now() WHERE id = $1`, [item.id]);
-  const ins = await q(
-    `INSERT INTO payer_calls (clinic_id, claim_id, queue_id, caller, outcome, status_answer, next_action, is_simulated)
-     VALUES ($1, $2, $3, 'sara', 'pending', $4, $5, TRUE) RETURNING *`,
-    [
-      item.clinic_id,
-      item.claim_id,
-      item.id,
-      'Automated sweep: payer line busy — queued for a retry. (Simulation — no live Twilio call was placed.)',
-      'Retry on the next sweep.',
-    ]
-  );
-  await q(`UPDATE payer_call_queue SET status = 'done', updated_at = now() WHERE id = $1`, [item.id]);
-  await audit(q, {
-    actor: null,
-    clinicId: item.clinic_id,
-    entity: 'payer_call',
-    entityId: ins.rows[0].id,
-    action: 'create',
-    detail: { queue_id: item.id, claim_id: item.claim_id, caller: 'sara', outcome: 'pending', simulation: true },
-  });
-  return { processed: 1, queueId: item.id, claimId: item.claim_id, callId: ins.rows[0].id, simulation: true };
-}
-
 /** alert_digest: today's digest for every clinic with alerts on + an email set. */
 async function runAlertDigest(q) {
   const { rows: clinics } = await q(
@@ -185,7 +148,6 @@ async function runRule(q, ruleKey, actor) {
     eligibility_checks: runEligibilityChecks,
     auth_scan: runAuthScan,
     followup_scan: runFollowupScan,
-    call_runner: runCallRunner,
     alert_digest: runAlertDigest,
   };
   const run = runners[ruleKey];
@@ -235,6 +197,5 @@ module.exports = {
   runEligibilityChecks,
   runAuthScan,
   runFollowupScan,
-  runCallRunner,
   runAlertDigest,
 };

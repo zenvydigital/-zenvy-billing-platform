@@ -1,17 +1,16 @@
 'use strict';
 
 /**
- * Billing: verifications, authorizations, sessions, claims, denials,
- * payer calls + queue.
+ * Billing: verifications, authorizations, sessions, claims, denials.
+ *
+ * (Pass 9: the calling feature was removed — clinics handle payer
+ * contact themselves now. There is no call queue, no call log and no
+ * call outcome path.)
  *
  * Hard rules:
  *   - Scrub gate: a claim CANNOT be submitted until scrub passes.
  *   - Clearinghouse submit is SIMULATION until a live account exists
  *     (batch refs + payer claim numbers are labelled SIM-*).
- *   - Payer-call queue is OPT-IN only — a clinic that has not enabled
- *     payer calls gets a plain refusal, server-enforced.
- *   - A logged call outcome updates the claim (paid → claim paid +
- *     open denials resolved; denied → claim denied + denial recorded).
  *   - Deletes unlink (claim delete unlinks its session; auth delete
  *     unlinks its sessions) and show plain messages, never raw SQL.
  */
@@ -25,7 +24,6 @@ const { requireAuth, requireWrite, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
 const { scoreClaim } = require('../risk');
-const { applyCallOutcome, OUTCOMES } = require('../calls');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -395,8 +393,6 @@ router.delete('/claims/:id', requireWrite, async (req, res, next) => {
     const blocking = [];
     const den = await query('SELECT count(*)::int AS n FROM denials WHERE claim_id = $1', [claim.id]);
     if (den.rows[0].n > 0) blocking.push(`${den.rows[0].n} denial record(s)`);
-    const calls = await query('SELECT count(*)::int AS n FROM payer_calls WHERE claim_id = $1', [claim.id]);
-    if (calls.rows[0].n > 0) blocking.push(`${calls.rows[0].n} payer call log(s)`);
     if (blocking.length > 0) {
       throw new ApiError(409, `This claim cannot be deleted — it still has ${blocking.join(' and ')}. Those records are kept for the clinic's history.`);
     }
@@ -577,129 +573,6 @@ router.patch('/denials/:id', requireWrite, async (req, res, next) => {
     const updated = await applyMerge(query, 'denials', rows[0], ['denial_code', 'reason', 'status', 'appeal_deadline', 'notes'], req.body);
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'denial', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, denial: cleanRow(updated, [], ['appeal_deadline']) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// ------------------------------------------------------- payer calls + queue
-
-function requirePayerOptIn(clinic) {
-  if (!clinic.payer_calls_opt_in) {
-    throw new ApiError(
-      403,
-      'Payer calls are not enabled for this clinic. The clinic owner must turn on payer calls (opt-in) before Sara or the team can call payers for it.'
-    );
-  }
-}
-
-router.get('/call-queue', async (req, res, next) => {
-  try {
-    const { rows } = await query(
-      `SELECT q.*, p.initials AS patient_initials, c.date_of_service, c.cpt_code, c.billed_amount, c.status AS claim_status
-         FROM payer_call_queue q
-         JOIN claims c ON c.id = q.claim_id
-         JOIN patients p ON p.id = c.patient_id
-        WHERE q.clinic_id = $1 ORDER BY q.created_at ASC`,
-      [req.clinic.id]
-    );
-    res.json({ ok: true, queue: rows.map((r) => cleanRow(r, ['billed_amount'], ['date_of_service'])) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.post('/call-queue', requireWrite, async (req, res, next) => {
-  try {
-    requirePayerOptIn(req.clinic);
-    const { rows: claimRows } = await query('SELECT * FROM claims WHERE id = $1 AND clinic_id = $2', [req.body.claim_id, req.clinic.id]);
-    if (claimRows.length === 0) throw new ApiError(404, 'Claim not found in this clinic.');
-    const question = String(req.body.question || '').trim();
-    if (!question) throw new ApiError(400, 'The exact question to ask the payer is required.');
-    const ins = await query(
-      `INSERT INTO payer_call_queue (clinic_id, claim_id, question) VALUES ($1, $2, $3) RETURNING *`,
-      [req.clinic.id, claimRows[0].id, question]
-    );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_call_queue', entityId: ins.rows[0].id, action: 'create', detail: { claim_id: claimRows[0].id } });
-    res.status(201).json({ ok: true, queueItem: cleanRow(ins.rows[0]) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.post('/call-queue/:id/cancel', requireWrite, async (req, res, next) => {
-  try {
-    const { rows } = await query('SELECT * FROM payer_call_queue WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
-    if (rows.length === 0) throw new ApiError(404, 'Queue item not found.');
-    const updated = await query("UPDATE payer_call_queue SET status = 'cancelled', updated_at = now() WHERE id = $1 RETURNING *", [req.params.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_call_queue', entityId: Number(req.params.id), action: 'cancel', detail: {} });
-    res.json({ ok: true, queueItem: cleanRow(updated.rows[0]) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.get('/payer-calls', async (req, res, next) => {
-  try {
-    const { rows } = await query(
-      `SELECT pc.*, p.initials AS patient_initials, c.date_of_service, c.cpt_code
-         FROM payer_calls pc
-         JOIN claims c ON c.id = pc.claim_id
-         JOIN patients p ON p.id = c.patient_id
-        WHERE pc.clinic_id = $1 ORDER BY pc.called_at DESC`,
-      [req.clinic.id]
-    );
-    res.json({ ok: true, calls: rows.map((r) => cleanRow(r, [], ['date_of_service'])) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/**
- * Log a payer call. The outcome updates the claim:
- *   paid   → claim paid (+ open denials resolved)
- *   denied → claim denied + denial recorded
- *   other  → logged only, claim keeps its status
- */
-router.post('/payer-calls', requireWrite, async (req, res, next) => {
-  try {
-    requirePayerOptIn(req.clinic);
-    const { rows: claimRows } = await query('SELECT * FROM claims WHERE id = $1 AND clinic_id = $2', [req.body.claim_id, req.clinic.id]);
-    if (claimRows.length === 0) throw new ApiError(404, 'Claim not found in this clinic.');
-    const claim = claimRows[0];
-    const outcome = String(req.body.outcome || '').trim();
-    if (!OUTCOMES.includes(outcome)) {
-      throw new ApiError(400, 'Outcome must be paid, denied, partial, pending or info-received.');
-    }
-    if (req.body.caller !== undefined && !['sara', 'team'].includes(req.body.caller)) {
-      throw new ApiError(400, 'Caller must be sara or team.');
-    }
-    let queueId = null;
-    if (req.body.queue_id) {
-      const q = await query('SELECT id FROM payer_call_queue WHERE id = $1 AND clinic_id = $2', [req.body.queue_id, req.clinic.id]);
-      if (q.rows.length > 0) queueId = q.rows[0].id;
-    }
-    // Outcome rules live in src/calls.js (shared with the Sara dialer
-    // bridge) — paid → claim paid + open denials resolved; denied →
-    // claim denied + denial recorded; anything else is logged only.
-    const { call, claim: updatedClaim } = await applyCallOutcome(query, req.clinic.id, claim, {
-      caller: req.body.caller || 'team',
-      outcome,
-      statusAnswer: req.body.status_answer || null,
-      referenceNumber: req.body.reference_number || null,
-      nextAction: req.body.next_action || null,
-      amountPaid: req.body.amount_paid || null,
-      denialCode: req.body.denial_code || null,
-      queueId,
-    });
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_call', entityId: call.id, action: 'create', detail: { claim_id: claim.id, outcome, caller: req.body.caller || 'team', simulation: true } });
-    res.status(201).json({
-      ok: true,
-      call: cleanRow(call),
-      claim: cleanClaim(updatedClaim),
-      simulation: true,
-      simulationNote: 'Simulation mode — no live Twilio call was placed. Connect Twilio at deployment for live Sara calls.',
-    });
   } catch (err) {
     next(err);
   }

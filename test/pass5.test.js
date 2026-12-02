@@ -117,7 +117,7 @@ async function main() {
   }
 
   r = await req('POST', '/api/public/start-trial',
-    { clinicName: 'Bright Steps ABA', name: 'Sara Clinic', email: 'trial@brightsteps.com', password: 'password123' },
+    { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'trial@brightsteps.com', password: 'password123' },
     null, ip(1));
   check('public signup creates trial clinic', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
   check('trial ends in 7 days', r.json.trialEndsAt === d(7) && r.json.clinic.trial_ends_at === d(7));

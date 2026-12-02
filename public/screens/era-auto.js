@@ -51,7 +51,7 @@ async function renderEraAuto() {
       <td>${esc(e.payer_claim_number)}</td><td>${esc(e.patient_initials)}</td><td>${esc(e.date_of_service)}</td>
       <td>${esc(e.cpt_code)}</td><td>${money(e.paid_amount)}</td>
       <td>${canWrite() ? `<button class="btn small" data-action="match-era" data-id="${e.id}">Match to claim</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="6">Nothing unmatched — every line found its claim.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">Nothing unmatched — every line found its claim.</td></tr>'}</tbody></table>
   </div>
   <div class="card">
     <h2>All ERA lines</h2>
@@ -63,6 +63,6 @@ async function renderEraAuto() {
         ${e.status === 'unmatched' ? `<button class="btn small" data-action="match-era" data-id="${e.id}">Match to claim</button>` : ''}
         ${e.status === 'matched' ? `<button class="btn small" data-action="post-era" data-id="${e.id}">Post payment</button>` : ''}
       ` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="7">No ERA lines yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No ERA lines yet.</td></tr>'}</tbody></table>
   </div>`;
 }

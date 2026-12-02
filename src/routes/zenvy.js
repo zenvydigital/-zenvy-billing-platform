@@ -8,7 +8,9 @@
  * a clinic must never see what the platform costs Zenvy to run.
  * The numbers are the ones Rza was given when the platform was priced:
  * $500/month per clinic, Paddle 5% + $0.50 per payment, server and
- * email on free tiers to start, Sara calls $1–2 each (opt-in only).
+ * email on free tiers to start. (Pass 9: the calling feature was
+ * removed — clinics handle payer contact themselves now, so there is
+ * no call cost line.)
  */
 
 const express = require('express');
@@ -26,7 +28,6 @@ const COSTS = {
     { item: 'Database — Supabase Free (500 MB, no expiry)', cost: '$0' },
     { item: 'Email alerts — Resend free tier (3,000 emails/month)', cost: '$0' },
     { item: 'Paddle fee — per $500 payment (5% + $0.50)', cost: '$25.50' },
-    { item: 'Sara payer calls — opt-in clinics only, per call', cost: '$1–2' },
     { item: 'AI — Gemini free tier + Deepgram $200 free credit', cost: '$0 to start' },
   ],
   profit: [
@@ -37,7 +38,6 @@ const COSTS = {
   notes: [
     'No cost is charged before a clinic pays — Paddle only takes its fee from a real payment.',
     'The first paying clinic covers the server many times over; hosting is shared across clinics, so profit grows faster than cost.',
-    'Sara calls only cost money for clinics that opt in — a clinic that never enables payer calls costs $0 in calls.',
     'Planning figures, not a promise — hosting moves to $20–50/mo on DigitalOcean once revenue starts.',
   ],
 };

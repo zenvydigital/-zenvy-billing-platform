@@ -37,6 +37,8 @@
   --amber: #e37400;
   --amber-bg: #fef7e0;
   --radius: 12px;
+  --radius-lg: 16px;
+  --gold-dark: #b28e1f;  /* gold hover — navy text keeps contrast */
   --shadow: 0 1px 2px rgba(60, 64, 67, .3), 0 1px 3px 1px rgba(60, 64, 67, .15);
   --shadow-lg: 0 1px 3px rgba(60, 64, 67, .3), 0 4px 8px 3px rgba(60, 64, 67, .15);
 }
@@ -88,11 +90,19 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
 .topbar {
   position: sticky; top: 0; z-index: 20;
   background: #fff; border-bottom: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(60, 64, 67, .08);
   padding: 12px 24px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
 }
 .spacer { flex: 1; }
-.who { font-size: 13px; color: var(--muted); text-align: right; line-height: 1.45; }
-.who::first-line { font-weight: 600; color: var(--ink); }
+/* Signed-in user: navy initial avatar + name/email stacked right. */
+.who { display: flex; align-items: center; gap: 10px; }
+.who-avatar {
+  flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%;
+  background: var(--navy); color: #fff; font-size: 15px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+.who-text { font-size: 13px; color: var(--muted); text-align: right; line-height: 1.45; }
+.who-text::first-line { font-weight: 600; color: var(--ink); }
 
 main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 100%; }
 
@@ -101,7 +111,7 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
   background: #fff; border: 1px solid var(--line); border-radius: var(--radius);
   padding: 24px; margin-bottom: 16px; box-shadow: var(--shadow);
 }
-.card h2 { margin: 0 0 6px; color: var(--ink); font-size: 20px; font-weight: 500; line-height: 1.3; }
+.card h2 { margin: 0 0 6px; color: var(--ink); font-size: 20px; font-weight: 500; line-height: 1.3; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card h3 { margin: 22px 0 8px; color: var(--ink); font-size: 15px; font-weight: 500; }
 .card p { margin: 6px 0; color: var(--muted); line-height: 1.6; }
 .card p strong, .card li strong { color: var(--ink); }
@@ -109,11 +119,8 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 .card ul li, .card ol li { margin: 4px 0; }
 .muted { color: var(--muted); font-size: 13px; }
 
-/* Trial / subscription cards get a soft gold tint so the offer stands out. */
-.card:has([data-action="goto-subscribe"]) {
-  background: linear-gradient(180deg, #fffdf4, #fff 75%);
-  border-color: var(--gold-line);
-}
+/* Trial / subscription cards: the premium trial banner owns the gold
+   treatment now (.trial-banner, Pass 9) — no blanket gold tint here. */
 
 /* Simulation banner: slim info strip, not a full card. */
 #simBanner {
@@ -178,7 +185,7 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 /* ---------- Tables ---------- */
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
-th { color: var(--muted); font-size: 12px; font-weight: 500; letter-spacing: .02em; }
+th { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: #f8f9fa; }
 td .btn { margin: 2px 2px 2px 0; }
@@ -249,6 +256,8 @@ footer {
   margin-top: auto; text-align: center; color: var(--muted); font-size: 13px;
   padding: 24px 20px 32px; border-top: 1px solid var(--line-soft);
 }
+footer a { color: var(--muted); text-decoration: none; }
+footer a:hover { color: var(--navy); text-decoration: underline; }
 
 /* ---------- Narrow screens: sidebar becomes a top nav strip ---------- */
 @media (max-width: 900px) {
@@ -264,7 +273,7 @@ footer {
     width: auto; white-space: nowrap; border-left: none;
     border-bottom: 3px solid transparent; border-radius: 8px 8px 0 0; padding: 8px 12px;
   }
-  .tab.active { background: transparent; border-bottom-color: var(--gold); }
+  .tab.active { background: var(--navy-100); border-bottom-color: var(--gold); }
   .tab::before { display: none !important; }
   .tab[data-tab="import"], .tab[data-tab="subscribe"] { margin-top: 0; }
   .topbar { padding: 10px 16px; }
@@ -313,6 +322,7 @@ footer {
 .skeleton .skel-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   .skel { animation: none; }
+  #toast { animation: none; }
 }
 
 /* ---------- Empty states (replace bare "No X yet." table rows) ---------- */
@@ -399,4 +409,149 @@ select.clinicpick { flex: 1 1 auto; }
   form.grid { grid-template-columns: 1fr; }
   .card { padding: 14px; }
   .skel-title { width: 64%; }
+}
+
+/* ==================================================================
+   PASS 9 — ADVANCED DESIGN POLISH (design-only stream)
+   Premium trial banner, dashboard hierarchy, auth + subscribe
+   polish, sidebar/topbar consistency, one button/input/table
+   system. No behaviour, pricing or logic changes. The honest
+   "Simulation mode" labelling (.pill.sim, #simBanner) is NOT
+   restyled or hidden — its rules above are untouched.
+   ================================================================== */
+
+/* ---------- Gold action button (trial Activate CTA) ---------- */
+.btn.gold { background: var(--gold); border-color: var(--gold); color: var(--navy); }
+.btn.gold:hover { background: var(--gold-dark); border-color: var(--gold-dark); color: var(--navy); }
+
+/* ---------- Trial banner: navy product banner, gold accent ---------- */
+.trial-banner {
+  background: var(--navy); color: #fff; border: 1px solid var(--navy);
+  border-radius: var(--radius-lg); padding: 26px 28px;
+  display: flex; align-items: center; gap: 28px;
+  box-shadow: var(--shadow-lg); position: relative; overflow: hidden;
+}
+.trial-banner::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+  background: var(--gold);
+}
+.trial-banner .trial-copy { flex: 1; min-width: 0; }
+.trial-eyebrow {
+  display: block; font-size: 11px; font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--gold); margin-bottom: 6px;
+}
+.trial-banner h2 { color: #fff; font-size: 22px; margin: 0 0 6px; }
+.trial-banner p { color: rgba(255, 255, 255, .82); margin: 0; font-size: 14px; }
+.trial-banner p strong { color: #fff; }
+.trial-action { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; flex: 0 0 auto; }
+.trial-days { display: flex; align-items: baseline; gap: 8px; }
+.trial-days-n {
+  font-size: 44px; font-weight: 700; color: var(--gold); line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.trial-days-l { font-size: 14px; color: rgba(255, 255, 255, .82); }
+.trial-banner .btn.gold { box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+
+/* ---------- Dashboard: Quick-Start checklist ---------- */
+.card ul.checklist { list-style: none; margin: 14px 0 4px; padding-left: 0; }
+.card ul.checklist li {
+  position: relative; padding: 7px 0 7px 32px; margin: 0;
+  color: var(--ink-soft); line-height: 1.55; font-size: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.card ul.checklist li:last-child { border-bottom: none; }
+.card ul.checklist li::before {
+  content: ""; position: absolute; left: 0; top: 9px; width: 20px; height: 20px;
+  border-radius: 50%; border: 2px solid var(--line); background: #fff;
+}
+.card ul.checklist li.done { color: var(--ink); }
+.card ul.checklist li.done::before {
+  content: "✓"; border-color: var(--green); background: var(--green); color: #fff;
+  font-size: 12px; font-weight: 700; line-height: 17px; text-align: center;
+}
+
+/* ---------- Dashboard: "Needs attention" alert rows (no emoji) ---------- */
+.alert-item {
+  display: flex; gap: 12px; align-items: flex-start;
+  padding: 12px 14px; margin: 10px 0; border-radius: 10px;
+  border: 1px solid var(--line); border-left: 3px solid var(--amber);
+  background: var(--amber-bg); color: var(--ink-soft); font-size: 14px; line-height: 1.55;
+}
+.alert-item::before {
+  content: "!"; flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--amber); color: #fff; font-size: 13px; font-weight: 700;
+  line-height: 22px; text-align: center; margin-top: 1px;
+}
+.alert-item.bad { border-left-color: var(--red); background: var(--red-bg); }
+.alert-item.bad::before { background: var(--red); }
+.alert-item strong { color: var(--ink); }
+
+/* ---------- Dashboard: clinic summary card ---------- */
+.clinic-summary .clinic-meta { font-size: 13px; }
+.clinic-summary .clinic-meta strong { color: var(--ink); }
+.clinic-summary .statgrid { margin-top: 18px; }
+.stat.hero { border-top: 3px solid var(--gold); }
+.stat.hero .n { color: var(--navy); }
+
+/* ---------- Auth screens: stacked form card, full-width primary ---------- */
+.auth-form { padding: 28px; }
+.auth-form h2 { font-size: 22px; }
+.auth-form form.grid { grid-template-columns: 1fr; gap: 12px; }
+.auth-form label input, .auth-form label select { padding: 12px; }
+.auth-form .btn[type="submit"] { width: 100%; padding: 12px 18px; margin-top: 4px; }
+.auth-form .muted { margin-top: 14px; }
+.showcase h2 { color: var(--navy); }
+
+/* ---------- Subscribe screen: price hero + fact lists ---------- */
+.sub-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sub-status h2 { margin: 0; }
+.price-hero {
+  display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+  margin: 16px 0 4px; padding: 18px 20px;
+  background: var(--navy-50); border: 1px solid var(--line-soft); border-radius: 10px;
+}
+.price-hero .price {
+  font-size: 40px; font-weight: 700; color: var(--navy);
+  letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.price-hero .per { font-size: 15px; color: var(--muted); margin-left: 2px; }
+.price-hero .price-note { font-size: 14px; color: var(--muted); }
+.price-hero .price-note strong { color: var(--ink); }
+.card ul.sub-facts { list-style: none; margin: 6px 0; padding-left: 0; }
+.card ul.sub-facts li {
+  padding: 10px 0; margin: 0; border-bottom: 1px solid var(--line-soft);
+  color: var(--ink-soft); line-height: 1.55;
+}
+.card ul.sub-facts li:last-child { border-bottom: none; }
+.card ul.sub-facts li strong { color: var(--ink); }
+.card ul.plan-list { list-style: none; margin: 14px 0; padding-left: 0; }
+.card ul.plan-list li {
+  position: relative; padding: 6px 0 6px 26px; margin: 0;
+  color: var(--ink); line-height: 1.55; font-size: 14px;
+}
+.card ul.plan-list li::before {
+  content: "✓"; position: absolute; left: 2px; top: 6px;
+  color: var(--green); font-weight: 700;
+}
+
+/* ---------- One system: buttons, inputs, tables, toast ---------- */
+.btn { letter-spacing: .01em; }
+input::placeholder, textarea::placeholder { color: #80868b; }
+.card table { margin-top: 12px; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+#toast { animation: toast-in .2s ease; border-left: 4px solid var(--gold); }
+#toast.err { border-left-color: var(--red); }
+
+/* ---------- Mobile (≤640px): banner + auth + price hero stack ---------- */
+@media (max-width: 640px) {
+  .trial-banner { flex-direction: column; align-items: stretch; gap: 16px; padding: 20px; }
+  .trial-action { align-items: flex-start; }
+  .trial-days-n { font-size: 36px; }
+  .auth-form { padding: 20px; }
+  .price-hero { padding: 14px 16px; }
+  .price-hero .price { font-size: 32px; }
+  .who-text { font-size: 12px; }
 }

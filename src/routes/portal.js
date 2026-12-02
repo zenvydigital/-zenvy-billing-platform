@@ -56,10 +56,6 @@ router.get('/', async (req, res, next) => {
         WHERE clinic_id = $1 AND status IN ('active', 'expiring') AND end_date <= $2`,
       [cid, new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)]
     );
-    const queuedCalls = await q(
-      "SELECT count(*)::int AS n FROM payer_call_queue WHERE clinic_id = $1 AND status = 'queued'",
-      [cid]
-    );
     const claims = await q(
       `SELECT c.*, p.initials AS patient_initials FROM claims c
         JOIN patients p ON p.id = c.patient_id
@@ -108,7 +104,6 @@ router.get('/', async (req, res, next) => {
           openArClaims: openAr[0].n,
           openDenials: openDenials[0].n,
           authsExpiring30d: expiring[0].n,
-          queuedCalls: queuedCalls[0].n,
         },
         subscription: {
           status: clinic.subscription_status,

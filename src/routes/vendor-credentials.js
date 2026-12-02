@@ -77,7 +77,7 @@ router.post('/', async (req, res, next) => {
     const vendor = String(req.body.vendor || '').trim();
     const name = String(req.body.name || '').trim();
     const value = req.body.value;
-    if (!VENDORS[vendor]) throw new ApiError(400, 'Unknown vendor — use one of the 11 vendors listed on the Integrations page.');
+    if (!VENDORS[vendor]) throw new ApiError(400, 'Unknown vendor — use one of the 10 vendors listed on the Integrations page.');
     if (!name) throw new ApiError(400, 'A credential name is required (e.g. "API key").');
     if (name.length > 100) throw new ApiError(400, 'Credential name must be 100 characters or fewer.');
     if (typeof value !== 'string' || !value.trim()) throw new ApiError(400, 'A credential value is required.');

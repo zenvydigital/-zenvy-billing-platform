@@ -43,7 +43,7 @@ async function renderBatchEligibility() {
         <td><input type="checkbox" name="patient_ids" value="${p.id}" ${pendingByPatient.has(p.id) ? 'disabled' : ''}></td>
         <td><strong>${esc(p.initials)}</strong></td><td>${esc(p.payer)}</td>
         <td>${pendingByPatient.has(p.id) ? 'Yes — pending verification already open' : 'No'}</td>
-      </tr>`).join('') || '<tr><td colspan="4">No patients yet — add patients first.</td></tr>'}</tbody></table>
+      </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No patients yet — add patients first.</td></tr>'}</tbody></table>
       <p><button class="btn" type="submit">Start batch verification</button></p>
     </form>` : ''}
   </div>
@@ -69,6 +69,6 @@ async function renderBatchEligibility() {
           <label>Notes<input name="notes" value="${esc(v.notes || '')}" placeholder="What the payer said"></label>
           <button class="btn small" type="submit">Record result</button>
         </form>` : esc(v.notes || '')}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No verifications yet — start a batch above.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No verifications yet — start a batch above.</td></tr>'}</tbody></table>
   </div>`;
 }

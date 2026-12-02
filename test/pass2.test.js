@@ -8,8 +8,9 @@
  * Covers: auth + roles, BAA gate, initials validation, viewer block,
  * referrals → patient, verifications + authorizations + expiry scan,
  * sessions → draft claim, scrubber pass/fail, submit gate, partial-update
- * merge, linked deletes, denials, payer-call opt-in gate + outcome
- * updates claim, ERA import/match/post, AR + dashboard, CSV preview/
+ * merge, linked deletes, denials, payer-call endpoints REMOVED (Pass 9:
+ * every calls route is gone — 404 — and the opt-in flag is dead),
+ * ERA import/match/post, AR + dashboard, CSV preview/
  * import/export, demo load/remove, audit log.
  *
  * Run with: npm run test:pass2
@@ -205,28 +206,30 @@ async function main() {
   check('submit accepted (simulation batch + payer number)', r.status === 200 && r.json.claim.status === 'submitted' && /^SIM-BATCH-/.test(r.json.claim.clearinghouse_batch_ref) && /^SIM-/.test(r.json.claim.payer_claim_number) && r.json.simulation === true);
   const submittedPayerNo = r.json.claim.payer_claim_number;
 
-  // --- denials + payer calls (opt-in gate) -----------------------------
+  // --- denials (payer calls removed in Pass 9) -------------------------
   r = await req('POST', `/api/clinics/${clinicId}/denials`, { claim_id: badClaimId, denial_code: 'CO-197', reason: 'Authorization missing', appeal_deadline: d(20) });
   check('denial recorded, claim denied', r.status === 201 && r.json.denial.denial_code === 'CO-197');
 
+  // Pass 9 removed the whole calling feature: no call queue, no call
+  // log, no dialer bridge — every calls endpoint is gone (404), and
+  // the old opt-in flag is dead (PATCH ignores it, it never turns on).
   r = await req('POST', `/api/clinics/${clinicId}/call-queue`, { claim_id: badClaimId, question: 'Why was claim SIM denied for CO-197?' });
-  check('payer-call queue refused without opt-in', r.status === 403 && /opt-in/i.test(r.json.error));
-
+  check('call queue endpoint is gone (404)', r.status === 404);
+  r = await req('POST', `/api/clinics/${clinicId}/payer-calls`, { claim_id: badClaimId, outcome: 'paid' });
+  check('log-a-call endpoint is gone (404)', r.status === 404);
+  r = await req('GET', `/api/clinics/${clinicId}/payer-calls`);
+  check('call log endpoint is gone (404)', r.status === 404);
+  r = await req('GET', `/api/clinics/${clinicId}/call-queue`);
+  check('call queue list endpoint is gone (404)', r.status === 404);
+  r = await req('GET', `/api/clinics/${clinicId}/call-queue/export`);
+  check('call queue CSV export is gone (404)', r.status === 404);
+  r = await req('POST', `/api/clinics/${clinicId}/call-queue/import-results`, { results: [{ claim_id: badClaimId, outcome: 'paid' }] });
+  check('call results import is gone (404)', r.status === 404);
   r = await req('PATCH', `/api/clinics/${clinicId}`, { payer_calls_opt_in: true });
-  check('payer-call opt-in enabled', r.status === 200 && r.json.clinic.payer_calls_opt_in === true);
-
-  r = await req('POST', `/api/clinics/${clinicId}/call-queue`, { claim_id: badClaimId, question: 'Why was this claim denied for CO-197?' });
-  check('queue item added after opt-in', r.status === 201);
-  const queueId = r.json.queueItem.id;
-
-  r = await req('POST', `/api/clinics/${clinicId}/payer-calls`, {
-    claim_id: badClaimId, queue_id: queueId, caller: 'team', outcome: 'paid',
-    status_answer: 'Payer confirmed payment in full', reference_number: 'REF-1', next_action: 'Watch ERA',
-  });
-  check('call outcome paid → claim paid', r.status === 201 && r.json.claim.status === 'paid' && r.json.simulation === true);
+  check('payer-call opt-in flag is dead (never turns on)', r.status === 200 && r.json.clinic.payer_calls_opt_in !== true);
 
   r = await req('GET', `/api/clinics/${clinicId}/denials`);
-  check('denial auto-resolved by paid call', r.json.denials.every((x) => x.status !== 'open'));
+  check('denial stays open — no call path resolves it any more', r.json.denials.some((x) => x.status === 'open' && x.denial_code === 'CO-197'));
 
   // --- ERA import / match / post ---------------------------------------
   r = await req('POST', `/api/clinics/${clinicId}/claims`, {
@@ -277,7 +280,7 @@ async function main() {
   check('session unlinked (claim_id null)', r.json.sessions.find((s) => s.id === s2).claim_id === null);
 
   r = await req('DELETE', `/api/clinics/${clinicId}/claims/${badClaimId}`);
-  check('claim with denial/call history cannot be deleted (plain message)', r.status === 409 && !/SQL|violates|foreign key/i.test(r.json.error));
+  check('claim with denial history cannot be deleted (plain message)', r.status === 409 && !/SQL|violates|foreign key/i.test(r.json.error));
 
   r = await req('DELETE', `/api/clinics/${clinicId}/patients/${tkId}`);
   check('patient with billing records cannot be deleted (plain message)', r.status === 409 && /billing records/i.test(r.json.error));

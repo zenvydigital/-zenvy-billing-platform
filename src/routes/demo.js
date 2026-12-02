@@ -46,8 +46,8 @@ router.post('/load', async (req, res, next) => {
       const q = (t, p) => client.query(t, p);
 
       const clinic = (await q(
-        `INSERT INTO clinics (name, city, state, timezone, baa_signed, payer_calls_opt_in, alerts_enabled, is_demo)
-         VALUES ('Demo Clinic — SAMPLE DATA', 'Sample City', 'OH', 'America/New_York', TRUE, FALSE, TRUE, TRUE) RETURNING *`
+        `INSERT INTO clinics (name, city, state, timezone, baa_signed, alerts_enabled, is_demo)
+         VALUES ('Demo Clinic — SAMPLE DATA', 'Sample City', 'OH', 'America/New_York', TRUE, TRUE, TRUE) RETURNING *`
       )).rows[0];
       const cid = clinic.id;
 

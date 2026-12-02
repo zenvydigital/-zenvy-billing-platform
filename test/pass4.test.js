@@ -2,8 +2,8 @@
 
 /**
  * Pass 4 end-to-end verification test — integrations, denial-risk score,
- * auto-appeal drafts, Sara dialer bridge, clinic portal, audit-log
- * hardening. Runs the full API against an in-memory Postgres (pg-mem)
+ * auto-appeal drafts, clinic portal, audit-log hardening. (Pass 9: the
+ * Sara dialer bridge section was removed with payer calls.) Runs the
  * + the real Express app over HTTP, on DEMO data, mirroring the
  * artifact's verified end-to-end pass. No live DB, no network, no real
  * keys, no real data. Test data is cleaned up at the end (demo removed).
@@ -89,8 +89,8 @@ async function main() {
   r = await req('POST', '/api/clinics', { name: 'Test Clinic P4', city: 'Columbus', state: 'OH' });
   check('test clinic created', r.status === 201);
   const clinicId = r.json.clinic.id;
-  r = await req('PATCH', `/api/clinics/${clinicId}`, { baa_signed: true, payer_calls_opt_in: true, alerts_enabled: true, alert_email: 'alerts@example.com' });
-  check('test clinic: BAA + opt-in + alerts on', r.status === 200 && r.json.clinic.baa_signed === true && r.json.clinic.payer_calls_opt_in === true);
+  r = await req('PATCH', `/api/clinics/${clinicId}`, { baa_signed: true, alerts_enabled: true, alert_email: 'alerts@example.com' });
+  check('test clinic: BAA + alerts on', r.status === 200 && r.json.clinic.baa_signed === true);
 
   // Clinic-owner user for the portal test.
   r = await req('POST', '/api/auth/register', { name: 'Clinic Owner', email: 'clinicowner@example.com', password: 'password123', clinic_id: clinicId, role: 'owner' });
@@ -107,8 +107,6 @@ async function main() {
   r = await req('POST', '/api/demo/load', {});
   check('demo data loaded', r.status === 201);
   const demoId = r.json.demo.clinicId;
-  r = await req('PATCH', `/api/clinics/${demoId}`, { payer_calls_opt_in: true });
-  check('demo clinic opted in to payer calls', r.status === 200 && r.json.clinic.payer_calls_opt_in === true);
 
   r = await req('GET', `/api/clinics/${demoId}/claims`);
   const demoClaims = r.json.claims;
@@ -173,20 +171,26 @@ async function main() {
     r.status === 200 && r.json.batches.length === 1 && r.json.batches[0].batchRef === batchRef
     && r.json.batches[0].claimCount === 1 && r.json.batches[0].totalBilled === 240);
 
-  // --- 5. Sara queue + daily sweep --------------------------------------
+  // --- 5. daily sweep (calls removed in Pass 9) --------------------------
   r = await req('GET', `/api/clinics/${demoId}/denials`);
   const demoDenial = r.json.denials.find((x) => x.denial_code === 'CO-97');
   check('demo denial CO-97 found', !!demoDenial);
-  r = await req('POST', `/api/clinics/${demoId}/call-queue`, { claim_id: deniedClaim.id, question: 'Why was this claim denied for CO-97, and what is needed to appeal it?' });
-  check('Sara call queued for the denied claim', r.status === 201);
-  const queuedCallId = r.json.queueItem.id;
+
+  // The calling feature is gone: no queue, no call log, no dialer
+  // bridge — and the sweep no longer has a call runner.
+  r = await req('POST', `/api/clinics/${demoId}/call-queue`, { claim_id: deniedClaim.id, question: 'Why was this claim denied for CO-97?' });
+  check('call queue endpoint is gone (404)', r.status === 404);
+  r = await req('GET', `/api/clinics/${demoId}/call-queue/export`);
+  check('call queue CSV export is gone (404)', r.status === 404);
+  r = await req('POST', `/api/clinics/${demoId}/call-queue/import-results`, { results: [{ claim_id: deniedClaim.id, outcome: 'paid' }] });
+  check('call results import is gone (404)', r.status === 404);
+  r = await req('POST', `/api/clinics/${demoId}/payer-calls`, { claim_id: deniedClaim.id, outcome: 'paid' });
+  check('log-a-call endpoint is gone (404)', r.status === 404);
 
   r = await req('POST', '/api/automation/run-daily', {});
-  check('daily sweep ran (eligibility + auth + followup + calls + digest)',
-    r.status === 200 && Object.values(r.json.sweep.rules).filter((x) => x.ran).length === 5);
-  check('sweep: Sara call runner processed 1 queued call',
-    r.json.sweep.rules.call_runner.ran === true && r.json.sweep.rules.call_runner.result.processed === 1
-    && r.json.sweep.rules.call_runner.result.claimId === deniedClaim.id);
+  check('daily sweep ran (eligibility + auth + followup + digest — no calls)',
+    r.status === 200 && Object.values(r.json.sweep.rules).filter((x) => x.ran).length === 4);
+  check('sweep has no call_runner rule at all', r.json.sweep.rules.call_runner === undefined);
   check('sweep: automated checks resolved T.K. eligibility to ELIGIBLE',
     r.json.sweep.rules.eligibility_checks.result.resolved === 1);
   check('sweep: auth scan raised expiring-auth alerts',
@@ -238,67 +242,24 @@ async function main() {
     r.status === 201 && r.json.template === 'aetna-co97'
     && r.json.draft.draft_text.includes('Aetna') && r.json.draft.draft_text.includes('CO-97'));
 
-  // --- 7. Sara dialer bridge ----------------------------------------------
-  r = await req('POST', `/api/clinics/${demoId}/call-queue`, { claim_id: problemClaim.id, question: 'What is the status of this claim, and is the authorization short on units?' });
-  check('second Sara call queued (problem claim)', r.status === 201);
-  const problemQueueId = r.json.queueItem.id;
-
-  const csv = await reqText('GET', `/api/clinics/${demoId}/call-queue/export`);
-  check('queue exports to CSV (headers + queued claim + question)',
-    csv.status === 200 && csv.contentType && csv.contentType.includes('text/csv')
-    && csv.text.includes('queue_id,claim_id,patient_initials')
-    && csv.text.includes(String(problemClaim.id))
-    && csv.text.includes('authorization short on units'));
-
-  // Fresh claim in the test clinic for the denied-import branch.
-  r = await req('POST', `/api/clinics/${clinicId}/patients`, { initials: 'P.Q.', payer: 'UHC', member_id: 'M-9' });
-  const pqId = r.json.patient.id;
-  r = await req('POST', `/api/clinics/${clinicId}/verifications`, { patient_id: pqId, payer: 'UHC', status: 'eligible' });
-  r = await req('POST', `/api/clinics/${clinicId}/authorizations`, {
-    patient_id: pqId, auth_number: 'AUTH-P4', payer: 'UHC', cpt_codes: '97153', total_units: 8, units_used: 0, start_date: d(-30), end_date: d(60),
-  });
-  const authP4 = r.json.authorization.id;
-  r = await req('POST', `/api/clinics/${clinicId}/claims`, {
-    patient_id: pqId, authorization_id: authP4, date_of_service: d(-2), cpt_code: '97153', units: 4, billed_amount: 200,
-  });
-  const freshClaimId = r.json.claim.id;
-  r = await req('POST', `/api/clinics/${clinicId}/claims/${freshClaimId}/submit`, {});
-  check('fresh claim submitted (import test setup)', r.status === 200 && r.json.claim.status === 'submitted');
-  r = await req('POST', `/api/clinics/${clinicId}/call-queue`, { claim_id: freshClaimId, question: 'Why is this claim still unpaid after 30 days?' });
-  const freshQueueId = r.json.queueItem.id;
-
-  r = await req('POST', `/api/clinics/${demoId}/call-queue/import-results`, {
-    results: [
-      { queue_id: problemQueueId, outcome: 'paid', status_answer: 'Paid in full per payer rep', reference_number: 'REF-P4-1', amount_paid: 480 },
-    ],
-  });
-  check('importCallResults: paid outcome → problem claim paid in full',
-    r.status === 200 && r.json.summary.processed === 1 && r.json.summary.failed === 0
-    && r.json.processed[0].claimStatus === 'paid');
+  // --- 7. calling feature removed (Pass 9) ------------------------------
+  // The dialer bridge is gone with the rest of the calling feature:
+  // no queue export, no results import, no call log — and no call
+  // outcome ever changes a claim any more. The denied + problem
+  // claims below are untouched by anything call-shaped.
+  r = await req('GET', `/api/clinics/${demoId}/claims/${deniedClaim.id}`);
+  check('denied claim is still denied (no call path resolved it)', r.json.claim.status === 'denied');
   r = await req('GET', `/api/clinics/${demoId}/claims/${problemClaim.id}`);
-  check('problem claim paid_amount is 480', Number(r.json.claim.paid_amount) === 480);
-
-  r = await req('POST', `/api/clinics/${clinicId}/call-queue/import-results`, {
-    results: [
-      { queue_id: freshQueueId, outcome: 'denied', status_answer: 'CO-197: authorization not on file', denial_code: 'CO-197' },
-      { claim_id: 999999, outcome: 'paid' },
-    ],
-  });
-  check('importCallResults: denied outcome + one bad row reported, not fatal',
-    r.status === 200 && r.json.summary.processed === 1 && r.json.summary.failed === 1
-    && r.json.failed[0].error.includes('999999'));
-  r = await req('GET', `/api/clinics/${clinicId}/claims/${freshClaimId}`);
-  check('fresh claim denied by import', r.json.claim.status === 'denied');
-  r = await req('GET', `/api/clinics/${clinicId}/denials`);
-  check('denial recorded by import (CO-197, open)',
-    r.json.denials.some((x) => x.claim_id === freshClaimId && x.denial_code === 'CO-197' && x.status === 'open'));
-  r = await req('GET', `/api/clinics/${demoId}/call-queue`);
-  check('imported queue items are done', r.json.queue.every((q) => q.status !== 'queued' || q.claim_id !== problemClaim.id));
+  check('problem claim untouched by any call outcome', r.json.claim.status === 'draft');
+  r = await req('GET', '/api/integrations');
+  check('integrations list has no phone vendor any more',
+    r.status === 200 && !r.json.integrations.some((v) => v.vendor === 'twilio')
+    && !JSON.stringify(r.json).match(/Sara|Payer Calls/i));
 
   // --- 8. integrations: live refused ---------------------------------------
   r = await req('GET', '/api/integrations');
-  check('integrations page: 11 vendors, each with steps, all simulation',
-    r.status === 200 && r.json.integrations.length === 11
+  check('integrations page: 10 vendors, each with steps, all simulation',
+    r.status === 200 && r.json.integrations.length === 10
     && r.json.integrations.every((v) => Array.isArray(v.steps) && v.steps.length > 0 && v.mode === 'simulation')
     && r.json.simulation === true);
   r = await req('POST', '/api/integrations/availity/mode', { mode: 'live' });
@@ -311,8 +272,10 @@ async function main() {
   check('mode off is allowed', r.status === 200 && r.json.mode === 'off');
   r = await req('POST', '/api/integrations/waystar/mode', { mode: 'simulation' });
   check('mode simulation is allowed', r.status === 200 && r.json.mode === 'simulation');
-  r = await req('POST', '/api/integrations/twilio/mode', { mode: 'live' }, portalCookie);
+  r = await req('POST', '/api/integrations/waystar/mode', { mode: 'live' }, portalCookie);
   check('clinic owner cannot change vendor modes (403)', r.status === 403);
+  r = await req('POST', '/api/integrations/twilio/mode', { mode: 'live' });
+  check('removed phone vendor is an unknown vendor now (404)', r.status === 404);
 
   // --- 9. clinic portal ------------------------------------------------------
   r = await req('GET', '/api/portal', undefined, portalCookie);
@@ -351,7 +314,11 @@ async function main() {
     && appJs.text.includes('renderIntegrations') && appJs.text.includes('renderAppeals')
     && appJs.text.includes('renderPortal') && appJs.text.includes("action === 'score-claim'")
     && appJs.text.includes("action === 'conn-mode'") && appJs.text.includes("action === 'appeal-file'")
-    && appJs.text.includes("kind === 'import-calls'") && appJs.text.includes("kind === 'edi-status-check'"));
+    && appJs.text.includes("kind === 'edi-status-check'"));
+  check('UI has no Payer Calls tab or calls code anywhere',
+    !appJs.text.includes('Payer Calls') && !appJs.text.includes('renderCalls')
+    && !/Sara/i.test(appJs.text) && !appJs.text.includes('payer-calls')
+    && !appJs.text.includes('call-queue') && !appJs.text.includes('toggle-optin'));
 
   // --- 12. cleanup ---------------------------------------------------------------
   r = await req('POST', '/api/demo/remove', {}, ownerCookie);

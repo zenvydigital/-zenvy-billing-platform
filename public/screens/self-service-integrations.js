@@ -62,7 +62,6 @@ function connCard(c) {
     <p><strong>Syncs in:</strong> ${c.syncIn.map((s) => esc(s)).join(' · ')}</p>
     <p><strong>Syncs out:</strong> ${c.syncOut.map((s) => esc(s)).join(' · ')}</p>
     ${c.authKind === 'oauth' ? `<p class="muted">Sign-in with ${esc(c.label)} (OAuth) is coming — for now, paste the client ID and client secret from your ${esc(c.label)} developer account. No redirect or sign-in happens yet.</p>` : ''}
-    ${c.vendor === 'twilio' ? `<p class="muted">Twilio is normally Zenvy's platform account — most clinics leave this alone.</p>` : ''}
     ${owner ? `
     <form class="grid" data-form="conn-credentials" data-vendor="${esc(c.vendor)}">
       ${fieldInputs}

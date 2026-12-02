@@ -24,7 +24,7 @@
  *                     revocable via token_version)
  *   /api/clinics  — clinics, flags, dashboard, AR, reports, alerts, audit
  *   /api/clinics/:clinicId/* — patients, referrals, verifications,
- *     authorizations, sessions, claims, denials, payer calls, ERA, CSV
+ *     authorizations, sessions, claims, denials, ERA, CSV
  *   /api/clinics/:clinicId/credentials — credentialing tracker (Pass 7)
  *   /api/clinics/:clinicId/analytics — payer performance analytics (Pass 7)
  *   /api/clinics/:clinicId/verifications/batch — batch eligibility (Pass 7)
@@ -45,7 +45,6 @@
  *   /api/integrations — vendor connections + setConnectionMode (Pass 4)
  *   /api/clinics/:clinicId/edi/batches + /claims/:id/status-check (Pass 4)
  *   /api/clinics/:clinicId/appeal-drafts — auto-appeal drafts (Pass 4)
- *   /api/clinics/:clinicId/call-queue/export + /import-results — Sara dialer bridge (Pass 4)
  *   /api/portal   — per-clinic owner view (Pass 4)
  *   /api/clinics/:clinicId/claims/:id/risk — denial-risk score (Pass 4)
  *
@@ -106,7 +105,6 @@ app.use('/api/clinics/:clinicId', require('./routes/era'));
 app.use('/api/clinics/:clinicId', require('./routes/csv'));
 app.use('/api/clinics/:clinicId', require('./routes/alerts'));
 app.use('/api/clinics/:clinicId', require('./routes/appeals'));
-app.use('/api/clinics/:clinicId', require('./routes/dialer'));
 app.use('/api/clinics/:clinicId', require('./routes/integrations').clinic);
 // Pass 7 — advanced features (credentialing, analytics, locations,
 // copay, batch eligibility, branding, self-service vendor connections).

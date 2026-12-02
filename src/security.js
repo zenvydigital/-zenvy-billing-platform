@@ -148,19 +148,21 @@ const loginRateLimiter = createLoginRateLimiter();
 /**
  * Content-Security-Policy for the app. 'self' + Paddle only:
  * Paddle.js loads from cdn.paddle.com and opens checkout in a frame
- * from checkout.paddle.com (sandbox-checkout.paddle.com in sandbox).
- * Inline styles are allowed ('unsafe-inline') because the app uses
- * them sparingly; inline SCRIPTS are not — a new inline script must
- * move to /app.js instead of widening this policy.
+ * from buy.paddle.com (sandbox-buy.paddle.com in sandbox); its
+ * stylesheet comes from cdn.paddle.com (sandbox-cdn.paddle.com in
+ * sandbox) and it loads the ProfitWell snippet from
+ * public.profitwell.com. Inline styles are allowed ('unsafe-inline')
+ * because the app uses them sparingly; inline SCRIPTS are not — a new
+ * inline script must move to /app.js instead of widening this policy.
  */
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' https://cdn.paddle.com",
-  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self' https://cdn.paddle.com https://public.profitwell.com",
+  "style-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com",
   "img-src 'self' data: https:",
   "font-src 'self' https:",
-  "connect-src 'self' https://cdn.paddle.com https://checkout.paddle.com https://sandbox-checkout.paddle.com",
-  "frame-src https://checkout.paddle.com https://sandbox-checkout.paddle.com",
+  "connect-src 'self' https://cdn.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com",
+  "frame-src https://buy.paddle.com https://sandbox-buy.paddle.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

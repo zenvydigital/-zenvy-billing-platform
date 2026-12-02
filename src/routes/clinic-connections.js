@@ -12,7 +12,7 @@
  * Zenvy per clinic, and Zenvy staff never handle a clinic's vendor
  * passwords. There is no manual onboarding step anywhere in this flow.
  *
- *   GET    / — any member of the clinic. All 11 vendors with per-clinic
+ *   GET    / — any member of the clinic. All 10 vendors with per-clinic
  *          status (VENDORS metadata + connection row + hasCredentials).
  *          NEVER returns a credential value.
  *   POST   /:vendor/credentials { fields: { ... } } — clinic owner only,
@@ -167,7 +167,7 @@ function validateCredentialFormat(vendor, fields) {
   return { ok: true, error: null };
 }
 
-/** List all 11 vendors with this clinic's per-vendor connection state. */
+/** List all 10 vendors with this clinic's per-vendor connection state. */
 router.get('/', async (req, res, next) => {
   try {
     const { rows: credRows } = await query(

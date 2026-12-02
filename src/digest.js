@@ -17,6 +17,9 @@
 const { daysUntil, isoDate, asJson } = require('./util');
 const { sendEmail } = require('./resend');
 const { brandingFor, poweredByLine } = require('./branding');
+const {
+  LOGO_URL, SUPPORT_EMAIL, esc, emailLayout, textFooter,
+} = require('./email-layout');
 
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
@@ -102,21 +105,58 @@ async function composeDigest(q, clinic) {
   return items;
 }
 
+/**
+ * Branded digest HTML (Pass 9: shared Zenvy layout from
+ * src/email-layout.js). The clinic's own name/tagline/accent still
+ * appear inside the body (white-label), but the email itself is
+ * unmistakably Zenvy's. Item text is escaped — it carries payer /
+ * auth data, never raw HTML.
+ */
 function digestHtml(clinic, items, digestDate) {
   const lines = items.length === 0
     ? '<li>Nothing expiring soon — no authorizations ending within 30 days and no appeal deadlines within 14 days.</li>'
-    : items.map((i) => `<li>${i.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</li>`).join('');
+    : items.map((i) => `<li>${esc(i.text)}</li>`).join('');
   const b = brandingFor(clinic);
-  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const accent = b.accentColor || '#1a73e8';
-  const header = `<div style="border-left:4px solid ${esc(accent)};padding-left:12px"><p style="margin:0"><strong style="color:${esc(accent)}">${esc(b.name)}</strong>${b.tagline ? ` — ${esc(b.tagline)}` : ''}</p></div>`;
-  return `${header}
+  const clinicLine = `<p style="margin:0 0 16px 0;border-left:4px solid ${esc(accent)};padding-left:12px;"><strong style="color:${esc(accent)}">${esc(b.name)}</strong>${b.tagline ? ` — ${esc(b.tagline)}` : ''}</p>`;
+  return emailLayout({
+    title: `Your daily alert digest — ${digestDate}`,
+    bodyHtml: `${clinicLine}
 <p>Hello ${esc(b.name)},</p>
-<p>Your daily alert digest from Zenvy Digitals (${digestDate}):</p>
+<p>Your daily alert digest from Zenvy Digitals (${esc(digestDate)}):</p>
 <ul>${lines}</ul>
 <p>Authorizations ending within 30 days, appeal deadlines within 14 days and provider credentials expiring within 30 days are listed here. Manage alert settings in the platform (Settings).</p>
-<p>— Zenvy Digitals · ABA Billing, Handled Properly · billing@zenvydigitals.online</p>
-<p style="color:#888;font-size:12px">${esc(poweredByLine())}</p>`;
+<p>— Zenvy Digitals · ABA Billing, Handled Properly · billing@zenvydigitals.online</p>`,
+    reason: 'You received this email because alert digests are turned on for your clinic on the Zenvy Billing Platform.',
+  });
+}
+
+/** Plain-text fallback — same facts as the HTML (items, date, clinic). */
+function digestText(clinic, items, digestDate) {
+  const b = brandingFor(clinic);
+  const lines = items.length === 0
+    ? '- Nothing expiring soon — no authorizations ending within 30 days and no appeal deadlines within 14 days.'
+    : items.map((i) => `- ${i.text}`).join('\n');
+  return `Zenvy Digitals — Your daily alert digest — ${digestDate}
+
+Hello ${b.name},
+
+Your daily alert digest from Zenvy Digitals (${digestDate}):
+
+${lines}
+
+Authorizations ending within 30 days, appeal deadlines within 14 days and provider credentials expiring within 30 days are listed here. Manage alert settings in the platform (Settings).
+
+— Zenvy Digitals · ABA Billing, Handled Properly · billing@zenvydigitals.online${textFooter('You received this email because alert digests are turned on for your clinic on the Zenvy Billing Platform.')}`;
+}
+
+/** Pure renderer: { subject, html, text }. Subject unchanged from Pass 3. */
+function renderDigestEmail(clinic, items, digestDate) {
+  return {
+    subject: `Zenvy alert digest — ${clinic.name} (${digestDate})`,
+    html: digestHtml(clinic, items, digestDate),
+    text: digestText(clinic, items, digestDate),
+  };
 }
 
 /**
@@ -138,10 +178,12 @@ async function queueAndSendDigest(q, clinic) {
       return { digest: row, sent: false, items: asJson(row.items, []), note: 'Today’s digest was already sent — no duplicate sent.' };
     }
     const items = asJson(row.items, []);
+    const rendered = renderDigestEmail(clinic, items, date);
     const attempt = await sendEmail({
       to: clinic.alert_email,
-      subject: `Zenvy alert digest — ${clinic.name} (${date})`,
-      html: digestHtml(clinic, items, date),
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
     });
     const upd = await q(
       `UPDATE alert_emails SET status = $1, error = $2, sent_at = $3 WHERE id = $4 RETURNING *`,
@@ -163,10 +205,12 @@ async function queueAndSendDigest(q, clinic) {
     `INSERT INTO alert_emails (clinic_id, digest_date, items, status) VALUES ($1, $2, $3, 'queued') RETURNING *`,
     [clinic.id, date, JSON.stringify(items)]
   );
+  const rendered = renderDigestEmail(clinic, items, date);
   const attempt = await sendEmail({
     to: clinic.alert_email,
-    subject: `Zenvy alert digest — ${clinic.name} (${date})`,
-    html: digestHtml(clinic, items, date),
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
   });
   const upd = await q(
     `UPDATE alert_emails SET status = $1, error = $2, sent_at = $3 WHERE id = $4 RETURNING *`,
@@ -180,4 +224,4 @@ async function queueAndSendDigest(q, clinic) {
   };
 }
 
-module.exports = { composeDigest, queueAndSendDigest, todayStr, datePlus };
+module.exports = { composeDigest, queueAndSendDigest, todayStr, datePlus, digestHtml, digestText, renderDigestEmail, LOGO_URL, SUPPORT_EMAIL, poweredByLine };

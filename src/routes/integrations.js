@@ -4,7 +4,7 @@
  * Integrations (Pass 4): vendor connections + EDI.
  *
  *   GET  /api/integrations
- *        — the 11 vendors, their mode, two-way sync mapping (syncIn /
+ *        — the 10 vendors, their mode, two-way sync mapping (syncIn /
  *          syncOut), lastSyncAt (always null — no live sync has ever
  *          run), and the exact authorization steps the clinic must
  *          complete before live is even possible. Also returns `split`

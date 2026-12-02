@@ -43,10 +43,10 @@ async function renderCredentialing() {
     <h2>Credentialing <span class="pill">${credentials.length} provider${credentials.length === 1 ? '' : 's'}</span></h2>
     <p>Licenses and payer credentials for this clinic's providers. A credential is <strong>expiring</strong> when it runs out within 90 days and <strong>lapsed</strong> once its expiry date has passed — a lapsed provider should not bill until renewed.</p>
     ${lapsed.length ? `
-    <div class="card" style="border-left: 4px solid #c62828; background: #fdecea;">
-      <h3 style="margin-top: 0;">⚠ ${lapsed.length} lapsed credential${lapsed.length === 1 ? '' : 's'} — action needed</h3>
-      <p>${lapsed.map((c) => `<strong>${esc(c.name)}</strong> (${esc(c.role || 'no role')}) — expired ${esc(c.expiry_date)}${c.payer ? ` · ${esc(c.payer)}` : ''}`).join('<br>')}</p>
-      <p>Renew below (edit the expiry date) before this provider's sessions are billed.</p>
+    <div class="alert-item bad">
+      <div><strong>${lapsed.length} lapsed credential${lapsed.length === 1 ? '' : 's'} — action needed</strong><br>
+      ${lapsed.map((c) => `<strong>${esc(c.name)}</strong> (${esc(c.role || 'no role')}) — expired ${esc(c.expiry_date)}${c.payer ? ` · ${esc(c.payer)}` : ''}`).join('<br>')}
+      <br>Renew below (edit the expiry date) before this provider's sessions are billed.</div>
     </div>` : ''}
     ${!lapsed.length && expiring.length ? `
     <p><span class="pill warn">${expiring.length} expiring within 90 days</span> ${expiring.map((c) => `${esc(c.name)} (${credDaysLabel(c)})`).join(' · ')}</p>` : ''}
@@ -72,7 +72,7 @@ async function renderCredentialing() {
         <button class="btn ghost small" data-action="cred-edit" data-id="${c.id}">Edit</button>
         <button class="btn small" data-action="cred-renew" data-id="${c.id}">Renew</button>
         <button class="btn danger small" data-action="cred-delete" data-id="${c.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="7">No credentials yet — add the first provider above.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No credentials yet — add the first provider above.</td></tr>'}</tbody></table>
     <p class="muted">Expiring soon: ${exp.summary.within_30} within 30 days · ${exp.summary.within_60} within 60 days · ${exp.summary.within_90} within 90 days · ${exp.summary.lapsed} lapsed.</p>
   </div>`;
 

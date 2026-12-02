@@ -45,7 +45,7 @@ async function renderCopay() {
       <td><strong>${esc(d.initials)}</strong></td>
       <td>${money(d.copay_total)}</td><td>${money(d.paid_total)}</td>
       <td>${d.due > 0 ? `<strong>${money(d.due)}</strong> ${pillFor('open')}` : `${money(0)} ${pillFor('paid')}`}</td>
-    </tr>`).join('') || '<tr><td colspan="4">No copays due — no patient has a copay on an authorization yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No copays due — no patient has a copay on an authorization yet.</td></tr>'}</tbody></table>
     <p class="muted">A patient appears here once an authorization carries a copay amount, or once a payment has been recorded for them. Set the per-visit copay on the authorization (Authorizations tab).</p>
   </div>
   ${canWrite() ? `
@@ -70,6 +70,6 @@ async function renderCopay() {
       <td><strong>${esc(p.patient_initials)}</strong></td>
       <td>${money(p.amount)}</td><td>${esc(p.method)}</td>
       <td>${esc(p.recorded_by)}</td><td>${esc(p.notes)}</td>
-    </tr>`).join('') || '<tr><td colspan="6">No copay payments recorded yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No copay payments recorded yet.</td></tr>'}</tbody></table>
   </div>`;
 }

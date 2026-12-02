@@ -9,7 +9,7 @@ const TABS = [
   ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
   ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
   ['sessions', 'Sessions'], ['claims', 'Claims'], ['denials', 'Denials'],
-  ['appeals', 'Appeals'], ['calls', 'Payer Calls'], ['era', 'ERA / Payments'],
+  ['appeals', 'Appeals'], ['era', 'ERA / Payments'],
   ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['analytics', 'Analytics'],
   ['copay', 'Copays'], ['locations', 'Locations'],
   ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
@@ -137,7 +137,7 @@ window.addEventListener('hashchange', () => {
 
 function showSetup() {
   $('#authView').innerHTML = `
-    <div class="card">
+    <div class="card auth-form">
       <span class="pill">First run</span>
       <h2>Create the Zenvy owner account</h2>
       <p>No accounts exist yet. Create the first owner account — this signs you in as the Zenvy platform owner.</p>
@@ -164,12 +164,11 @@ function showLogin() {
           <li>Authorizations with 30 / 14 / 7-day expiry alerts</li>
           <li>Automatic claim scrubbing — a failed scrub blocks the submit</li>
           <li>Denials &amp; appeals with deadlines, AR follow-up oldest-first</li>
-          <li>Payer calls by Sara — opt-in only, off by default</li>
         </ul>
         <p class="muted">Built by a billing company, not a software company. Your data is yours — export it any time.</p>
         <div class="btnrow"><a class="btn" href="#trial">Start free trial</a></div>
       </div>
-      <div class="card">
+      <div class="card auth-form">
         <h2>Sign in</h2>
         <p>Clinic owners sign in with the account they created at signup. Staff use the email and password their clinic owner gave them.</p>
         <form class="grid" data-form="login">
@@ -200,7 +199,7 @@ function showTrial() {
         </ul>
         <p class="muted">One trial per email. Questions? billing@zenvydigitals.online</p>
       </div>
-      <div class="card">
+      <div class="card auth-form">
         <h2>Start your free trial</h2>
         <p>Your clinic is ready the moment you verify your email — we send a 6-digit code to your work email, you enter it, and you are in. No waiting, no sales call.</p>
         <form class="grid" data-form="trial">
@@ -229,7 +228,7 @@ function showVerifyCode(email, opts) {
         <p>We sent a code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Enter it below to activate your account and start your trial.</p>
         <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
       </div>
-      <div class="card">
+      <div class="card auth-form">
         <h2>Verify your email</h2>
         ${o.emailError ? `<p class="err-text">${esc(o.emailError)}</p>` : ''}
         ${o.codeEmailSent === false && !o.emailError ? `<p class="err-text">We could not send the code — email billing@zenvydigitals.online</p>` : ''}
@@ -254,7 +253,7 @@ function showForgot() {
         <h2>Locked out? It happens.</h2>
         <p>Enter your work email and we will send a 6-digit reset code. It expires in 30 minutes.</p>
       </div>
-      <div class="card">
+      <div class="card auth-form">
         <h2>Forgot password</h2>
         <form class="grid" data-form="forgot-password">
           <label>Work email<input name="email" type="email" required></label>
@@ -275,7 +274,7 @@ function showReset(email) {
         <p>We sent a 6-digit code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Your new password must be at least 8 characters.</p>
         <p class="muted">Resetting signs you out everywhere else — every other device must sign in again with the new password.</p>
       </div>
-      <div class="card">
+      <div class="card auth-form">
         <h2>Set a new password</h2>
         <form class="grid" data-form="reset-password">
           <input type="hidden" name="email" value="${esc(email)}">
@@ -294,7 +293,8 @@ async function showApp() {
   $('#whoBox').classList.remove('hidden');
   $('#logoutBtn').classList.remove('hidden');
   $('#clinicPicker').classList.remove('hidden');
-  $('#whoBox').innerHTML = `${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}`;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  $('#whoBox').innerHTML = `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span><span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
   const { clinics } = await get('/api/clinics');
   state.clinics = clinics;
   const sel = $('#clinicSelect');
@@ -434,17 +434,23 @@ async function renderDashboard() {
   const showChecklist = c.subscription_status === 'trial' || steps.some((s) => !s.done);
   return `
   ${trialDaysLeft !== null ? `
-  <div class="card">
-    <h2>Your free trial — ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'} left <span class="pill warn">trial ends ${esc(c.trial_ends_at)}</span></h2>
-    <p>Everything below is live for your clinic. When the trial ends, activate for $500/month — month-to-month, cancel any time.</p>
-    <div class="btnrow"><button class="btn" data-action="goto-subscribe">Activate — $500/month</button></div>
+  <div class="card trial-banner">
+    <div class="trial-copy">
+      <span class="trial-eyebrow">Free trial</span>
+      <h2>Your free trial — ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'} left</h2>
+      <p>Everything below is live for your clinic. When the trial ends, activate for $500/month — month-to-month, cancel any time. Trial ends ${esc(c.trial_ends_at)}.</p>
+    </div>
+    <div class="trial-action">
+      <div class="trial-days"><span class="trial-days-n">${trialDaysLeft}</span><span class="trial-days-l">day${trialDaysLeft === 1 ? '' : 's'} left</span></div>
+      <button class="btn gold" data-action="goto-subscribe">Activate — $500/month</button>
+    </div>
   </div>` : ''}
   ${showChecklist ? `
   <div class="card">
     <h2>Quick-Start checklist</h2>
     <p>Five steps from an empty clinic to money recovered. ${d.hasSampleData ? 'Sample data is loaded — it is marked SAMPLE everywhere and never mixes with real patients.' : 'Not sure where to start? Load sample data below and click around first.'}</p>
-    <ul class="showcase-list">
-      ${steps.map((s) => `<li>${s.done ? '<strong>✓</strong>' : '<strong>○</strong>'} ${esc(s.label)}</li>`).join('')}
+    <ul class="checklist">
+      ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}">${esc(s.label)}</li>`).join('')}
     </ul>
     ${isClinicOwner() ? `<div class="btnrow">
       ${d.hasSampleData
@@ -453,18 +459,17 @@ async function renderDashboard() {
       ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
     </div>` : ''}
   </div>` : ''}
-  <div class="card"${b && b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
+  <div class="card clinic-summary"${b && b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
     <h2>${b && b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</h2>
     ${b && b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
-    <p>${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Payer calls: ${c.payer_calls_opt_in ? 'opted in' : 'off'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'}</p>
+    <p class="clinic-meta">${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'}</p>
     <div class="statgrid">
-      <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
+      <div class="stat hero"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
       <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'})</div></div>
       <div class="stat"><div class="n">${money(d.draftBalance || 0)}</div><div class="l">Draft claims awaiting submission (${d.draftClaims || 0} claim${(d.draftClaims || 0) === 1 ? '' : 's'})</div></div>
       <div class="stat"><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
       <div class="stat"><div class="n">${d.authsExpiring30d}</div><div class="l">Authorizations expiring in 30 days</div></div>
       <div class="stat"><div class="n">${d.totalClaims}</div><div class="l">Total claims</div></div>
-      <div class="stat"><div class="n">${d.queuedCalls}</div><div class="l">Payer calls queued</div></div>
     </div>
     <p class="muted">Open AR counts submitted, partial and denied claims only — draft claims are not owed by any payer yet, so their balance is listed separately above. ERA “collected” and “recovered” come from the same paid claims, so the figures agree.</p>
   </div>
@@ -473,10 +478,10 @@ async function renderDashboard() {
     ${alerts.alerts.authExpiries.length === 0 && alerts.alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
-      ${alerts.alerts.authExpiries.map((a) => `<p>⚠ Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)}) ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</p>`).join('')}
-      ${alerts.alerts.appealDeadlines.map((x) => `<p>⚠ Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</p>`).join('')}
-      ${creds && creds.summary.lapsed > 0 ? `<p>⛔ <strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</p>` : ''}
-      ${creds && creds.summary.within_30 > 0 ? `<p>⚠ ${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</p>` : ''}`}
+      ${alerts.alerts.authExpiries.map((a) => `<div class="alert-item warn">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)}) ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</div>`).join('')}
+      ${alerts.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}
+      ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
+      ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
   </div>`;
 }
 
@@ -503,7 +508,7 @@ async function renderPatients() {
       <td>${canWrite() ? `
         <button class="btn ghost small" data-action="discharge-patient" data-id="${p.id}" ${p.status === 'discharged' ? 'disabled' : ''}>Discharge</button>
         <button class="btn danger small" data-action="delete-patient" data-id="${p.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No patients yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No patients yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -530,7 +535,7 @@ async function renderReferrals() {
       <td>${canWrite() ? `
         ${r.status !== 'converted' ? `<button class="btn small" data-action="convert-referral" data-id="${r.id}">Convert to patient</button>` : ''}
         <button class="btn danger small" data-action="delete-referral" data-id="${r.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No referrals yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No referrals yet.</td></tr>'}</tbody></table>
     <div id="convertBox"></div>
   </div>`;
 }
@@ -558,7 +563,7 @@ async function renderVerifications() {
     <tbody>${verifications.map((v) => `<tr>
       <td><strong>${esc(v.patient_initials)}</strong></td><td>${esc(v.payer)}</td><td>${pillFor(v.status)}</td>
       <td>${v.coverage_start || v.coverage_end ? `${esc(v.coverage_start || '—')} → ${esc(v.coverage_end || '—')}` : '<span class="muted">not returned</span>'}</td><td>${esc(v.notes)}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -594,7 +599,7 @@ async function renderAuthorizations() {
       <td>${canWrite() ? `
         <button class="btn ghost small" data-action="use-units" data-id="${a.id}" data-used="${a.units_used}">Log units used</button>
         <button class="btn danger small" data-action="delete-auth" data-id="${a.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -626,7 +631,7 @@ async function renderSessions() {
         ${s.status === 'completed' && !s.claim_id ? `<button class="btn small" data-action="session-to-claim" data-id="${s.id}">Create claim</button>` : ''}
         ${s.claim_id ? `<span class="muted">Claim #${s.claim_id}</span>` : ''}
         <button class="btn danger small" data-action="delete-session" data-id="${s.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="6">No sessions yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No sessions yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -682,7 +687,7 @@ async function renderClaims() {
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
         <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="11">No claims yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="11">No claims yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -712,7 +717,7 @@ async function renderDenials() {
       <td>${canWrite() ? `<select data-action="denial-status" data-id="${d.id}">
         ${['open', 'appealing', 'appealed', 'written-off'].map((s) => `<option ${d.status === s ? 'selected' : ''}>${s}</option>`).join('')}
       </select>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="6">No denials — good news.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No denials — good news.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -757,68 +762,7 @@ async function renderAppeals() {
         ${d.status !== 'filed' ? `<button class="btn ghost small" data-action="appeal-edit" data-id="${d.id}">Edit</button>
         <button class="btn small" data-action="appeal-file" data-id="${d.id}">Mark filed</button>
         <button class="btn danger small" data-action="appeal-delete" data-id="${d.id}">Delete</button>` : ''}` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="6">No appeal drafts yet — generate one from a denial above.</td></tr>'}</tbody></table>
-  </div>`;
-}
-
-// ------------------------------------------------------------- payer calls
-
-async function renderCalls() {
-  await loadCache();
-  const c = clinic();
-  const [queue, calls] = await Promise.all([
-    get(`/api/clinics/${cid()}/call-queue`),
-    get(`/api/clinics/${cid()}/payer-calls`),
-  ]);
-  return `
-  <div class="card">
-    <h2>Payer calls ${c.payer_calls_opt_in ? '<span class="pill ok">Opted in</span>' : '<span class="pill bad">Opted out</span>'}</h2>
-    <p>Payer calls only happen for clinics that opt in. Each queued claim carries the exact question to ask. <span class="pill sim">Simulation mode — no live Twilio call is placed yet.</span></p>
-    ${isClinicOwner() ? `<div class="btnrow"><button class="btn ghost" data-action="toggle-optin">${c.payer_calls_opt_in ? 'Turn payer calls OFF' : 'Turn payer calls ON (opt in)'}</button></div>` : ''}
-    <h3>Sara dialer bridge</h3>
-    <p>Export the queue as a CSV for Sara’s dialer, then import the call results file back — outcomes land on the claims automatically.</p>
-    <div class="btnrow">
-      <a class="btn ghost" href="/api/clinics/${cid()}/call-queue/export">Export queue (CSV)</a>
-    </div>
-    ${c.payer_calls_opt_in && canWrite() ? `
-    <form class="grid" data-form="import-calls">
-      <label>Call results file (CSV)<input type="file" name="file" accept=".csv,text/csv" required></label>
-      <span></span><span></span>
-      <button class="btn" type="submit">Import call results</button>
-    </form>
-    <div id="importResults"></div>` : ''}
-    ${c.payer_calls_opt_in && canWrite() ? `
-    <form class="grid" data-form="add-queue">
-      <label>Claim<select name="claim_id">${claimOptions()}</select></label>
-      <label>Exact question to ask the payer<input name="question" placeholder="Why was this claim denied for CO-197?"></label>
-      <button class="btn" type="submit">Queue call</button>
-    </form>` : ''}
-    <h3>Queue</h3>
-    <table><thead><tr><th>Claim</th><th>Question</th><th>Status</th><th></th></tr></thead>
-    <tbody>${queue.queue.map((q) => `<tr>
-      <td>#${q.claim_id} · ${esc(q.patient_initials)} · ${esc(q.cpt_code)} · ${money(q.billed_amount)}</td>
-      <td>${esc(q.question)}</td><td>${pillFor(q.status)}</td>
-      <td>${canWrite() && q.status === 'queued' ? `<button class="btn danger small" data-action="cancel-queue" data-id="${q.id}">Cancel</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="4">Queue is empty.</td></tr>'}</tbody></table>
-    ${c.payer_calls_opt_in && canWrite() ? `
-    <h3>Log a call</h3>
-    <form class="grid" data-form="log-call">
-      <label>Claim<select name="claim_id">${claimOptions()}</select></label>
-      <label>Caller<select name="caller"><option value="team">Team</option><option value="sara">Sara (AI)</option></select></label>
-      <label>Outcome<select name="outcome"><option>paid</option><option>denied</option><option>partial</option><option>pending</option><option>info-received</option></select></label>
-      <label>Status answer<input name="status_answer" placeholder="What the payer said"></label>
-      <label>Reference number<input name="reference_number"></label>
-      <label>Next action<input name="next_action"></label>
-      <button class="btn" type="submit">Log call</button>
-    </form>` : ''}
-    <h3>Call log</h3>
-    <table><thead><tr><th>When</th><th>Claim</th><th>Caller</th><th>Outcome</th><th>Answer / ref</th><th>Next action</th></tr></thead>
-    <tbody>${calls.calls.map((x) => `<tr>
-      <td>${esc((x.called_at || '').slice(0, 10))}</td><td>#${x.claim_id} · ${esc(x.patient_initials)}</td>
-      <td>${esc(x.caller)}${x.is_simulated ? ' <span class="pill sim">SIM</span>' : ''}</td>
-      <td>${pillFor(x.outcome)}</td><td>${esc(x.status_answer)}${x.reference_number ? '<br>Ref: ' + esc(x.reference_number) : ''}</td>
-      <td>${esc(x.next_action)}</td>
-    </tr>`).join('') || '<tr><td colspan="6">No calls logged yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No appeal drafts yet — generate one from a denial above.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -845,7 +789,7 @@ async function renderEra() {
         ${e.status === 'unmatched' ? `<button class="btn small" data-action="match-era" data-id="${e.id}">Match to claim</button>` : ''}
         ${e.status === 'matched' ? `<button class="btn small" data-action="post-era" data-id="${e.id}">Post payment</button>` : ''}
       ` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="7">No ERA lines yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No ERA lines yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -868,7 +812,7 @@ async function renderAr() {
       <td><strong>${esc(c.patient_initials)}</strong></td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td><td><strong>${money(c.balance)}</strong></td>
       <td>${c.age_days}d</td><td>${pillFor(c.status)}</td>
-    </tr>`).join('') || '<tr><td colspan="8">No open AR — everything is paid.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No open AR — everything is paid.</td></tr>'}</tbody></table>
   </div>
   <div class="card">
     <h2>Weekly report</h2>
@@ -924,7 +868,7 @@ async function renderAudit() {
       <td>${esc(a.actor_name)}</td><td>${esc(a.actor_role)}</td>
       <td>${esc(a.action)} ${esc(a.entity)}${a.entity_id ? ' #' + a.entity_id : ''}</td>
       <td class="muted">${esc(JSON.stringify(a.detail || {}))}</td>
-    </tr>`).join('') || '<tr><td colspan="5">No audit entries yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No audit entries yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -941,7 +885,6 @@ async function renderSettings() {
     ${isClinicOwner() ? `
     <form class="grid" data-form="clinic-flags">
       <label class="check"><input type="checkbox" name="baa_signed" ${c.baa_signed ? 'checked' : ''}> BAA signed (allows real patient data)</label>
-      <label class="check"><input type="checkbox" name="payer_calls_opt_in" ${c.payer_calls_opt_in ? 'checked' : ''}> Payer calls opted in (Sara / team may call payers)</label>
       <label class="check"><input type="checkbox" name="alerts_enabled" ${c.alerts_enabled ? 'checked' : ''}> Email alerts enabled</label>
       <label>Alert email<input name="alert_email" type="email" value="${esc(c.alert_email || '')}"></label>
       <label>Contact name<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
@@ -977,7 +920,7 @@ async function renderSettings() {
     <tbody>${digests.map((d) => `<tr>
       <td>${esc(d.digest_date)}</td><td>${d.itemCount}</td><td>${pillFor(d.status === 'sent' ? 'passed' : d.status === 'failed' ? 'failed' : 'pending')}</td>
       <td class="muted">${esc(d.error || (d.sent_at ? 'sent ' + d.sent_at.slice(0, 19).replace('T', ' ') : 'queued'))}</td>
-    </tr>`).join('') || '<tr><td colspan="4">No digests yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No digests yet.</td></tr>'}</tbody></table>
   </div>` : ''}
   ${isClinicOwner() ? `
   <div class="card">
@@ -1051,9 +994,13 @@ async function openPaddleCheckout() {
     return;
   }
   await loadPaddle();
+  // Paddle.js v2 takes only `token` in Initialize (live is the default);
+  // `environment` is NOT a valid option and throws
+  // "[PADDLE] Unknown option parameter 'environment'". Sandbox is selected
+  // via Paddle.Environment.set('sandbox') instead.
+  if (p.environment === 'sandbox') window.Paddle.Environment.set('sandbox');
   window.Paddle.Initialize({
     token: p.clientToken,
-    environment: p.environment,
     eventCallback(data) {
       if (!data || !data.name) return;
       if (data.name === 'checkout.completed') {
@@ -1110,14 +1057,17 @@ async function renderSubscribe() {
     actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel subscription</button>`);
   }
   return `
-  <div class="card">
-    <h2>Subscribe — Zenvy Billing Platform <span class="pill ${statusPill}">${esc(s.status)}</span></h2>
-    <p>${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong> · <strong>$${s.priceMonthly}/month</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</p>
+  <div class="card subscribe-card">
+    <div class="sub-status"><h2>Subscribe — Zenvy Billing Platform</h2><span class="pill ${statusPill}">${esc(s.status)}</span></div>
+    <div class="price-hero">
+      <div><span class="price">$${s.priceMonthly}</span><span class="per">/month</span></div>
+      <div class="price-note">${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</div>
+    </div>
     <p>${cfg.paddle.configured
       ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
       : '<strong>Online checkout is being set up</strong> — the Activate button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
     <h3>Billing</h3>
-    <ul>
+    <ul class="sub-facts">
       <li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>
       <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}${s.status === 'trial' ? ' Your first $500 payment is taken when the trial ends unless you cancel.' : ''}</li>
       <li><strong>Next billing date:</strong> ${s.nextBillingDate ? esc(s.nextBillingDate) : '—'}</li>
@@ -1128,11 +1078,10 @@ async function renderSubscribe() {
   </div>
   <div class="card">
     <h2>What you get for $500/month</h2>
-    <ul>
+    <ul class="plan-list">
       <li>Authorizations tracked before they expire (30 / 14 / 7-day alerts)</li>
       <li>Claims scrubbed before submission — a failed scrub blocks the submit</li>
       <li>Denials followed up, oldest first, with appeal deadlines</li>
-      <li>Payer calls by Sara — only if your clinic opts in (off by default)</li>
       <li>Email alert digests, CSV import/export, weekly reports</li>
       <li>Free onboarding and data-import help — we set your clinic up with you</li>
     </ul>
@@ -1144,7 +1093,6 @@ async function renderSubscribe() {
       <li><strong>Contract:</strong> none — month-to-month, cancel any time.</li>
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
-      <li><strong>Payer calls:</strong> opt-in only. Nothing calls a payer unless you turn it on.</li>
     </ul>
   </div>`;
 }
@@ -1172,7 +1120,6 @@ async function renderAutomation() {
       <tr><td><strong>Appeal deadline alerts</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>Warns when a denial's appeal deadline is within 14 days. ${deadlines.length ? `<strong>${deadlines.length} deadline${deadlines.length === 1 ? '' : 's'} coming up.</strong>` : 'No deadlines within 14 days.'}</td></tr>
       <tr><td><strong>Daily email digest</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>One email a day (when there is something to report) to ${esc(c.alert_email || 'your alert email')}. ${c.alerts_enabled ? '' : '<strong>Alerts are off for this clinic — turn them on in Settings.</strong>'}</td></tr>
       <tr><td><strong>Claim scrubber</strong></td><td>${pillFor('active')}</td><td>Every claim is scrubbed automatically before it can be submitted — a failed scrub blocks the submit.</td></tr>
-      <tr><td><strong>Payer calls (Sara)</strong></td><td>${pillFor(c.payer_calls_opt_in ? 'active' : 'draft')}</td><td>${c.payer_calls_opt_in ? 'Opted in — queued claims can be called.' : 'Opted out — nothing calls a payer unless you turn it on in Payer Calls.'}</td></tr>
     </tbody></table>
   </div>
   <div class="card">
@@ -1180,7 +1127,7 @@ async function renderAutomation() {
     <table><thead><tr><th>Date</th><th>Items</th><th>Status</th></tr></thead>
     <tbody>${(digests.digests || []).map((d) => `<tr>
       <td>${esc(d.digest_date)}</td><td>${d.itemCount}</td><td>${pillFor(d.status === 'sent' ? 'passed' : d.status === 'failed' ? 'failed' : 'pending')}</td>
-    </tr>`).join('') || '<tr><td colspan="3">No digests yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="3">No digests yet.</td></tr>'}</tbody></table>
     ${isClinicOwner() ? `<div class="btnrow"><button class="btn ghost" data-action="send-digest">Send today's digest now</button></div>` : ''}
   </div>`;
   }
@@ -1191,7 +1138,7 @@ async function renderAutomation() {
   return `
   <div class="card">
     <h2>Automation <span class="pill">Zenvy owner only</span></h2>
-    <p>Five rules run every morning in the daily sweep. Turn any rule off and the sweep skips it; run history is below.</p>
+    <p>Four rules run every morning in the daily sweep. Turn any rule off and the sweep skips it; run history is below.</p>
     <p class="muted">Daily sweep: automated checks ~07:45 PKT, alert digest ~08:30 PKT — triggered by an external scheduler calling <code>POST /api/internal/run-daily</code> (CRON_SECRET header). Render free has no cron jobs, so the endpoint is the schedule.</p>
     <div class="btnrow"><button class="btn" data-action="run-daily">Run daily sweep now</button></div>
     <table><thead><tr><th>Rule</th><th>On</th><th>Last run</th></tr></thead>
@@ -1209,7 +1156,7 @@ async function renderAutomation() {
       <td>${esc(x.label || x.rule_key)}</td>
       <td class="muted">${esc(JSON.stringify(x.result || {}))}</td>
       <td>${esc(x.error || '')}</td>
-    </tr>`).join('') || '<tr><td colspan="4">No runs yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No runs yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1277,7 +1224,7 @@ async function renderIntegrations() {
     <tbody>${batches.batches.map((b) => `<tr>
       <td><strong>${esc(b.batchRef)}</strong> <span class="pill sim">SIM</span></td>
       <td>${b.claimCount}</td><td>${money(b.totalBilled)}</td><td>${money(b.totalPaid)}</td>
-    </tr>`).join('') || '<tr><td colspan="4">No batches yet — submit a claim first.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No batches yet — submit a claim first.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1298,7 +1245,6 @@ async function renderPortal() {
       <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claims)</div></div>
       <div class="stat"><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
       <div class="stat"><div class="n">${d.authsExpiring30d}</div><div class="l">Auths expiring in 30 days</div></div>
-      <div class="stat"><div class="n">${d.queuedCalls}</div><div class="l">Payer calls queued</div></div>
     </div>
   </div>
   <div class="card">
@@ -1308,7 +1254,7 @@ async function renderPortal() {
       <td><strong>#${c.id}</strong></td><td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td>
       <td>${esc(c.cpt_code)}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
       <td>${pillFor(c.status)}</td><td>${c.risk_score !== null && c.risk_score !== undefined ? `<strong>${c.risk_score}</strong>` : '<span class="muted">—</span>'}</td>
-    </tr>`).join('') || '<tr><td colspan="8">No claims yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No claims yet.</td></tr>'}</tbody></table>
   </div>
   <div class="card">
     <h2>Accounts receivable — oldest first</h2>
@@ -1316,14 +1262,14 @@ async function renderPortal() {
     <tbody>${portal.ar.map((c) => `<tr>
       <td><strong>#${c.id}</strong></td><td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td>
       <td>${esc(c.cpt_code)}</td><td>${money(c.balance)}</td><td>${c.age_days} days</td>
-    </tr>`).join('') || '<tr><td colspan="6">Nothing outstanding.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">Nothing outstanding.</td></tr>'}</tbody></table>
   </div>
   <div class="card">
     <h2>Alerts</h2>
     ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0
       ? '<p>Nothing expiring soon.</p>'
-      : `${portal.alerts.authExpiries.map((x) => `<p>⚠ Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</p>`).join('')}
-         ${portal.alerts.appealDeadlines.map((x) => `<p>⚠ Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</p>`).join('')}`}
+      : `${portal.alerts.authExpiries.map((x) => `<div class="alert-item warn">Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</div>`).join('')}
+         ${portal.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}`}
   </div>
   <p class="muted" style="text-align:center">${esc(portal.poweredBy || 'Powered by Zenvy Digitals')}</p>`;
 }
@@ -1339,7 +1285,7 @@ const TAB_RENDER = {
   authorizations: renderAuthorizations,
   sessions: renderSessions, claims: renderClaims, denials: renderDenials,
   appeals: renderAppeals,
-  calls: renderCalls, era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
+  era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
   analytics: (...a) => renderAnalytics(...a),
   copay: (...a) => renderCopay(...a), locations: (...a) => renderLocations(...a),
   import: renderImport,
@@ -1474,12 +1420,6 @@ document.addEventListener('submit', async (e) => {
     } else if (kind === 'add-denial') {
       await post(`/api/clinics/${cid()}/denials`, { ...data, claim_id: Number(data.claim_id) });
       toast('Denial recorded.');
-    } else if (kind === 'add-queue') {
-      await post(`/api/clinics/${cid()}/call-queue`, { ...data, claim_id: Number(data.claim_id) });
-      toast('Call queued.');
-    } else if (kind === 'log-call') {
-      const r = await post(`/api/clinics/${cid()}/payer-calls`, { ...data, claim_id: Number(data.claim_id) });
-      toast(`Call logged — claim is now ${r.claim.status}. (Simulation mode)`);
     } else if (kind === 'clinic-flags') {
       const r = await patch(`/api/clinics/${cid()}`, data);
       state.clinics = state.clinics.map((c) => (c.id === r.clinic.id ? r.clinic : c));
@@ -1500,17 +1440,6 @@ document.addEventListener('submit', async (e) => {
       await patch(`/api/clinics/${cid()}/appeal-drafts/${data.draft_id}`, { draft_text: data.draft_text, status: data.status });
       state.selectedAppeal = null;
       toast('Appeal draft saved.');
-    } else if (kind === 'import-calls') {
-      const file = form.querySelector('input[type="file"]').files[0];
-      const rows = parseCsv(await readFileAsText(file));
-      const r = await post(`/api/clinics/${cid()}/call-queue/import-results`, { results: rows });
-      const box = $('#importResults');
-      if (box) {
-        box.innerHTML = `<p><strong>Import results:</strong> ${r.summary.processed} applied, ${r.summary.failed} failed.</p>`
-          + (r.failed.length ? `<ul class="errlist">${r.failed.map((f) => `<li>Row ${f.row}: ${esc(f.error)}</li>`).join('')}</ul>` : '')
-          + (r.processed.length ? `<p>${r.processed.map((p) => `Claim #${p.claimId} → ${esc(p.outcome)} (now ${esc(p.claimStatus)})`).join('<br>')}</p>` : '');
-      }
-      toast(`Call results imported: ${r.summary.processed} applied, ${r.summary.failed} failed.`);
     } else if (kind === 'edi-status-check') {
       const r = await post(`/api/clinics/${cid()}/claims/${data.claim_id}/status-check`, {});
       const box = $('#ediResult');
@@ -1751,9 +1680,6 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Delete this claim? Any linked session is unlinked and can be billed again.')) return;
       const r = await del(`/api/clinics/${cid()}/claims/${id}`);
       toast('Claim deleted. ' + (r.note || ''));
-    } else if (action === 'cancel-queue') {
-      await post(`/api/clinics/${cid()}/call-queue/${id}/cancel`, {});
-      toast('Queue item cancelled.');
     } else if (action === 'goto-subscribe') {
       state.tab = 'subscribe';
       renderTab();
@@ -1809,11 +1735,6 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'send-digest') {
       const r = await post(`/api/clinics/${cid()}/alerts/send-digest`, {});
       toast(r.sent ? `Digest sent (${r.items} item(s)).` : r.note, !!(r.digest && r.digest.status === 'failed'));
-    } else if (action === 'toggle-optin') {
-      const c = clinic();
-      const r = await patch(`/api/clinics/${cid()}`, { payer_calls_opt_in: !c.payer_calls_opt_in });
-      state.clinics = state.clinics.map((x) => (x.id === r.clinic.id ? r.clinic : x));
-      toast(r.clinic.payer_calls_opt_in ? 'Payer calls are now ON for this clinic.' : 'Payer calls are now OFF for this clinic.');
     } else if (action === 'match-era') {
       await loadCache();
       const claimId = prompt('Match this ERA line to which claim ID?\n' + (state.cache.claims || []).map((c) => `#${c.id} ${c.cpt_code} ${c.date_of_service} ${money(c.billed_amount)} (${c.status})`).join('\n'));
