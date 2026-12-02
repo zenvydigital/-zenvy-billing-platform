@@ -24,6 +24,8 @@ const EXPECTED_TABLES = [
   // Pass 7: credentialing, locations, copay, vendor credentials/connections.
   'providers', 'locations', 'copay_payments', 'clinic_vendor_credentials',
   'clinic_vendor_connections',
+  // Pass 8: email verification codes.
+  'email_codes',
 ];
 
 async function main() {

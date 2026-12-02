@@ -77,7 +77,7 @@ async function main() {
 
   // --- bootstrap ------------------------------------------------------
   let r = await req('GET', '/health');
-  check('health answers, db up, version pass7', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.6.0-pass7');
+  check('health answers, db up, version pass8', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.7.0-pass8');
 
   r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201);

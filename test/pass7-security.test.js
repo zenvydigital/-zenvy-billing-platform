@@ -157,15 +157,18 @@ async function main() {
   // --- seed: platform owner + two clinics with owner/biller users -----
   const pwHash = await hashPassword('correct-password-123');
   const plat = (await memPool.query(
-    "INSERT INTO users (clinic_id, name, email, password_hash, role) VALUES (NULL, 'Platform Owner', 'owner@zenvydigitals.online', $1, 'owner') RETURNING id",
+    "INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified) VALUES (NULL, 'Platform Owner', 'owner@zenvydigitals.online', $1, 'owner', TRUE) RETURNING id",
     [pwHash])).rows[0];
   const clinicA = (await memPool.query(
     "INSERT INTO clinics (name, baa_signed) VALUES ('Clinic A', TRUE) RETURNING id")).rows[0];
   const clinicB = (await memPool.query(
     "INSERT INTO clinics (name, baa_signed) VALUES ('Clinic B', TRUE) RETURNING id")).rows[0];
   async function makeUser(name, email, role, clinicId) {
+    // Pass 8: direct SQL inserts default email_verified to FALSE, which
+    // would make logins 403 — these test users are owner-created style
+    // accounts, so they are verified.
     const u = (await memPool.query(
-      'INSERT INTO users (clinic_id, name, email, password_hash, role) VALUES ($1, $2, $3, $4, $5) RETURNING id, clinic_id, name, email, role',
+      'INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified) VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING id, clinic_id, name, email, role',
       [clinicId, name, email, pwHash, role])).rows[0];
     return u;
   }

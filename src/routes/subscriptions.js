@@ -22,7 +22,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, isoDate } = require('../util');
 const { requireAuth, requireWrite, requireClinicOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
-const { paddleMode, paddleConfigured } = require('../paddle');
+const { paddleMode, paddleConfigured, getSubscriptionPaymentLast4, createPortalSession, cancelSubscriptionAtPeriodEnd } = require('../paddle');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -34,22 +34,70 @@ function todayPlus(days) {
   return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 }
 
-function subView(clinic) {
+/**
+ * Public subscription view (Pass 8.3 billing screen data).
+ *
+ *   autoRenew — true when the subscription renews on its own: 'active'
+ *     and not scheduled to cancel at period end; 'trial' too (it renews
+ *     into a paid subscription when the trial ends unless cancelled —
+ *     the UI words it that way). False for 'cancelled' / 'paused' /
+ *     'none'. Paddle subscriptions auto-renew monthly by default — this
+ *     surfaces that, it does not rebuild billing.
+ *   nextBillingDate — paddle_next_billed_at when known, else the trial
+ *     end date for a trial, else null.
+ *   paymentMethodLast4 — the stored last4 when known; otherwise, when
+ *     Paddle is configured and the clinic has a Paddle customer id, a
+ *     best-effort fetch from Paddle's payment-methods API, cached on the
+ *     clinic row. A failed fetch leaves it null — it never fails the GET.
+ *     When Paddle is not configured it is null (the UI says to use the
+ *     Paddle customer portal).
+ *   cancelAtPeriodEnd — a cancel is scheduled at Paddle for the end of
+ *     the current period; access continues until then.
+ *   manageBilling — { configured } only; the portal URL itself comes
+ *     from GET /billing-portal (portal links are temporary, minted per
+ *     click, never stored).
+ */
+async function subView(clinic) {
+  const status = clinic.subscription_status;
+  const cancelAtPeriodEnd = clinic.paddle_cancel_at_period_end === true;
+  const autoRenew = (status === 'active' && !cancelAtPeriodEnd) || status === 'trial';
+  const nextBillingDate = clinic.paddle_next_billed_at
+    ? isoDate(clinic.paddle_next_billed_at)
+    : (status === 'trial' ? isoDate(clinic.trial_ends_at) : null);
+
+  let paymentMethodLast4 = clinic.paddle_payment_last4 || null;
+  if (!paymentMethodLast4 && paddleConfigured() && clinic.paddle_customer_id) {
+    try {
+      const r = await getSubscriptionPaymentLast4(clinic.paddle_subscription_id, clinic.paddle_customer_id);
+      if (r.ok && r.last4) {
+        paymentMethodLast4 = r.last4;
+        await query('UPDATE clinics SET paddle_payment_last4 = $1, updated_at = now() WHERE id = $2', [r.last4, clinic.id]);
+      }
+    } catch (err) {
+      console.error(`[subscription] last4 lookup failed for clinic ${clinic.id}: ${err.message}`);
+    }
+  }
+
   return cleanRow(
     {
       clinic_id: clinic.id,
       clinic: clinic.name,
-      status: clinic.subscription_status,
+      status,
       plan: clinic.subscription_plan,
       priceMonthly: PRICE_MONTHLY,
       trialDays: TRIAL_DAYS,
       trialEndsAt: clinic.trial_ends_at,
       paddleCustomerId: clinic.paddle_customer_id,
       paddleSubscriptionId: clinic.paddle_subscription_id,
+      autoRenew,
+      nextBillingDate,
+      paymentMethodLast4,
+      cancelAtPeriodEnd,
+      manageBilling: { configured: paddleConfigured() && !!clinic.paddle_customer_id },
       paddle: { mode: paddleMode(), configured: paddleConfigured() },
     },
     [],
-    ['trialEndsAt']
+    ['trialEndsAt', 'nextBillingDate']
   );
 }
 
@@ -72,8 +120,38 @@ async function setSubscription(req, clinic, nextStatus, { trialEndsAt, action, d
   return updated;
 }
 
-router.get('/', (req, res) => {
-  res.json({ ok: true, subscription: subView(req.clinic) });
+router.get('/', async (req, res, next) => {
+  try {
+    res.json({ ok: true, subscription: await subView(req.clinic) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Billing portal link (Pass 8.3) — mints a fresh Paddle customer portal
+ * session for this clinic. Portal links are temporary, so the URL is
+ * minted per click and never stored. When Paddle is not set up yet (or
+ * the clinic has no Paddle customer), returns configured:false with a
+ * plain note instead of inventing a portal URL.
+ */
+router.get('/billing-portal', requireClinicOwner, async (req, res, next) => {
+  try {
+    const c = req.clinic;
+    if (paddleConfigured() && c.paddle_customer_id) {
+      const r = await createPortalSession(c.paddle_customer_id, c.paddle_subscription_id);
+      if (r.ok) return res.json({ ok: true, configured: true, url: r.url });
+      return res.status(502).json({ ok: false, error: `Could not open the billing portal: ${r.error}` });
+    }
+    return res.json({
+      ok: true,
+      configured: false,
+      url: null,
+      note: 'Paddle checkout is not set up yet — the customer portal link appears once a subscription exists. For billing help, email billing@zenvydigitals.online.',
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /** Start the 7-day free trial (no card). */
@@ -94,7 +172,7 @@ router.post('/trial', requireClinicOwner, async (req, res, next) => {
       action: 'trial-start',
       detail: { trialDays: TRIAL_DAYS, priceMonthly: PRICE_MONTHLY },
     });
-    res.status(201).json({ ok: true, subscription: subView(updated), note: '7-day free trial started — no card required.' });
+    res.status(201).json({ ok: true, subscription: await subView(updated), note: '7-day free trial started — no card required.' });
   } catch (err) {
     next(err);
   }
@@ -116,7 +194,7 @@ router.post('/activate', requireClinicOwner, async (req, res, next) => {
       action: 'activate',
       detail: { priceMonthly: PRICE_MONTHLY, paddleMode: paddleMode() },
     });
-    res.json({ ok: true, subscription: subView(updated), note: 'Subscription active — $500/month, month-to-month.' });
+    res.json({ ok: true, subscription: await subView(updated), note: 'Subscription active — $500/month, month-to-month.' });
   } catch (err) {
     next(err);
   }
@@ -130,7 +208,7 @@ router.post('/pause', requireClinicOwner, async (req, res, next) => {
       throw new ApiError(409, `Only a trial or active subscription can be paused (current: ${c.subscription_status}).`);
     }
     const updated = await setSubscription(req, c, 'paused', { action: 'pause', detail: {} });
-    res.json({ ok: true, subscription: subView(updated), note: 'Subscription paused — resume any time.' });
+    res.json({ ok: true, subscription: await subView(updated), note: 'Subscription paused — resume any time.' });
   } catch (err) {
     next(err);
   }
@@ -148,13 +226,27 @@ router.post('/resume', requireClinicOwner, async (req, res, next) => {
       action: 'resume',
       detail: { resumedTo: stillTrial ? 'trial' : 'active' },
     });
-    res.json({ ok: true, subscription: subView(updated), note: stillTrial ? 'Trial resumed.' : 'Subscription resumed — active.' });
+    res.json({ ok: true, subscription: await subView(updated), note: stillTrial ? 'Trial resumed.' : 'Subscription resumed — active.' });
   } catch (err) {
     next(err);
   }
 });
 
-/** Cancel (month-to-month, cancel anytime). */
+/**
+ * Cancel (month-to-month, cancel anytime) — Pass 8.3 period-end matrix.
+ *
+ *   Paddle subscription + Paddle configured → cancel at Paddle for the
+ *     end of the current period (POST /subscriptions/{id}/cancel,
+ *     effective_from next_billing_period). The local status is KEPT —
+ *     access continues until the period ends — and only
+ *     paddle_cancel_at_period_end is flipped, with a 'cancel' audit.
+ *   Paddle subscription but Paddle NOT configured → 503, honest: the
+ *     cancellation cannot be sent to Paddle, and the local status is
+ *     NOT flipped (that would lie about the Paddle side).
+ *   No Paddle subscription (never went through Paddle — e.g. manual
+ *     owner activation) → the old immediate local cancel.
+ * 'already cancelled' / 'none' 409s stay as they are.
+ */
 router.post('/cancel', requireClinicOwner, async (req, res, next) => {
   try {
     const c = req.clinic;
@@ -164,8 +256,45 @@ router.post('/cancel', requireClinicOwner, async (req, res, next) => {
     if (c.subscription_status === 'none') {
       throw new ApiError(409, 'There is no subscription to cancel.');
     }
-    const updated = await setSubscription(req, c, 'cancelled', { action: 'cancel', detail: {} });
-    res.json({ ok: true, subscription: subView(updated), note: 'Subscription cancelled — the clinic can re-subscribe any time, and its data can be exported first.' });
+    if (c.paddle_subscription_id) {
+      if (!paddleConfigured()) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Paddle is not connected, so the cancellation cannot be sent to Paddle — cancel from the Paddle dashboard, or email billing@zenvydigitals.online and Zenvy will cancel it.',
+        });
+      }
+      const r = await cancelSubscriptionAtPeriodEnd(c.paddle_subscription_id);
+      if (!r.ok) {
+        return res.status(502).json({ ok: false, error: `Could not cancel at Paddle: ${r.error}` });
+      }
+      const { rows } = await query(
+        `UPDATE clinics SET paddle_cancel_at_period_end = TRUE, updated_at = now()
+          WHERE id = $1 RETURNING *`,
+        [c.id]
+      );
+      const updated = rows[0];
+      await audit(query, {
+        actor: req.user,
+        clinicId: c.id,
+        entity: 'subscription',
+        entityId: c.id,
+        action: 'cancel',
+        detail: {
+          from: c.subscription_status,
+          to: c.subscription_status,
+          via: 'paddle',
+          effective: 'next_billing_period',
+          nextBillingDate: updated.paddle_next_billed_at ? isoDate(updated.paddle_next_billed_at) : null,
+        },
+      });
+      const nextDate = updated.paddle_next_billed_at ? isoDate(updated.paddle_next_billed_at) : null;
+      const note = nextDate
+        ? `Subscription cancels at the end of the current period — access continues until ${nextDate}.`
+        : 'Subscription cancels at the end of the current period — access continues until the period ends.';
+      return res.json({ ok: true, subscription: await subView(updated), note });
+    }
+    const updated = await setSubscription(req, c, 'cancelled', { action: 'cancel', detail: { via: 'manual-no-paddle' } });
+    res.json({ ok: true, subscription: await subView(updated), note: 'Subscription cancelled — the clinic can re-subscribe any time, and its data can be exported first.' });
   } catch (err) {
     next(err);
   }

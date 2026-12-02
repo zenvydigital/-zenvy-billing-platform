@@ -5,7 +5,7 @@ ABA therapy billing for US clinics. Node.js + Express + Postgres, deployed on
 Muse fullstack artifact `zenvy-digitals-billing-platform` (which cannot be
 exported or made public). Same features, same Zenvy navy + gold branding.
 
-**Status: Pass 7 — advanced build (reconciliation fix + credentialing, ERA auto-post, batch eligibility, appeal templates for 6 payers × 8 codes, payer analytics, copay collection, multi-location, 11-vendor integrations + self-service connections, clinic branding, security hardening + design polish).** Tests: **1,388 checks, all passing** — migrations (14 files, 23 tables) + pass2 66 + pass3 70 + pass4 63 + pass5 59 + pass5-emails 41 + pass6 19 + pass7 1,070 (credentialing 52, appeals 614, analytics 35, copay + locations 61, ERA + batch 45, branding 56, integrations 68, self-service 69, security 70). Auth,
+**Status: Pass 8 — professional accounts + billing (signup email verification, forgot password, billing screen with auto-renew / next billing date / payment method / Paddle customer portal / period-end cancel, Zenvy-branded payment emails).** Tests: **1,535 checks, all passing** — migrations (16 files, 24 tables) + pass2 66 + pass3 70 + pass4 63 + pass5 64 + pass5-emails 52 + pass6 19 + pass7 1,073 (credentialing 53, appeals 614, analytics 36, copay + locations 61, ERA + batch 45, branding 57, integrations 68, self-service 69, security 70) + pass8 128 (auth 74, billing 54). Auth,
 clinics + flags, patients/referrals + BAA gate, verifications, authorizations
 + expiry scan, sessions → draft claims, claims + scrubber + submit gate,
 clearinghouse submit (simulation), denials, payer calls (opt-in enforced),
@@ -22,7 +22,7 @@ clinic-scoped owner accounts, split-screen auth with product showcase,
 dashboard Quick-Start checklist + trial banner — see [PLAN.md](PLAN.md)
 for the build order and the verification log. Live on Vercel at
 **app.zenvydigitals.online** (Hobby); pending only Rza's steps: Supabase
-SQL Editor migrations (001–014), Vercel env vars (including
+SQL Editor migrations (001–016), Vercel env vars (including
 `CREDENTIALS_ENCRYPTION_KEY`), daily-sweep cron.
 (Render is BLOCKED — Rza's account is asked for a card at service creation;
 Koyeb free tier is dead since Feb 2026 and Zeabur's free hosted tier is gone.
@@ -87,6 +87,18 @@ Each clinic brands the software as its own: clinic name, logo upload (PNG/JPEG, 
 
 Login rate limit (5 failed logins in 15 minutes → 15-minute lockout, per IP and per account), security headers (CSP, X-Frame-Options DENY, HSTS, nosniff, Referrer-Policy), session revoke ("Sign out everywhere", via `users.token_version`), vendor credentials encrypted at rest (AES-256-GCM, `CREDENTIALS_ENCRYPTION_KEY`), no sensitive data in logs, all queries parameterised, patients initials-only everywhere, BAA gate hard, audit log append-only and covering login/logout, password change, credential save/test/delete, BAA signing, clinic/user create/delete, subscription changes and data exports. `npm audit` could not run on the build machine (the registry proxy blocks the audit endpoint) — run it on a machine with normal registry access before deploy and record the result in SECURITY.md. Owner duties (rotate keys, weekly backups until Supabase Pro, Vercel Pro once the first clinic pays, never share JWT/CRON secrets) and incident basics are in [SECURITY.md](SECURITY.md).
 
+## Pass 8 — professional accounts + billing
+
+**Signup email verification.** A public trial signup no longer signs the clinic in on the spot: the account is created inactive, a 6-digit code is emailed to the clinic owner's work email, and the account activates only when the code is entered (code screen in the app, "Send a new code" link). Codes expire in 30 minutes, are stored bcrypt-hashed (never plain, never logged, never returned by any API), allow 5 wrong attempts before a 30-minute lockout, and are rate-limited to 5 code requests per hour per email. The welcome email and the Zenvy notification now send at verification, not at signup. Existing accounts were grandfathered verified in the migration — nobody already using the app is locked out. Owner-created staff accounts are verified by creation (an authenticated owner made them).
+
+**Forgot password + change password.** "Forgot password?" on the login screen → enter email → 6-digit reset code → new password (min 8 characters). The forgot-password response is identical whether the email has an account or not (no account enumeration). A successful reset invalidates ALL sessions everywhere (token_version bump) and also marks the account email-verified (proving ownership of the inbox). Change Password in Settings (verify current password, new one different) was already built in Pass 7 and is covered by the Pass 8 tests.
+
+**Billing / Subscribe screen.** The Subscribe tab now shows the billing facts plainly: Auto-renew ON (Paddle subscriptions renew monthly by default; a trial renews into a paid subscription when it ends unless cancelled), next billing date, $500/month, payment method (card last 4, fetched from Paddle's payment-methods API and cached — never full card data), a "Manage billing (Paddle portal)" button that mints a per-click portal session, and Cancel subscription (confirm first; access continues until the paid period ends). Cancelling through Paddle uses the verified operation `POST /subscriptions/{subscription_id}/cancel` with `effective_from: 'next_billing_period'` — Paddle has no PATCH-update way to cancel a subscription. A clinic that never went through Paddle (manual owner activation) still cancels locally; a clinic with a Paddle subscription but no API key gets an honest 503 telling it to cancel from the Paddle dashboard or email billing@, instead of a local cancel that would lie about the Paddle side.
+
+**Zenvy-branded payment email.** On the Paddle `transaction.completed` webhook the platform now sends a Zenvy-branded receipt to the clinic owner (amount, billing period, next billing date, link to the app) via Resend, on top of Paddle's own automatic receipt. The webhook also records the payment in the audit log and stores the next billing date. The email is best-effort: if Resend fails, the webhook still returns 200 — a failed email never fails a payment acknowledgement.
+
+**Email failure is graceful everywhere.** The Resend domain is being re-verified (DNS fix in progress separately), so sends may fail right now. Every email path in this build — signup code, resend, forgot-password, verification welcome, payment receipt — treats a failed send as a reported outcome, never a crash: the signup screen shows "We could not send the verification code — email billing@zenvydigitals.online" and offers a resend, and no account is ever left half-active (inactive-until-verified is the designed state, and resend-code is the recovery path).
+
 ## Paddle checkout (live catalogue, client token still needed)
 
 **Paddle product (created 2026-12-02):** "Zenvy Digitals Billing Platform" (`pro_01m8vc6vhtt5t90fb6xhv1xtxq`), recurring price **$500.00 USD/month** (`pri_01m8vc7jaa99zxdj0ah34cbq55`), no trial in Paddle — the 7-day free trial is managed inside the app. The Subscribe button opens Paddle.js v2 checkout with that price; on payment the Paddle webhook activates the clinic. **Still needed before checkout can go live:** the Paddle **client-side token** — Paddle dashboard → Developer Tools → Authentication → client-side token — set as the `PADDLE_CLIENT_TOKEN` Vercel env var (it must match `PADDLE_ENV`: sandbox token with `sandbox`, live token with `live`). Until it is set, `GET /api/config` reports `configured: false` and the Subscribe button shows a clear "checkout is not set up yet" message instead of a dead checkout. The token is publishable by design (it can only open checkouts); the server-side `PADDLE_API_KEY` is never sent to the browser. Legal pages live at `/terms.html`, `/privacy.html`, `/refund.html` (linked from the footer and the trial signup page) — Paddle's verification asks for them, plus on-site prices matching the Paddle catalogue.
@@ -100,15 +112,18 @@ A clinic with no account signs up from the website's Subscribe button:
 `POST /api/public/start-trial` (no login) takes clinic name, your name, work
 email, password (min 8 chars) and creates the clinic (status `trial`,
 trial_ends_at = today + 7 days, $500/month plan) + a clinic-scoped owner
-account (role `clinic`), then signs them in and lands them on the dashboard
-with the Quick-Start checklist and sample data already loaded (3 sample
-patients, 4 claims, 1 open denial, 1 sample referral and a demo ERA line
-for the paid claim — clearly marked SAMPLE DATA, removable in
-one click; the dashboard is never empty for a new trial). One trial
-per email; max 5 signup attempts/hour per IP. The hard BAA gate still blocks
-real patient entry until the clinic records its BAA. Two emails are attempted
-on every signup (best-effort — the signup still returns 201 if email is not
-configured or fails): a welcome email to the clinic's work email and a
+account (role `clinic`) that starts UNVERIFIED: a 6-digit code is emailed
+to the work email, and only entering the code (POST /api/public/verify-email,
+30-minute expiry, 5 attempts then 30-minute lockout) activates the account
+and signs them in — they land on the dashboard with the Quick-Start
+checklist and sample data already loaded (3 sample patients, 4 claims, 1
+open denial, 1 sample referral and a demo ERA line for the paid claim —
+clearly marked SAMPLE DATA, removable in one click; the dashboard is
+never empty for a new trial). One trial per email; max 5 signup
+attempts/hour per IP. The hard BAA gate still blocks real patient entry
+until the clinic records its BAA. The welcome email + Zenvy notification
+send at verification (best-effort — see Pass 8 above for the email-failure
+behaviour): a welcome email to the clinic's work email and a
 notification to billing@zenvydigitals.online. Both need `RESEND_API_KEY` set
 in the environment (Vercel dashboard in production); without it the signup
 works but no email goes out, and the server log says so. Trial owners see and
@@ -160,7 +175,7 @@ Without `DATABASE_URL` the server still starts and `/health` reports
 
 ## Deploy (Vercel Hobby — current route)
 
-1. Supabase SQL Editor → run `db/all-migrations.sql` once (migrations 001–014, see DEPLOY.md A1),
+1. Supabase SQL Editor → run `db/all-migrations.sql` once (migrations 001–016, see DEPLOY.md A1),
    then verify the audit-log trigger.
 2. Vercel → Sign Up with GitHub → Add New → Project → Import this repo.
 3. In Vercel set `DATABASE_URL` (Supabase **session pooler** string),

@@ -37,7 +37,10 @@
     "test:pass7-branding": "node test/pass7-branding.test.js",
     "test:pass7-integrations": "node test/pass7-integrations.test.js",
     "test:pass7-self-service": "node test/pass7-self-service.test.js",
-    "test:pass7-security": "node test/pass7-security.test.js"
+    "test:pass7-security": "node test/pass7-security.test.js",
+    "test:pass8": "node test/pass8-auth.test.js && node test/pass8-billing.test.js",
+    "test:pass8-auth": "node test/pass8-auth.test.js",
+    "test:pass8-billing": "node test/pass8-billing.test.js"
   },
   "type": "commonjs",
   "version": "0.1.0"

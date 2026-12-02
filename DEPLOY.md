@@ -19,16 +19,20 @@ App is deploy-ready (Pass 7 — advanced build, tests all passing — see README
 1. Supabase dashboard → your project → **SQL Editor** → **New query**.
 2. Open `db/all-migrations.sql` from the repo (GitHub → `db/all-migrations.sql` → Raw → copy all),
    paste the whole file into the SQL Editor → **Run**.
-   It creates all 23 tables, seeds the 5 automation rules + 11 vendor connections,
+   It creates all 24 tables, seeds the 5 automation rules + 11 vendor connections,
    adds the Paddle columns, installs the audit-log trigger, widens the user/audit
    role checks for the 'clinic' role (Pass 5 — public trial signup), adds the
    Pass 7 tables (providers, locations, copay_payments, clinic_vendor_credentials,
    clinic_vendor_connections), the branding columns, `users.token_version` and
-   the demo-ERA flag, and records all 14 files in `schema_migrations`.
+   the demo-ERA flag, the Pass 8 email-verification table (`email_codes` +
+   `users.email_verified`, with all existing accounts grandfathered verified)
+   and the Pass 8 billing fields (`paddle_next_billed_at`, `paddle_payment_last4`,
+   `paddle_cancel_at_period_end`), and records all 16 files in `schema_migrations`.
    Re-running it on real Postgres is safe.
-   **If the live DB was already migrated with 001–006, run the updated file again
-   (or just the 007–014 blocks) — without 007–014 the Pass 7 features 500 on
-   live Postgres (missing tables/columns).**
+   **If the live DB was already migrated with 001–014, run the updated file again
+   (or just the 015–016 blocks) — without 015, public trial signup works but
+   no account can verify (missing email_codes table); without 016 the billing
+   screen has no next-billing-date / last-4 data.**
 3. **Verify the audit-log trigger on live Postgres** (never executed anywhere yet —
    pg-mem cannot run plpgsql; no Postgres on the build VM):
    in the SQL Editor run:

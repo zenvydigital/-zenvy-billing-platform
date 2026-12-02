@@ -1,12 +1,15 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 23 tables, seeds the 5 automation rules + 11 vendor
+-- -> Run. It creates all 24 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
--- and widens the user/audit role checks for the 'clinic' role (Pass 5).
+-- widens the user/audit role checks for the 'clinic' role (Pass 5),
+-- adds email verification (Pass 8: users.email_verified + email_codes)
+-- and the billing fields (Pass 8: paddle_next_billed_at, last4,
+-- cancel-at-period-end).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 014_reconciliation.sql, in order, with exactly FOUR adjustments so this
+-- 016_billing_fields.sql, in order, with exactly FOUR adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -16,7 +19,8 @@
 --   (4) 009_copay.sql's ADD COLUMN copay_amount uses IF NOT EXISTS.
 -- Everything else (CREATE TABLE/INDEX IF NOT EXISTS, INSERT ... ON CONFLICT
 -- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS) was
--- already idempotent. The footer records all 14 files in schema_migrations,
+-- already idempotent. 015/016 need no adjustment (IF NOT EXISTS +
+-- idempotent UPDATE). The footer records all 16 files in schema_migrations,
 -- so a later `npm run migrate` (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
@@ -768,8 +772,50 @@ ALTER TABLE users ADD CONSTRAINT users_token_version_check CHECK (token_version 
 ALTER TABLE era_lines ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_era_lines_demo ON era_lines(is_demo);
 
+-- ==================== 015_email_verification.sql ====================
+-- 015_email_verification.sql — Pass 8.1 + 8.2 account security.
+--
+-- New public signups start UNVERIFIED and must confirm a 6-digit code
+-- emailed to them before they can sign in (see src/email-codes.js and
+-- src/routes/public.js). Password resets use the same code mechanism.
+--
+-- Grandfathering: every account that already exists is marked verified
+-- immediately — those accounts were created by the platform owner or
+-- are already in use, so blocking them would lock out real users.
+-- Only NEW public signups start unverified.
+-- pg-mem compatible (plain ALTER TABLE / CREATE TABLE, no plpgsql).
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE users SET email_verified = TRUE;
+
+CREATE TABLE IF NOT EXISTS email_codes (
+  id SERIAL PRIMARY KEY,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('signup_verify', 'password_reset')),
+  code_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_email_codes_lookup ON email_codes(email, purpose, created_at);
+
+-- ==================== 016_billing_fields.sql ====================
+-- 016_billing_fields.sql — Pass 8.3 billing screen data.
+--
+-- Stores what the subscription view and the Paddle webhook learn about a
+-- clinic's billing: when it is next billed, the last 4 digits of the card
+-- on file (last4 only — never full card data), and whether the
+-- subscription is scheduled to cancel at the end of the current period.
+-- pg-mem compatible (plain ALTER TABLE, no plpgsql).
+
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS paddle_next_billed_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS paddle_payment_last4 TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS paddle_cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- ==================== schema_migrations bookkeeping ====================
--- Records the 14 files as applied, so `npm run migrate` (Render/local)
+-- Records the 16 files as applied, so `npm run migrate` (Render/local)
 -- later skips them instead of re-applying.
 CREATE TABLE IF NOT EXISTS schema_migrations (
   filename TEXT PRIMARY KEY,
@@ -789,5 +835,7 @@ INSERT INTO schema_migrations (filename) VALUES
   ('011_self_service.sql'),
   ('012_branding.sql'),
   ('013_security.sql'),
-  ('014_reconciliation.sql')
+  ('014_reconciliation.sql'),
+  ('015_email_verification.sql'),
+  ('016_billing_fields.sql')
 ON CONFLICT (filename) DO NOTHING;

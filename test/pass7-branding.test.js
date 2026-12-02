@@ -164,6 +164,12 @@ async function main() {
     null);
   check('trial signup creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
+  // Pass 8: a trial signup no longer signs the user in — mark it
+  // verified directly in the test DB (verify-code flow is covered by
+  // pass8-auth) and sign in.
+  await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@clinicb.com'");
+  r = await req('POST', '/api/auth/login', { email: 'trial@clinicb.com', password: 'password123' });
+  check('trial user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
 
   r = await req('POST', '/api/auth/register',

@@ -70,7 +70,7 @@ async function main() {
 
   // --- bootstrap ------------------------------------------------------
   let r = await req('GET', '/health');
-  check('health answers, db up, version pass7', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.6.0-pass7');
+  check('health answers, db up, version pass8', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.7.0-pass8');
 
   r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201);
@@ -194,9 +194,11 @@ async function main() {
   r = await req('POST', '/api/paddle/webhook', JSON.parse(cancelBody), undefined, { 'Paddle-Signature': paddleSig('test-webhook-secret', cancelBody) });
   check('webhook canceled → clinic cancelled', r.status === 200 && r.json.status === 'cancelled');
 
+  // Pass 8.4: transaction.completed IS handled now (payment email + audit);
+  // other non-subscription events are still acknowledged and ignored.
   const otherBody = webhookBody('transaction.completed', 'completed', { clinic_id: clinicId });
   r = await req('POST', '/api/paddle/webhook', JSON.parse(otherBody), undefined, { 'Paddle-Signature': paddleSig('test-webhook-secret', otherBody) });
-  check('non-subscription event acknowledged, ignored', r.status === 200 && r.json.handled === false);
+  check('transaction.completed is handled (payment email + audit, still 200)', r.status === 200 && r.json.handled === true);
 
   const noClinicBody = webhookBody('subscription.updated', 'active', {});
   r = await req('POST', '/api/paddle/webhook', JSON.parse(noClinicBody), undefined, { 'Paddle-Signature': paddleSig('test-webhook-secret', noClinicBody) });

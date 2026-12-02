@@ -219,6 +219,8 @@ select.clinicpick:focus { outline: none; border-color: var(--navy); box-shadow: 
 
 .errlist { background: var(--red-bg); border: 1px solid #f5c6c2; border-radius: 8px; padding: 10px 14px; margin: 10px 0; color: var(--red); font-size: 13px; }
 .errlist li { margin: 3px 0; }
+/* Inline error text (verification / billing notices) — red, same tone as .errlist. */
+.err-text { color: var(--red); font-weight: 500; }
 
 /* ---------- Toast ---------- */
 #toast {

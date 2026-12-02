@@ -7,7 +7,9 @@
  *
  * Covers:
  *   - No-key path: with RESEND_API_KEY unset, signup still returns 201
- *     (emails skipped, logged, never blocking the signup).
+ *     (code email skipped, logged, never blocking the signup) with
+ *     codeEmailSent false + a human message; the account stays
+ *     unverified and cannot sign in.
  *   - A new trial clinic has sample data present right after signup:
  *     dashboard hasSampleData + recovered $240, 3 is_demo patients,
  *     4 is_demo claims, 1 open CO-97 denial — and the BAA gate still
@@ -16,13 +18,14 @@
  *     and the dashboard goes clean.
  *   - Non-trial clinics (created by the platform owner) do NOT get
  *     sample data auto-loaded.
- *   - With a stubbed Resend + fake key, exactly two emails are sent:
- *     welcome to the clinic's work email (7 days, trial end date,
- *     sample data already loaded) and notification to
+ *   - With a stubbed Resend + fake key, signup sends exactly ONE email
+ *     (the 6-digit verification code); verification then sends the two
+ *     trial emails: welcome to the clinic's work email (7 days, trial
+ *     end date, sample data already loaded) and notification to
  *     billing@zenvydigitals.online (clinic, contact, email, time);
- *     the 201 response reports emailsSent honestly.
+ *     the 201 response reports codeEmailSent honestly.
  *   - With Resend rejecting (401), signup still returns 201 and
- *     emailsSent reports both as failed — the failure never breaks
+ *     codeEmailSent reports false — the failure never breaks
  *     the signup.
  *   - Duplicate-email and rate-limit behaviour unchanged.
  *
@@ -88,7 +91,7 @@ async function main() {
 
   // --- bootstrap ------------------------------------------------------
   let r = await req('GET', '/health');
-  check('health answers, version pass7', r.status === 200 && r.json.version === '0.6.0-pass7' && r.json.db === 'up');
+  check('health answers, version pass8', r.status === 200 && r.json.version === '0.7.0-pass8' && r.json.db === 'up');
 
   r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
@@ -100,9 +103,17 @@ async function main() {
     { clinicName: 'No Key Clinic', name: 'Ana NoKey', email: 'nokey@example.com', password: 'password123' },
     null, ip(1));
   check('signup returns 201 with no Resend key', r.status === 201 && r.json.clinic.subscription_status === 'trial');
-  check('no-key signup reports emails as not sent (honest)', r.status === 201 && r.json.emailsSent && r.json.emailsSent.welcome === false && r.json.emailsSent.notify === false);
+  check('no-key signup needs verification and does NOT sign in', r.status === 201 && r.json.needsVerification === true && !r.setCookie);
+  check('no-key signup reports the code email as not sent (honest)', r.status === 201 && r.json.codeEmailSent === false);
+  check('no-key signup gives a human failure message', r.status === 201 && typeof r.json.emailError === 'string' && r.json.emailError.includes('billing@zenvydigitals.online'));
   check('no-key signup reports sample data loaded', r.status === 201 && r.json.sampleDataLoaded === true);
   const trialClinicId = r.json.clinic.id;
+  // No code email was sent (no key), so the test marks the account
+  // verified directly in the DB and signs in — the verify endpoint
+  // itself is covered in Phase B and in pass8-auth.
+  await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'nokey@example.com'");
+  r = await req('POST', '/api/auth/login', { email: 'nokey@example.com', password: 'password123' });
+  check('trial user signs in once verified', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
 
   // --- sample data is present right after signup -----------------------
@@ -150,7 +161,7 @@ async function main() {
   r = await req('POST', '/api/public/start-trial', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
   check('6th attempt in an hour is rate-limited', r.status === 429);
 
-  // --- Phase B: stubbed Resend — both emails sent -----------------------
+  // --- Phase B: stubbed Resend — code email at signup, welcome + notify at verification ---
   process.env.RESEND_API_KEY = 're_test_key_for_pass5_emails';
   const resendCalls = [];
   global.fetch = async (url, opts) => {
@@ -166,9 +177,20 @@ async function main() {
       { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed@example.com', password: 'password123' },
       null, ip(3));
     check('signup with Resend key returns 201', r.status === 201 && r.json.clinic.subscription_status === 'trial');
-    check('signup reports both emails as sent', r.status === 201 && r.json.emailsSent && r.json.emailsSent.welcome === true && r.json.emailsSent.notify === true);
-    check('exactly two Resend calls were made', resendCalls.length === 2);
-    const welcome = resendCalls.find((c) => (c.to || []).includes('mailed@example.com'));
+    check('signup reports the code email as sent', r.status === 201 && r.json.codeEmailSent === true);
+    check('signup sends only the code email (welcome waits for verification)', resendCalls.length === 1);
+    const codeCall = resendCalls[0];
+    check('code email goes to the clinic work email', (codeCall.to || []).includes('mailed@example.com'));
+    check('code email subject is the verification code', /verification code/i.test(codeCall.subject));
+    check('code email body has a 6-digit code', /(\d{6})/.test(codeCall.html));
+    check('code email says it expires in 30 minutes', /30 minutes/.test(codeCall.html));
+    check('code email is sent from the Zenvy sender', codeCall.from && codeCall.from.includes('billing@zenvydigitals.online'));
+    const mailedCode = codeCall.html.match(/(\d{6})/)[1];
+
+    r = await req('POST', '/api/public/verify-email', { email: 'mailed@example.com', code: mailedCode });
+    check('verification signs the user in', r.status === 200 && !!r.setCookie);
+    check('verification sends welcome + notify (2 more emails)', resendCalls.length === 3);
+    const welcome = resendCalls.find((c) => (c.to || []).includes('mailed@example.com') && /trial started/i.test(c.subject || ''));
     const notify = resendCalls.find((c) => (c.to || []).includes('billing@zenvydigitals.online'));
     check('welcome email goes to the clinic work email', !!welcome);
     check('welcome subject names the trial', !!welcome && /trial/i.test(welcome.subject));
@@ -180,7 +202,7 @@ async function main() {
     check('notification body has clinic, contact, email and time', !!notify
       && notify.html.includes('Mailed Clinic') && notify.html.includes('Mia Mailed')
       && notify.html.includes('mailed@example.com') && /Started:/.test(notify.html));
-    check('both emails sent from the Zenvy sender', resendCalls.every((c) => c.from && c.from.includes('billing@zenvydigitals.online')));
+    check('both emails sent from the Zenvy sender', resendCalls.slice(1).every((c) => c.from && c.from.includes('billing@zenvydigitals.online')));
 
     // --- Phase C: Resend rejects — signup still 201 --------------------
     global.fetch = async (url, opts) => {
@@ -193,7 +215,8 @@ async function main() {
       { clinicName: 'Rejected Clinic', name: 'Rex Rejected', email: 'rejected@example.com', password: 'password123' },
       null, ip(4));
     check('signup still returns 201 when Resend rejects', r.status === 201 && r.json.clinic.subscription_status === 'trial');
-    check('rejected sends reported as not sent (honest)', r.status === 201 && r.json.emailsSent && r.json.emailsSent.welcome === false && r.json.emailsSent.notify === false);
+    check('rejected code send reported as not sent (honest)', r.status === 201 && r.json.codeEmailSent === false);
+    check('rejected send gives a human failure message', r.status === 201 && typeof r.json.emailError === 'string' && r.json.emailError.includes('billing@zenvydigitals.online'));
     check('sample data still loaded when emails fail', r.status === 201 && r.json.sampleDataLoaded === true);
   } finally {
     global.fetch = realFetch;

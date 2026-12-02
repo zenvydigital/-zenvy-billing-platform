@@ -30,6 +30,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { newDb } = require('pg-mem');
 
+const realFetch = global.fetch;
+
 let passed = 0;
 function check(name, cond) {
   assert.ok(cond, name);
@@ -64,7 +66,7 @@ async function main() {
   async function req(method, path, body, useCookie, headers) {
     const h = { 'Content-Type': 'application/json', ...(headers || {}) };
     if (useCookie) h.Cookie = useCookie;
-    const r = await fetch(base + path, {
+    const r = await realFetch(base + path, {
       method,
       headers: h,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -79,7 +81,7 @@ async function main() {
 
   // --- bootstrap (first-run) unchanged ------------------------------
   let r = await req('GET', '/health');
-  check('health answers, version pass7', r.status === 200 && r.json.version === '0.6.0-pass7' && r.json.db === 'up');
+  check('health answers, version pass8', r.status === 200 && r.json.version === '0.7.0-pass8' && r.json.db === 'up');
 
   r = await req('GET', '/api/auth/status');
   check('no users yet (bootstrap mode)', r.json.usersExist === false);
@@ -93,19 +95,47 @@ async function main() {
   check('normal platform-owner login still works', r.status === 200 && !!r.setCookie);
 
   // --- public trial signup ------------------------------------------
+  // Pass 8: signup no longer signs in — the trial user must verify the
+  // emailed 6-digit code first. Stub Resend (fake key) so the code
+  // email is captured and the code can be extracted from its HTML.
+  process.env.RESEND_API_KEY = 're_test_key_for_pass5';
+  const resendCalls = [];
+  global.fetch = async (url, opts) => {
+    if (String(url).startsWith('https://api.resend.com/')) {
+      const body = JSON.parse(opts.body);
+      resendCalls.push({ url: String(url), to: body.to, subject: body.subject, html: body.html, from: body.from });
+      return { ok: true, status: 200, json: async () => ({ id: 're_test123' }) };
+    }
+    return realFetch(url, opts);
+  };
+  function codeFor(email) {
+    const call = resendCalls.find((c) => (c.to || []).includes(email) && /verification code/i.test(c.subject || ''));
+    assert.ok(call, `a verification code email was sent to ${email}`);
+    const m = call.html.match(/(\d{6})/);
+    assert.ok(m, 'code email contains a 6-digit code');
+    return m[1];
+  }
+
   r = await req('POST', '/api/public/start-trial',
     { clinicName: 'Bright Steps ABA', name: 'Sara Clinic', email: 'trial@brightsteps.com', password: 'password123' },
     null, ip(1));
   check('public signup creates trial clinic', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
   check('trial ends in 7 days', r.json.trialEndsAt === d(7) && r.json.clinic.trial_ends_at === d(7));
   check('clinic is on the $500/mo plan, trialing', r.json.clinic.subscription_status === 'trial' && r.json.clinic.subscription_plan === 'platform-500');
-  check('trial creates a clinic-scoped owner user', r.json.user.role === 'clinic' && r.json.user.clinic_id === r.json.clinic.id);
-  check('public signup signs the trial user in', !!r.setCookie);
+  check('signup needs email verification and does NOT sign in', r.status === 201 && r.json.needsVerification === true && !r.setCookie);
+  check('signup reports the verification code email as sent', r.json.codeEmailSent === true);
   const trialClinicId = r.json.clinic.id;
+  const trialCode = codeFor('trial@brightsteps.com');
+  check('signup sent exactly one email (the code) — welcome waits for verification', resendCalls.length === 1);
+
+  r = await req('POST', '/api/public/verify-email', { email: 'trial@brightsteps.com', code: trialCode });
+  check('email verification signs the trial user in', r.status === 200 && !!r.setCookie);
+  check('verification returns the clinic-scoped owner user', r.json.user.role === 'clinic' && r.json.user.clinic_id === trialClinicId);
+  check('verification returns the trial clinic + end date', r.json.clinic.id === trialClinicId && r.json.trialEndsAt === d(7));
   const trialCookie = r.setCookie;
 
   r = await req('GET', '/api/auth/me', undefined, trialCookie);
-  check('me works right after public signup', r.status === 200 && r.json.user.role === 'clinic' && r.json.user.clinic_id === trialClinicId);
+  check('me works right after verification', r.status === 200 && r.json.user.role === 'clinic' && r.json.user.clinic_id === trialClinicId);
 
   // --- one trial per email -------------------------------------------
   r = await req('POST', '/api/public/start-trial',
@@ -198,6 +228,9 @@ async function main() {
     null, ip(20));
   check('empty trial clinic created for the delete test', r.status === 201);
   const deleteClinicId = r.json.clinic.id;
+  const deleteCode = codeFor('deleteme@example.com');
+  r = await req('POST', '/api/public/verify-email', { email: 'deleteme@example.com', code: deleteCode });
+  check('delete-test trial user verified + signed in', r.status === 200 && !!r.setCookie);
   const deleteUserCookie = r.setCookie;
 
   r = await req('DELETE', `/api/clinics/${deleteClinicId}`, undefined, trialCookie);
@@ -236,10 +269,14 @@ async function main() {
   check('Delete clinic button is gated to the Zenvy platform owner', /isZenvyOwner\(\) && c \?[\s\S]{0,600}delete-clinic/.test(appJs));
 
   server.close();
+  global.fetch = realFetch;
+  delete process.env.RESEND_API_KEY;
   console.log(`\n[test] pass5: ${passed} checks passed`);
 }
 
 main().catch((err) => {
+  global.fetch = realFetch;
+  delete process.env.RESEND_API_KEY;
   console.error('[test] pass5 FAILED:', err.message);
   process.exit(1);
 });

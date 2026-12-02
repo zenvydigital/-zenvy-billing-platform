@@ -77,7 +77,7 @@ app.get('/health', async (req, res) => {
   res.json({
     ok: db !== 'down',
     service: 'zenvy-billing-platform',
-    version: '0.6.0-pass7',
+    version: '0.7.0-pass8',
     db,
     time: new Date().toISOString(),
   });

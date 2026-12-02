@@ -7,22 +7,37 @@
  *        { clinicName, name, email, password }
  *        → creates the clinic (status 'trial', 7-day trial on the
  *          $500/month plan) + a clinic-scoped owner account (role
- *          'clinic', clinic_id = the new clinic), signs them in
- *          (session cookie) and returns the clinic + trial end date.
- *          The website's Subscribe button links here:
- *          https://app.zenvydigitals.online/#trial
+ *          'clinic', clinic_id = the new clinic), auto-loads sample
+ *          data, and emails a 6-digit verification code. The account
+ *          starts UNVERIFIED and cannot sign in until the code is
+ *          confirmed (POST /verify-email) — the website's Subscribe
+ *          button links here: https://app.zenvydigitals.online/#trial
+ *   POST /api/public/verify-email { email, code }
+ *        → marks the account verified, sends the welcome + notify
+ *          emails, signs the user in.
+ *   POST /api/public/resend-code { email }
+ *        → fresh signup code for an existing unverified account
+ *          (generic response either way).
+ *   POST /api/public/forgot-password { email }
+ *        → reset code for an existing account (identical 200
+ *          whether the email exists or not).
+ *   POST /api/public/reset-password { email, code, newPassword }
+ *        → sets the new password, invalidates all sessions, and
+ *          marks the account verified.
  *
  * ONE trial per email: an email that already has any account is
  * rejected with a plain message ("sign in instead").
  *
  * Pass 5 follow-up #2: after a successful signup the clinic also gets
  * sample data auto-loaded (same is_demo rows as the manual loader, so
- * the dashboard is not empty) and two emails are attempted — a welcome
- * email to the clinic and a notification to billing@zenvydigitals.online
- * (see src/trial-emails.js). Both are best-effort: they never fail or
- * delay the signup, and their real outcome is logged + reported in the
- * 201 response (sampleDataLoaded, emailsSent). Without RESEND_API_KEY
- * the emails are skipped and the signup still returns 201.
+ * the dashboard is not empty). Pass 8.1 moved the two emails — a
+ * welcome email to the clinic and a notification to
+ * billing@zenvydigitals.online (see src/trial-emails.js) — from signup
+ * to verification: they are sent by POST /verify-email, so only a
+ * proven, reachable inbox ever triggers them. Both are best-effort:
+ * they never fail or delay the request, and their real outcome is
+ * logged. Without RESEND_API_KEY the emails are skipped and the
+ * signup still returns 201.
  *
  * Anti-abuse (v1, simple): max 5 attempts per hour per IP, in-memory.
  * The client IP is the first X-Forwarded-For entry (Vercel sets it),
@@ -39,7 +54,8 @@ const { ApiError, cleanRow } = require('../util');
 const { hashPassword, signToken, setSessionCookie } = require('../auth');
 const { audit } = require('../audit');
 const { loadClinicSampleData } = require('../sample-data');
-const { sendTrialEmails } = require('../trial-emails');
+const { sendTrialEmails, sendCodeEmail } = require('../trial-emails');
+const { requestCode, verifyCode } = require('../email-codes');
 
 const router = express.Router();
 
@@ -104,8 +120,8 @@ router.post('/start-trial', async (req, res, next) => {
       )).rows[0];
       const hash = await hashPassword(password);
       user = (await q(
-        `INSERT INTO users (clinic_id, name, email, password_hash, role)
-         VALUES ($1, $2, $3, $4, 'clinic') RETURNING id, clinic_id, name, email, role`,
+        `INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified)
+         VALUES ($1, $2, $3, $4, 'clinic', FALSE) RETURNING id, clinic_id, name, email, role`,
         [clinic.id, name, email, hash]
       )).rows[0];
       await client.query('COMMIT');
@@ -169,26 +185,226 @@ router.post('/start-trial', async (req, res, next) => {
       }
     }
 
-    // Trial emails (Pass 5 follow-up #2) — welcome to the clinic,
-    // notification to Zenvy. Best-effort, never fails the signup;
-    // outcomes are logged and reported honestly in the response.
-    const emailOutcomes = await sendTrialEmails({
-      clinic, user, trialEndsAt: endsAt, sampleDataLoaded,
-    });
+    // Verification code (Pass 8.1) — the account is created UNVERIFIED
+    // and stays that way until the owner proves the email with the
+    // 6-digit code. No session cookie here: an unverified account
+    // cannot sign in (see POST /login). The welcome + notify emails
+    // move to verification (POST /verify-email) — only a real,
+    // reachable inbox ever triggers them.
+    //
+    // Best-effort, never fails the signup: if code generation or the
+    // email send fails, the signup still returns 201 with
+    // codeEmailSent false and a human message — the user retries via
+    // POST /resend-code, which is the recovery path.
+    let codeEmailSent = false;
+    let emailError;
+    try {
+      const code = await requestCode({ email, purpose: 'signup_verify' });
+      const outcome = await sendCodeEmail({ to: email, code, purpose: 'signup_verify' });
+      codeEmailSent = !!outcome.delivered;
+      if (!codeEmailSent) emailError = outcome.error || 'We could not send the verification code.';
+    } catch (err) {
+      console.error(`[trial] verification code failed for clinic ${clinic.id} (${email}): ${err.message}`);
+      codeEmailSent = false;
+      emailError = err.message || 'We could not send the verification code.';
+    }
 
-    setSessionCookie(res, signToken(user));
-    res.status(201).json({
+    const body = {
       ok: true,
-      user: cleanRow(user),
+      needsVerification: true,
+      email,
       clinic: cleanRow(clinic, [], ['trial_ends_at']),
       trialEndsAt: endsAt,
-      note: '7-day free trial started — no card required.',
+      note: '7-day free trial started — no card required. Check your email for the 6-digit verification code.',
       sampleDataLoaded,
-      emailsSent: {
-        welcome: !!(emailOutcomes.welcome && emailOutcomes.welcome.delivered),
-        notify: !!(emailOutcomes.notify && emailOutcomes.notify.delivered),
-      },
+      codeEmailSent,
+    };
+    if (!codeEmailSent) {
+      body.emailError = 'We could not send the verification code — email billing@zenvydigitals.online';
+    }
+    res.status(201).json(body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/verify-email { email, code }
+ * Checks the signup code, marks the account verified, sends the
+ * welcome + notify emails (best-effort), signs the user in and
+ * returns the clinic + trial end date.
+ */
+router.post('/verify-email', async (req, res, next) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const code = String(req.body.code || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid email address is required.');
+    if (!code) throw new ApiError(400, 'Enter the 6-digit code we emailed you.');
+    await verifyCode({ email, purpose: 'signup_verify', code });
+
+    const { rows } = await query('SELECT * FROM users WHERE email = $1', [email]);
+    if (rows.length === 0) throw new ApiError(400, 'That code is not correct or has expired.');
+    const user = rows[0];
+    const updated = await query(
+      'UPDATE users SET email_verified = TRUE WHERE id = $1 RETURNING id, clinic_id, name, email, role, token_version',
+      [user.id]
+    );
+    const verifiedUser = updated.rows[0];
+    const clinicRows = verifiedUser.clinic_id
+      ? await query('SELECT * FROM clinics WHERE id = $1', [verifiedUser.clinic_id])
+      : { rows: [] };
+    const clinic = clinicRows.rows[0] || null;
+
+    await audit(query, {
+      actor: verifiedUser, clinicId: verifiedUser.clinic_id, entity: 'user', entityId: verifiedUser.id,
+      action: 'email-verify', detail: { email },
     });
+
+    // Welcome + notify emails now (Pass 5 follow-up #2, moved from
+    // signup to verification): only a proven inbox triggers them.
+    // Best-effort — a failed send never blocks the sign-in.
+    const cleanClinic = clinic ? cleanRow(clinic, [], ['trial_ends_at']) : null;
+    if (clinic) {
+      let sampleDataLoaded = false;
+      try {
+        const s = await query(
+          'SELECT 1 FROM patients WHERE clinic_id = $1 AND is_demo = TRUE LIMIT 1',
+          [clinic.id]
+        );
+        sampleDataLoaded = s.rows.length > 0;
+      } catch (err) {
+        console.error(`[trial] sample-data check failed for clinic ${clinic.id}: ${err.message}`);
+      }
+      try {
+        await sendTrialEmails({
+          clinic, user: verifiedUser, trialEndsAt: cleanClinic.trial_ends_at, sampleDataLoaded,
+        });
+      } catch (err) {
+        console.error(`[trial] welcome emails failed after verification for clinic ${clinic.id}: ${err.message}`);
+      }
+    }
+
+    setSessionCookie(res, signToken(verifiedUser));
+    res.json({
+      ok: true,
+      user: cleanRow(verifiedUser),
+      clinic: cleanClinic,
+      trialEndsAt: cleanClinic ? cleanClinic.trial_ends_at : null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/resend-code { email }
+ * Same generic response in every case — never reveals whether an
+ * account exists or is already verified. Only an existing UNVERIFIED
+ * account gets a fresh code. A 429 from the code rate limit may
+ * surface (intended).
+ */
+router.post('/resend-code', async (req, res, next) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const generic = { ok: true, message: 'If an account exists for that email, a new code is on its way.' };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.json(generic);
+    const { rows } = await query('SELECT * FROM users WHERE email = $1', [email]);
+    if (rows.length === 0 || rows[0].email_verified) return res.json(generic);
+    try {
+      const code = await requestCode({ email, purpose: 'signup_verify' });
+      const outcome = await sendCodeEmail({ to: email, code, purpose: 'signup_verify' });
+      if (outcome.delivered) return res.json({ ...generic, codeEmailSent: true });
+      return res.json({
+        ...generic,
+        codeEmailSent: false,
+        emailError: 'We could not send the verification code — email billing@zenvydigitals.online',
+      });
+    } catch (err) {
+      // Rate limit (429) surfaces; a send failure stays a plain 200.
+      if (err instanceof ApiError) throw err;
+      console.error(`[trial] resend-code failed for ${email}: ${err.message}`);
+      return res.json({
+        ...generic,
+        codeEmailSent: false,
+        emailError: 'We could not send the verification code — email billing@zenvydigitals.online',
+      });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/forgot-password { email }
+ * ALWAYS returns the same 200 body, whether the email exists or not.
+ * Only an existing account gets a reset code (best-effort, silent
+ * send failures). The audit row is internal and never user-visible.
+ */
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const generic = { ok: true, message: 'If an account exists for that email, a reset code is on its way. Check your inbox (and spam).' };
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const { rows } = await query('SELECT * FROM users WHERE email = $1', [email]);
+      if (rows.length > 0) {
+        const user = rows[0];
+        try {
+          const code = await requestCode({ email, purpose: 'password_reset' });
+          await sendCodeEmail({ to: email, code, purpose: 'password_reset' });
+        } catch (err) {
+          // Best-effort: a rate limit or send failure never changes
+          // the response — the user retries, or contacts Zenvy.
+          console.error(`[trial] reset code failed for ${email}: ${err.message}`);
+        }
+        try {
+          await audit(query, {
+            actor: user, clinicId: user.clinic_id, entity: 'user', entityId: user.id,
+            action: 'password-reset-request', detail: { email },
+          });
+        } catch (err) {
+          console.error(`[trial] audit of reset request failed for ${email}: ${err.message}`);
+        }
+      }
+    }
+    res.json(generic);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/reset-password { email, code, newPassword }
+ * Verifies the reset code, then sets the new password, bumps
+ * token_version (invalidates ALL sessions everywhere) and marks the
+ * account verified (proving email ownership verifies it too).
+ * Does NOT sign the user in — they sign in with the new password.
+ * Failures are the generic verifyCode errors — never revealing
+ * whether the email exists.
+ */
+router.post('/reset-password', async (req, res, next) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const code = String(req.body.code || '').trim();
+    const newPassword = String(req.body.newPassword || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid email address is required.');
+    if (newPassword.length < 8) throw new ApiError(400, 'New password must be at least 8 characters.');
+    if (!code) throw new ApiError(400, 'Enter the 6-digit code we emailed you.');
+    await verifyCode({ email, purpose: 'password_reset', code });
+
+    const { rows } = await query('SELECT * FROM users WHERE email = $1', [email]);
+    if (rows.length === 0) throw new ApiError(400, 'That code is not correct or has expired.');
+    const user = rows[0];
+    const hash = await hashPassword(newPassword);
+    await query(
+      `UPDATE users SET password_hash = $1, token_version = token_version + 1, email_verified = TRUE
+        WHERE id = $2`,
+      [hash, user.id]
+    );
+    await audit(query, {
+      actor: user, clinicId: user.clinic_id, entity: 'user', entityId: user.id,
+      action: 'password-reset', detail: { email },
+    });
+    res.json({ ok: true, message: 'Password updated — sign in with your new password.' });
   } catch (err) {
     next(err);
   }

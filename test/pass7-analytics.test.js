@@ -112,9 +112,14 @@ async function main() {
   const clinicC = r.json.clinic.id;
 
   // A trial user in their OWN clinic (for the 403 scoping check).
+  // Pass 8: signup no longer signs in — mark verified in the test DB
+  // (the verify-code flow is covered by pass8-auth) and sign in.
   r = await req('POST', '/api/public/start-trial',
     { clinicName: 'Trial Clinic', name: 'Trial Owner', email: 'trial@brightsteps.com', password: 'password123' });
-  check('trial signup creates a scoped user for the 403 check', r.status === 201 && !!r.setCookie);
+  check('trial signup creates a scoped user for the 403 check', r.status === 201);
+  await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@brightsteps.com'");
+  r = await req('POST', '/api/auth/login', { email: 'trial@brightsteps.com', password: 'password123' });
+  check('trial user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
 
   // --- seed real rows with direct inserts ------------------------------

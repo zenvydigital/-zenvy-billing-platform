@@ -89,8 +89,8 @@ router.post('/register', async (req, res, next) => {
     let user;
     try {
       const ins = await query(
-        `INSERT INTO users (clinic_id, name, email, password_hash, role)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id, clinic_id, name, email, role`,
+        `INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified)
+         VALUES ($1, $2, $3, $4, $5, TRUE) RETURNING id, clinic_id, name, email, role`,
         [clinicId, name, email, hash, role]
       );
       user = ins.rows[0];
@@ -126,6 +126,18 @@ router.post('/login', async (req, res, next) => {
     const user = rows[0];
     const ok = await checkPassword(password, user.password_hash);
     if (!ok) throw new ApiError(401, 'Email or password is incorrect.');
+    // Pass 8.1: an unverified account cannot sign in — it must confirm
+    // the emailed code first. No session cookie, no login audit.
+    // Grandfathered accounts (migration 015) are verified, so existing
+    // logins keep working.
+    if (!user.email_verified) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Please verify your email first — we sent a 6-digit code to that address.',
+        needsVerification: true,
+        email: user.email,
+      });
+    }
     setSessionCookie(res, signToken(user));
     await audit(query, {
       actor: user,

@@ -106,4 +106,35 @@ async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) 
   return outcomes;
 }
 
-module.exports = { sendTrialEmails, NOTIFY_TO, welcomeHtml, notifyHtml };
+/**
+ * Verification / password-reset code email (Pass 8.1 + 8.2).
+ * Same "never throws" contract as sendTrialEmails: raced against the
+ * 8-second timeout, returns the sendEmail outcome ({ delivered, id }
+ * or { delivered: false, error }). The 6-digit code is shown large and
+ * clear, expires in 30 minutes, and the email says to ignore it if it
+ * was not requested. Purpose 'password_reset' gets its own subject
+ * and wording.
+ */
+async function sendCodeEmail({ to, code, purpose }) {
+  const isReset = purpose === 'password_reset';
+  const subject = isReset ? 'Your Zenvy password reset code' : 'Your Zenvy verification code';
+  const line = isReset
+    ? 'You asked to reset the password for your Zenvy Billing Platform account. Enter this 6-digit code to set a new password:'
+    : 'To finish creating your Zenvy Billing Platform account, enter this 6-digit code:';
+  const html = `<p>Hello,</p>
+<p>${line}</p>
+<p style="font-size:32px;letter-spacing:8px;margin:16px 0"><strong>${esc(code)}</strong></p>
+<p>This code expires in <strong>30 minutes</strong>. If you did not ask for this code, ignore this email — your account is unchanged.</p>
+<p>Questions? Write to ${NOTIFY_TO}.</p>
+<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;
+  const r = await withTimeout(
+    sendEmail({ to, subject, html }),
+    SEND_TIMEOUT_MS,
+    'verification code email'
+  );
+  if (r.delivered) console.log(`[trial] ${isReset ? 'reset' : 'verification'} code email sent to ${to} (${r.id || 'no id'})`);
+  else console.error(`[trial] ${isReset ? 'reset' : 'verification'} code email NOT sent to ${to}: ${r.error}`);
+  return r;
+}
+
+module.exports = { sendTrialEmails, sendCodeEmail, NOTIFY_TO, welcomeHtml, notifyHtml };

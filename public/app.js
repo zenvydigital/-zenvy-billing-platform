@@ -40,7 +40,14 @@ async function api(method, path, body) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const j = await r.json().catch(() => ({ ok: false, error: 'Bad response from the server.' }));
-  if (!r.ok) throw new Error(j.error || `Request failed (${r.status}).`);
+  if (!r.ok) {
+    // Carry the parsed body on the error: callers that need more than the
+    // message (e.g. login's needsVerification flag) read err.body.
+    const err = new Error(j.error || `Request failed (${r.status}).`);
+    err.body = j;
+    err.status = r.status;
+    throw err;
+  }
   return j;
 }
 const get = (p) => api('GET', p);
@@ -171,6 +178,7 @@ function showLogin() {
           <span></span>
           <button class="btn" type="submit">Sign in</button>
         </form>
+        <p class="muted"><a href="#" data-action="goto-forgot">Forgot password?</a></p>
         <p class="muted">No account yet? <a href="#trial">Start your 7-day free trial</a> — $500/month after that, cancel any time.</p>
       </div>
     </div>`;
@@ -194,7 +202,7 @@ function showTrial() {
       </div>
       <div class="card">
         <h2>Start your free trial</h2>
-        <p>Your clinic is ready the moment you submit — no waiting, no sales call.</p>
+        <p>Your clinic is ready the moment you verify your email — we send a 6-digit code to your work email, you enter it, and you are in. No waiting, no sales call.</p>
         <form class="grid" data-form="trial">
           <label>Clinic name<input name="clinicName" required placeholder="e.g. Bright Steps ABA"></label>
           <label>Your name<input name="name" required></label>
@@ -204,6 +212,78 @@ function showTrial() {
         </form>
         <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
         <p class="muted">By starting your trial you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
+      </div>
+    </div>`;
+}
+
+/** Email verification — shown after trial signup, or after a login that
+ *  reports the account is unverified. The 6-digit code expires in 30
+ *  minutes; "resend code" issues a fresh one (max 5 per hour). */
+function showVerifyCode(email, opts) {
+  const o = opts || {};
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Check your email</span>
+        <h2>Enter the 6-digit code.</h2>
+        <p>We sent a code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Enter it below to activate your account and start your trial.</p>
+        <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
+      </div>
+      <div class="card">
+        <h2>Verify your email</h2>
+        ${o.emailError ? `<p class="err-text">${esc(o.emailError)}</p>` : ''}
+        ${o.codeEmailSent === false && !o.emailError ? `<p class="err-text">We could not send the code — email billing@zenvydigitals.online</p>` : ''}
+        <form class="grid" data-form="verify-code">
+          <input type="hidden" name="email" value="${esc(email)}">
+          <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <button class="btn" type="submit">Verify and start trial</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="resend-code" data-email="${esc(email)}">Send a new code</a></p>
+        <p class="muted">Wrong email? <a href="#trial">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Forgot password — step 1: the email. The server answers the same way
+ *  whether the email has an account or not (no account enumeration). */
+function showForgot() {
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Reset your password</span>
+        <h2>Locked out? It happens.</h2>
+        <p>Enter your work email and we will send a 6-digit reset code. It expires in 30 minutes.</p>
+      </div>
+      <div class="card">
+        <h2>Forgot password</h2>
+        <form class="grid" data-form="forgot-password">
+          <label>Work email<input name="email" type="email" required></label>
+          <button class="btn" type="submit">Send reset code</button>
+        </form>
+        <p class="muted">Remembered it? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Forgot password — step 2: code + new password. */
+function showReset(email) {
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Reset your password</span>
+        <h2>Enter the code, choose a new password.</h2>
+        <p>We sent a 6-digit code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Your new password must be at least 8 characters.</p>
+        <p class="muted">Resetting signs you out everywhere else — every other device must sign in again with the new password.</p>
+      </div>
+      <div class="card">
+        <h2>Set a new password</h2>
+        <form class="grid" data-form="reset-password">
+          <input type="hidden" name="email" value="${esc(email)}">
+          <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <label>New password (8+ characters)<input name="newPassword" type="password" minlength="8" required></label>
+          <button class="btn" type="submit">Set new password</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="goto-forgot">Send it again</a></p>
       </div>
     </div>`;
 }
@@ -1036,7 +1116,15 @@ async function renderSubscribe() {
     <p>${cfg.paddle.configured
       ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
       : '<strong>Online checkout is being set up</strong> — the Activate button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
-    <div class="btnrow">${actions.join('')}</div>
+    <h3>Billing</h3>
+    <ul>
+      <li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>
+      <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}${s.status === 'trial' ? ' Your first $500 payment is taken when the trial ends unless you cancel.' : ''}</li>
+      <li><strong>Next billing date:</strong> ${s.nextBillingDate ? esc(s.nextBillingDate) : '—'}</li>
+      <li><strong>Payment method:</strong> ${s.paymentMethodLast4 ? `Card ending in ${esc(s.paymentMethodLast4)} (charged by Paddle)` : 'No card on file — add one at checkout, or see the Paddle customer portal.'}</li>
+    </ul>
+    ${s.cancelAtPeriodEnd ? `<p class="err-text">Cancellation is scheduled — access continues until ${s.nextBillingDate ? esc(s.nextBillingDate) : 'the end of the current period'}.</p>` : ''}
+    <div class="btnrow">${actions.join('')}${s.manageBilling && s.manageBilling.configured ? `<button class="btn ghost" data-action="manage-billing">Manage billing (Paddle portal)</button>` : ''}</div>
   </div>
   <div class="card">
     <h2>What you get for $500/month</h2>
@@ -1313,17 +1401,51 @@ document.addEventListener('submit', async (e) => {
       return showApp();
     }
     if (kind === 'login') {
-      const r = await post('/api/auth/login', data);
-      state.user = r.user;
-      toast('Signed in.');
-      return showApp();
+      try {
+        const r = await post('/api/auth/login', data);
+        state.user = r.user;
+        toast('Signed in.');
+        return showApp();
+      } catch (err) {
+        // Unverified account: the server says so in the 403 body — send
+        // them to the code screen instead of a dead "incorrect" error.
+        if (err.body && err.body.needsVerification && err.body.email) {
+          toast('Please verify your email first — we sent you a 6-digit code.', true);
+          return showVerifyCode(err.body.email, {});
+        }
+        throw err;
+      }
     }
     if (kind === 'trial') {
       const r = await post('/api/public/start-trial', data);
+      if (r.needsVerification) {
+        // The account exists but stays inactive until the emailed code
+        // is entered — never sign them in before verification.
+        history.replaceState(null, '', location.pathname);
+        toast('Trial created — check your email for the 6-digit code.');
+        return showVerifyCode(r.email, { codeEmailSent: r.codeEmailSent, emailError: r.emailError });
+      }
       state.user = r.user;
       history.replaceState(null, '', location.pathname);
       toast(`Trial started — your clinic is ready. Free until ${r.trialEndsAt}.`);
       return showApp();
+    }
+    if (kind === 'verify-code') {
+      const r = await post('/api/public/verify-email', { email: data.email, code: data.code });
+      state.user = r.user;
+      history.replaceState(null, '', location.pathname);
+      toast('Email verified — welcome to Zenvy. Your 7-day trial has started.');
+      return showApp();
+    }
+    if (kind === 'forgot-password') {
+      const r = await post('/api/public/forgot-password', { email: data.email });
+      toast(r.message || 'If an account exists for that email, a reset code is on its way.');
+      return showReset(data.email);
+    }
+    if (kind === 'reset-password') {
+      const r = await post('/api/public/reset-password', { email: data.email, code: data.code, newPassword: data.newPassword });
+      toast(r.message || 'Password updated — sign in with your new password.');
+      return showLogin();
     }
     if (kind === 'add-patient') {
       await post(`/api/clinics/${cid()}/patients`, data);
@@ -1641,6 +1763,19 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'goto-login') {
       history.replaceState(null, '', location.pathname);
       showLogin();
+    } else if (action === 'goto-forgot') {
+      history.replaceState(null, '', location.pathname);
+      showForgot();
+    } else if (action === 'resend-code') {
+      const email = btn.dataset.email;
+      if (!email) return;
+      const r = await post('/api/public/resend-code', { email });
+      if (r.codeEmailSent === false) toast(r.emailError || 'We could not send the code — email billing@zenvydigitals.online', true);
+      else toast(r.message || 'A new code is on its way — check your inbox (and spam).');
+    } else if (action === 'manage-billing') {
+      const r = await get(`/api/clinics/${cid()}/subscription/billing-portal`);
+      if (r.url) window.open(r.url, '_blank', 'noopener');
+      else toast(r.note || 'Paddle checkout is not set up yet — the customer portal link appears once a subscription exists.', true);
     } else if (action === 'demo-load-own') {
       await post(`/api/clinics/${cid()}/demo/load`, {});
       toast('Sample data loaded — look around, it is all marked SAMPLE.');
@@ -1665,8 +1800,8 @@ document.addEventListener('click', async (e) => {
       toast('Subscription resumed.');
     } else if (action === 'sub-cancel') {
       if (!confirm('Cancel this subscription? The clinic can re-subscribe any time.')) return;
-      await post(`/api/clinics/${cid()}/subscription/cancel`, {});
-      toast('Subscription cancelled.');
+      const r = await post(`/api/clinics/${cid()}/subscription/cancel`, {});
+      toast(r.note || 'Subscription cancelled.');
     } else if (action === 'run-daily') {
       const r = await post('/api/automation/run-daily', {});
       const ran = Object.values(r.sweep.rules).filter((x) => x.ran).length;
