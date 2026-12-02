@@ -32,16 +32,16 @@
  *   /api/clinics/:clinicId/branding — clinic branding / white-label (Pass 7)
  *   /api/clinics/:clinicId/connections + /vendor-credentials — self-service
  *     vendor connections, credentials encrypted at rest (Pass 7)
- *   /api/clinics/:clinicId/subscription — trial/active/pause/resume/cancel
+ *   /api/clinics/:clinicId/subscription — active/pause/resume/cancel (trial is legacy only)
  *   /api/clinics/:clinicId/alerts/send-digest + /alert-digests (Pass 3)
  *   /api/paddle/webhook — Paddle subscription events (Pass 3, raw body)
  *   /api/automation — the 5 automation rules + run history (Pass 3)
  *   /api/internal/run-daily — daily sweep for the external scheduler (Pass 3)
  *   /api/zenvy/costs — Costs & Model, Zenvy owner only (Pass 3)
  *   /api/demo     — demo data loader + one-click remove (owner only)
- *   /api/clinics/:clinicId/demo — sample data inside a trial clinic
+ *   /api/clinics/:clinicId/demo — sample data inside a clinic
  *     (Pass 5: clinic owner loads/removes sample data in their OWN clinic)
- *   /api/public   — public 7-day trial signup, no login (Pass 5)
+ *   /api/public   — public paid signup, no login (Pass 5, trial removed Pass 11)
  *   /api/integrations — vendor connections + setConnectionMode (Pass 4)
  *   /api/clinics/:clinicId/edi/batches + /claims/:id/status-check (Pass 4)
  *   /api/clinics/:clinicId/appeal-drafts — auto-appeal drafts (Pass 4)
@@ -105,6 +105,7 @@ app.use('/api/clinics/:clinicId', require('./routes/era'));
 app.use('/api/clinics/:clinicId', require('./routes/csv'));
 app.use('/api/clinics/:clinicId', require('./routes/alerts'));
 app.use('/api/clinics/:clinicId', require('./routes/appeals'));
+app.use('/api/clinics/:clinicId/agent', require('./routes/agent'));
 app.use('/api/clinics/:clinicId', require('./routes/integrations').clinic);
 // Pass 7 — advanced features (credentialing, analytics, locations,
 // copay, batch eligibility, branding, self-service vendor connections).

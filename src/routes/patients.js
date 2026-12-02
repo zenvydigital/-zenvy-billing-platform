@@ -15,11 +15,11 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, initialsError } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 function cleanPatient(p) {
   return cleanRow(p);

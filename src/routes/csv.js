@@ -22,11 +22,11 @@ const { query } = require('../db');
 const {
   ApiError, initialsError, isValidCpt, toMoney, toInt, isoDate, toCsv, OPEN_AR_SQL,
 } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 const TYPES = ['patients', 'referrals', 'authorizations', 'claims', 'sessions'];
 

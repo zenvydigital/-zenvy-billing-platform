@@ -114,14 +114,12 @@ async function main() {
   r = await req('GET', `/api/clinics/${clinicId}/subscription`);
   check('subscription starts at none, $500/mo, Paddle not connected', r.json.subscription.status === 'none' && r.json.subscription.priceMonthly === 500 && r.json.subscription.paddle.mode === 'not-configured');
 
+  // Pass 11: no new trial can start — POST /subscriptions/trial is 410.
   r = await req('POST', `/api/clinics/${clinicId}/subscription/trial`, {});
-  check('trial starts, ends in 7 days', r.status === 201 && r.json.subscription.status === 'trial' && r.json.subscription.trialEndsAt === d(7));
-
-  r = await req('POST', `/api/clinics/${clinicId}/subscription/trial`, {});
-  check('second trial refused', r.status === 409);
+  check('starting a trial is gone (410)', r.status === 410 && /Free trial has ended/.test(r.json.error || ''));
 
   r = await req('POST', `/api/clinics/${clinicId}/subscription/activate`, {});
-  check('activate → active, trial cleared', r.status === 200 && r.json.subscription.status === 'active' && r.json.subscription.trialEndsAt === null);
+  check('activate → active, no trial', r.status === 200 && r.json.subscription.status === 'active' && r.json.subscription.trialEndsAt === null);
 
   r = await req('POST', `/api/clinics/${clinicId}/subscription/pause`, {});
   check('pause → paused', r.status === 200 && r.json.subscription.status === 'paused');
@@ -137,7 +135,7 @@ async function main() {
 
   r = await req('GET', `/api/clinics/${clinicId}/audit?limit=500`);
   const subActions = new Set(r.json.audit.filter((a) => a.entity === 'subscription').map((a) => a.action));
-  check('audit log records subscription lifecycle', ['trial-start', 'activate', 'pause', 'resume', 'cancel'].every((a) => subActions.has(a)));
+  check('audit log records subscription lifecycle', ['activate', 'pause', 'resume', 'cancel'].every((a) => subActions.has(a)));
 
   // --- roles on subscription --------------------------------------------
   r = await req('POST', '/api/auth/register', { name: 'Vera Viewer', email: 'viewer@p3.example', password: 'password123', role: 'viewer', clinic_id: clinicId });
@@ -314,7 +312,7 @@ async function main() {
     homeHtml.includes('Clearinghouse submits and vendor connections run on the built-in simulator')
     && !/Sara/i.test(homeHtml));
   const appJs = await (await fetch(`${base}/app.js`)).text();
-  check('UI has Subscribe / Automation / Costs tabs + actions', ['renderSubscribe', 'renderAutomation', 'renderCosts', 'sub-trial', 'run-daily', 'send-digest', 'goto-subscribe'].every((s) => appJs.includes(s)));
+  check('UI has Subscribe / Automation / Costs tabs + actions', ['renderSubscribe', 'renderAutomation', 'renderCosts', 'sub-activate', 'run-daily', 'send-digest', 'goto-subscribe'].every((s) => appJs.includes(s)));
   check('UI has no Payer Calls tab, page or calls code anywhere',
     !appJs.includes('Payer Calls') && !appJs.includes('renderCalls') && !/Sara/i.test(appJs)
     && !appJs.includes('payer-calls') && !appJs.includes('call-queue') && !appJs.includes('toggle-optin'));

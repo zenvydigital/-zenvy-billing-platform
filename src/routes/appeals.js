@@ -19,68 +19,24 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { ApiError, cleanRow, applyMerge, toMoney, isoDate } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { ApiError, cleanRow, applyMerge } = require('../util');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
-const { buildAppealDraft } = require('../appeals');
+const { createAppealDraftForDenial } = require('../appeals');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 function cleanDraft(d) {
   return cleanRow(d, [], []);
 }
 
-async function loadDenialWithClaim(clinicId, denialId) {
-  const { rows } = await query(
-    `SELECT d.*, c.date_of_service, c.cpt_code, c.units, c.billed_amount, c.authorization_id,
-            c.payer_claim_number, p.initials AS patient_initials, p.payer AS patient_payer,
-            a.auth_number
-       FROM denials d
-       JOIN claims c ON c.id = d.claim_id
-       JOIN patients p ON p.id = d.patient_id
-       LEFT JOIN authorizations a ON a.id = c.authorization_id
-      WHERE d.id = $1 AND d.clinic_id = $2`,
-    [denialId, clinicId]
-  );
-  return rows[0] || null;
-}
-
 router.post('/denials/:denialId/appeal-draft', requireWrite, async (req, res, next) => {
   try {
-    const denial = await loadDenialWithClaim(req.clinic.id, req.params.denialId);
-    if (!denial) throw new ApiError(404, 'Denial not found in this clinic.');
-    if (denial.status === 'written-off') {
-      throw new ApiError(409, 'This denial was written off — it cannot be appealed.');
-    }
-    const ctx = {
-      clinicName: req.clinic.name,
-      clinicCity: req.clinic.city,
-      clinicState: req.clinic.state,
-      clinicEmail: req.clinic.contact_email,
-      today: new Date().toISOString().slice(0, 10),
-      claimId: denial.claim_id,
-      patientInitials: denial.patient_initials,
-      dateOfService: isoDate(denial.date_of_service),
-      cptCode: denial.cpt_code,
-      units: denial.units || 0,
-      billedAmount: toMoney(denial.billed_amount).toFixed(2),
-      payer: denial.patient_payer || 'the payer',
-      denialCode: denial.denial_code,
-      denialReason: denial.reason,
-      authNumber: denial.auth_number,
-    };
-    const { template, label, draftText } = buildAppealDraft(ctx);
-    const ins = await query(
-      `INSERT INTO appeal_drafts (denial_id, claim_id, payer, template, draft_text, status)
-       VALUES ($1, $2, $3, $4, $5, 'draft') RETURNING *`,
-      [denial.id, denial.claim_id, ctx.payer, template, draftText]
-    );
-    await audit(query, {
-      actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: ins.rows[0].id,
-      action: 'create', detail: { denial_id: denial.id, claim_id: denial.claim_id, template, template_label: label },
-    });
-    res.status(201).json({ ok: true, draft: cleanDraft(ins.rows[0]), template, templateLabel: label });
+    // Shared code path with the Zenvy Agent 'appeal-letter' action —
+    // see createAppealDraftForDenial in src/appeals.js.
+    const made = await createAppealDraftForDenial(query, req.clinic, Number(req.params.denialId), req.user);
+    res.status(201).json({ ok: true, draft: made.draft, template: made.template, templateLabel: made.templateLabel });
   } catch (err) {
     next(err);
   }

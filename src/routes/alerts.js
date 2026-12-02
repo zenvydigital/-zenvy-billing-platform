@@ -15,12 +15,12 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, asJson, isoDate } = require('../util');
-const { requireAuth, requireClinicOwner, loadClinic } = require('../middleware');
+const { requireAuth, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { queueAndSendDigest } = require('../digest');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 function cleanDigest(d) {
   return {

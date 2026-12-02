@@ -23,11 +23,11 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, daysUntil, isoDate } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 /** Days from today (UTC) until expiry, and the computed status. */
 function credentialStatus(expiryDate) {

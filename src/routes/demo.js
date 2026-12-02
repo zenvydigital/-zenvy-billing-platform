@@ -124,9 +124,9 @@ router.post('/remove', async (req, res, next) => {
 
 // ------------------------------------------------- clinic-scoped sample data
 //
-// Pass 5: a trial clinic owner loads sample data into THEIR OWN clinic
+// Pass 5: a clinic owner loads sample data into THEIR OWN clinic
 // (the platform demo loader above is Zenvy-owner-only and creates a
-// separate demo clinic the trial user must never see). Same sample set —
+// separate demo clinic the clinic user must never see). Same sample set —
 // 3 patients (initials only), 2 authorizations, 3 verifications,
 // 2 sessions, 4 claims, 1 open denial, 1 sample referral, 1 demo ERA
 // line — all marked is_demo, so the clinic's real data is never mixed

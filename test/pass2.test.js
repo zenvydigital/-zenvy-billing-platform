@@ -125,6 +125,11 @@ async function main() {
   r = await req('POST', '/api/auth/login', { email: 'viewer@testclinic.example', password: 'password123' });
   const viewerCookie = cookie;
   check('viewer login works', r.status === 200);
+  // Pass 11 gate: the clinic is status 'none' until it subscribes —
+  // activate it so the viewer-role checks below see the role error
+  // (403 read-only), not the subscription gate (402).
+  r = await req('POST', `/api/clinics/${clinicId}/subscription/activate`, {}, ownerCookie);
+  check('clinic activated for the viewer-role checks', r.status === 200 && r.json.subscription.status === 'active');
 
   r = await req('POST', `/api/clinics/${clinicId}/patients`, { initials: 'X.Y.' });
   check('viewer write blocked', r.status === 403 && /read-only/i.test(r.json.error));

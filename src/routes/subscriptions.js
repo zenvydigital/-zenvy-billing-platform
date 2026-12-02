@@ -1,20 +1,27 @@
 'use strict';
 
 /**
- * Subscriptions (Pass 3, trial corrected to 7 days in Pass 5 — owner order 2026-11-24): $500/month per clinic, 7-day free trial, no card.
+ * Subscriptions (Pass 3, $500/month per clinic — trial REMOVED Pass 11,
+ * owner order 2026-12-02: the free trial has ended, new clinics pay
+ * first, no free days anywhere).
  *
  * Lifecycle per clinic (all owner-only, all recorded in the audit log):
- *   none → trial (7 days) → active → paused → active (resume)
- *   any of trial / active / paused → cancelled (month-to-month, cancel anytime)
- *   cancelled → trial / active again (re-subscribe)
+ *   none → active → paused → active (resume)
+ *   any of active / paused → cancelled (month-to-month, cancel anytime)
+ *   cancelled → active again (re-subscribe)
+ * 'trial' is a LEGACY status only: clinics that started a trial before
+ * the trial ended keep it until their trial_ends_at, then fall under
+ * the subscription gate like 'none'. No new trial can start anywhere —
+ * POST /subscriptions/trial returns 410, and the public signup creates
+ * status 'none' (see routes/public.js).
  *
  * Paddle is the payment processor (sandbox first, clearly labelled).
  * The Subscribe button in the UI opens Paddle.js checkout (price
- * pri_01m8vc7jaa99zxdj0ah34cbq55, $500/month); the Paddle webhook
- * (routes/paddle-webhook.js) activates the clinic once payment succeeds.
- * The /activate endpoint below stays as the MANUAL (owner) fallback and
- * for tests — the UI never calls it to activate a clinic without payment.
- * No card data is ever stored here.
+ * pri_01m8vc7jaa99zxdj0ah34cbq55, $500/month, no trial in Paddle);
+ * the Paddle webhook (routes/paddle-webhook.js) activates the clinic
+ * once payment succeeds. The /activate endpoint below stays as the
+ * MANUAL (owner) fallback and for tests — the UI never calls it to
+ * activate a clinic without payment. No card data is ever stored here.
  */
 
 const express = require('express');
@@ -28,7 +35,6 @@ const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
 
 const PRICE_MONTHLY = 500;
-const TRIAL_DAYS = 7;
 
 function todayPlus(days) {
   return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
@@ -38,13 +44,14 @@ function todayPlus(days) {
  * Public subscription view (Pass 8.3 billing screen data).
  *
  *   autoRenew — true when the subscription renews on its own: 'active'
- *     and not scheduled to cancel at period end; 'trial' too (it renews
- *     into a paid subscription when the trial ends unless cancelled —
- *     the UI words it that way). False for 'cancelled' / 'paused' /
- *     'none'. Paddle subscriptions auto-renew monthly by default — this
- *     surfaces that, it does not rebuild billing.
+ *     and not scheduled to cancel at period end. False for 'trial' now:
+ *     a legacy trial never auto-converts — the clinic activates itself
+ *     through Paddle checkout when it is ready to pay. False for
+ *     'cancelled' / 'paused' / 'none'. Paddle subscriptions auto-renew
+ *     monthly by default — this surfaces that, it does not rebuild
+ *     billing.
  *   nextBillingDate — paddle_next_billed_at when known, else the trial
- *     end date for a trial, else null.
+ *     end date for a legacy trial (its last day of access), else null.
  *   paymentMethodLast4 — the stored last4 when known; otherwise, when
  *     Paddle is configured and the clinic has a Paddle customer id, a
  *     best-effort fetch from Paddle's payment-methods API, cached on the
@@ -60,7 +67,7 @@ function todayPlus(days) {
 async function subView(clinic) {
   const status = clinic.subscription_status;
   const cancelAtPeriodEnd = clinic.paddle_cancel_at_period_end === true;
-  const autoRenew = (status === 'active' && !cancelAtPeriodEnd) || status === 'trial';
+  const autoRenew = status === 'active' && !cancelAtPeriodEnd;
   const nextBillingDate = clinic.paddle_next_billed_at
     ? isoDate(clinic.paddle_next_billed_at)
     : (status === 'trial' ? isoDate(clinic.trial_ends_at) : null);
@@ -85,7 +92,6 @@ async function subView(clinic) {
       status,
       plan: clinic.subscription_plan,
       priceMonthly: PRICE_MONTHLY,
-      trialDays: TRIAL_DAYS,
       trialEndsAt: clinic.trial_ends_at,
       paddleCustomerId: clinic.paddle_customer_id,
       paddleSubscriptionId: clinic.paddle_subscription_id,
@@ -154,25 +160,18 @@ router.get('/billing-portal', requireClinicOwner, async (req, res, next) => {
   }
 });
 
-/** Start the 7-day free trial (no card). */
+/**
+ * POST /subscriptions/trial — GONE (Pass 11). The free trial has ended;
+ * no new trial can start. 'trial' remains a valid LEGACY status only
+ * for clinics that started one before the trial ended. Returns 410
+ * with a plain message, whatever the current status is.
+ */
 router.post('/trial', requireClinicOwner, async (req, res, next) => {
   try {
-    const c = req.clinic;
-    if (c.subscription_status === 'trial') {
-      throw new ApiError(409, 'This clinic is already on its free trial.');
-    }
-    if (c.subscription_status === 'active') {
-      throw new ApiError(409, 'This clinic already has an active subscription — no trial needed.');
-    }
-    if (c.subscription_status === 'paused') {
-      throw new ApiError(409, 'This clinic is paused — resume it instead of starting a new trial.');
-    }
-    const updated = await setSubscription(req, c, 'trial', {
-      trialEndsAt: todayPlus(TRIAL_DAYS),
-      action: 'trial-start',
-      detail: { trialDays: TRIAL_DAYS, priceMonthly: PRICE_MONTHLY },
+    return res.status(410).json({
+      ok: false,
+      error: 'Free trial has ended — subscribe to start.',
     });
-    res.status(201).json({ ok: true, subscription: await subView(updated), note: '7-day free trial started — no card required.' });
   } catch (err) {
     next(err);
   }
@@ -200,12 +199,13 @@ router.post('/activate', requireClinicOwner, async (req, res, next) => {
   }
 });
 
-/** Pause billing (trial or active). Access returns on resume. */
+/** Pause billing (active subscriptions only — Pass 11: there is no
+ *  trial to pause any more). Access returns on resume. */
 router.post('/pause', requireClinicOwner, async (req, res, next) => {
   try {
     const c = req.clinic;
-    if (!['trial', 'active'].includes(c.subscription_status)) {
-      throw new ApiError(409, `Only a trial or active subscription can be paused (current: ${c.subscription_status}).`);
+    if (c.subscription_status !== 'active') {
+      throw new ApiError(409, `Only an active subscription can be paused (current: ${c.subscription_status}).`);
     }
     const updated = await setSubscription(req, c, 'paused', { action: 'pause', detail: {} });
     res.json({ ok: true, subscription: await subView(updated), note: 'Subscription paused — resume any time.' });

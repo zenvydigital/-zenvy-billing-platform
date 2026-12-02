@@ -3,8 +3,8 @@
 /**
  * Shared branded email layout (Pass 9).
  *
- * Every email the platform sends — verification / reset codes, trial
- * welcome, new-trial notification to Zenvy, payment receipts, alert
+ * Every email the platform sends — verification / reset codes, paid
+ * welcome, new-signup notification to Zenvy, payment receipts, alert
  * digests — is built on this one layout, so the inbox always shows a
  * real company's email, never a bare paragraph of text:
  *

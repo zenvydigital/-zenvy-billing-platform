@@ -150,7 +150,7 @@ async function main() {
   oversizeBuf[0] = 0x89; oversizeBuf[1] = 0x50; oversizeBuf[2] = 0x4e; oversizeBuf[3] = 0x47;
   const OVERSIZE_PNG = `data:image/png;base64,${oversizeBuf.toString('base64')}`;
 
-  // --- setup: owner + clinic A, trial clinic B, viewer in clinic A ----
+  // --- setup: owner + clinic A, clinic B (paid signup), viewer in clinic A ----
   let r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
   const ownerCookie = r.setCookie;
@@ -159,17 +159,17 @@ async function main() {
   check('platform owner creates clinic A', r.status === 201);
   const clinicA = r.json.clinic.id;
 
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Clinic B', name: 'Bee Owner', email: 'trial@clinicb.com', password: 'password123' },
     null);
-  check('trial signup creates clinic B', r.status === 201);
+  check('paid signup creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
-  // Pass 8: a trial signup no longer signs the user in — mark it
+  // Pass 8: a signup no longer signs the user in — mark it
   // verified directly in the test DB (verify-code flow is covered by
   // pass8-auth) and sign in.
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@clinicb.com'");
   r = await req('POST', '/api/auth/login', { email: 'trial@clinicb.com', password: 'password123' });
-  check('trial user signs in after verification', r.status === 200 && !!r.setCookie);
+  check('clinic B user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
 
   r = await req('POST', '/api/auth/register',

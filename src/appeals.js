@@ -1,5 +1,8 @@
 'use strict';
 
+const { ApiError, toMoney, isoDate, cleanRow } = require('./util');
+const { audit } = require('./audit');
+
 /**
  * Auto-appeal draft generator (Pass 4, extended in Pass 7).
  *
@@ -324,4 +327,67 @@ function buildAppealDraft(ctx) {
   return { template, label: tpl.label, draftText: tpl.build(ctx) };
 }
 
-module.exports = { buildAppealDraft, templateKeyFor, TEMPLATES, PAYERS, CODE_ARGS };
+/**
+ * Create an appeal draft for a denial — THE shared code path used by
+ * both POST /denials/:id/appeal-draft (src/routes/appeals.js) and the
+ * Zenvy Agent action 'appeal-letter' (src/routes/agent.js).
+ *
+ * Guards (never bypassed): the denial must belong to this clinic
+ * (404 otherwise); a written-off denial cannot be appealed (409).
+ * The draft is created with status 'draft' ONLY — it is a starting
+ * point, never a filed letter. The owner reviews it in Appeals,
+ * marks it ready and files it; filing moves the denial to
+ * 'appealing'. The agent never files.
+ */
+async function loadDenialWithClaim(q, clinicId, denialId) {
+  const { rows } = await q(
+    `SELECT d.*, c.date_of_service, c.cpt_code, c.units, c.billed_amount, c.authorization_id,
+            c.payer_claim_number, p.initials AS patient_initials, p.payer AS patient_payer,
+            a.auth_number
+       FROM denials d
+       JOIN claims c ON c.id = d.claim_id
+       JOIN patients p ON p.id = d.patient_id
+       LEFT JOIN authorizations a ON a.id = c.authorization_id
+      WHERE d.id = $1 AND d.clinic_id = $2`,
+    [denialId, clinicId]
+  );
+  return rows[0] || null;
+}
+
+async function createAppealDraftForDenial(q, clinic, denialId, actor) {
+  const denial = await loadDenialWithClaim(q, clinic.id, denialId);
+  if (!denial) throw new ApiError(404, 'Denial not found in this clinic.');
+  if (denial.status === 'written-off') {
+    throw new ApiError(409, 'This denial was written off — it cannot be appealed.');
+  }
+  const ctx = {
+    clinicName: clinic.name,
+    clinicCity: clinic.city,
+    clinicState: clinic.state,
+    clinicEmail: clinic.contact_email,
+    today: new Date().toISOString().slice(0, 10),
+    claimId: denial.claim_id,
+    patientInitials: denial.patient_initials,
+    dateOfService: isoDate(denial.date_of_service),
+    cptCode: denial.cpt_code,
+    units: denial.units || 0,
+    billedAmount: toMoney(denial.billed_amount).toFixed(2),
+    payer: denial.patient_payer || 'the payer',
+    denialCode: denial.denial_code,
+    denialReason: denial.reason,
+    authNumber: denial.auth_number,
+  };
+  const { template, label, draftText } = buildAppealDraft(ctx);
+  const ins = await q(
+    `INSERT INTO appeal_drafts (denial_id, claim_id, payer, template, draft_text, status)
+     VALUES ($1, $2, $3, $4, $5, 'draft') RETURNING *`,
+    [denial.id, denial.claim_id, ctx.payer, template, draftText]
+  );
+  await audit(q, {
+    actor, clinicId: clinic.id, entity: 'appeal_draft', entityId: ins.rows[0].id,
+    action: 'create', detail: { denial_id: denial.id, claim_id: denial.claim_id, template, template_label: label },
+  });
+  return { draft: cleanRow(ins.rows[0], [], []), template, templateLabel: label };
+}
+
+module.exports = { buildAppealDraft, templateKeyFor, TEMPLATES, PAYERS, CODE_ARGS, createAppealDraftForDenial };

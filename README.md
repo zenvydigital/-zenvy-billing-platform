@@ -5,21 +5,20 @@ ABA therapy billing for US clinics. Node.js + Express + Postgres, deployed on
 Muse fullstack artifact `zenvy-digitals-billing-platform` (which cannot be
 exported or made public). Same features, same Zenvy navy + gold branding.
 
-**Status: Pass 8 — professional accounts + billing (signup email verification, forgot password, billing screen with auto-renew / next billing date / payment method / Paddle customer portal / period-end cancel, Zenvy-branded payment emails).** Tests: **1,535 checks, all passing** — migrations (16 files, 24 tables) + pass2 66 + pass3 70 + pass4 63 + pass5 64 + pass5-emails 52 + pass6 19 + pass7 1,073 (credentialing 53, appeals 614, analytics 36, copay + locations 61, ERA + batch 45, branding 57, integrations 68, self-service 69, security 70) + pass8 128 (auth 74, billing 54). Auth,
+**Status: Pass 11 — free trial removed (pay-first $500/month signup, subscription gate) + Zenvy Agent (in-app AI agent: daily brief, proactive watch, grounded Q&A in English/Urdu, 6 agentic actions — appeal letters, batch eligibility, AR follow-up, claim scrubbing, auth renewals, weekly report — all clinic-scoped, audited, nothing sent/paid/deleted without owner approval; Gemini integration point via `GEMINI_API_KEY`, data-grounded fallback).** Tests: **1,907 checks, all passing** — migrations (16 files, 24 tables) + pass2 70 + pass3 69 + pass4 62 + pass5 67 + pass5-emails 54 + pass6 19 + pass7 1,078 (credentialing 55, appeals 614, analytics 36, copay + locations 62, ERA + batch 45, branding 57, integrations 68, self-service 71, security 70) + pass8 128 (auth 74, billing 54) + pass9 140 (checkout 11, emails 129) + pass10-emails 56 + pass11 164 (agent 99, trial 65).
 clinics + flags, patients/referrals + BAA gate, verifications, authorizations
 + expiry scan, sessions → draft claims, claims + scrubber + submit gate,
-clearinghouse submit (simulation), denials, payer calls (opt-in enforced),
+clearinghouse submit (simulation), denials,
 ERA import/match/post, AR aging + reports + dashboard, audit log, CSV
 import/export, demo data loader, full app UI — plus: Paddle subscriptions
-($500/mo, 7-day trial, lifecycle + webhook), email alert digests (Resend,
+($500/mo, pay-first, lifecycle + webhook), email alert digests (Resend,
 delivery recorded honestly), 5 automation rules + daily sweep, Costs & Model
 (Zenvy owner only) — plus: Integrations page (11 vendors, live mode refused
 honestly), denial-risk score 0–100 with named factors, auto-appeal drafts
-(55 templates: 6 payers × 8 denial codes + payer-generic + generic), Sara dialer bridge (queue CSV export + call-result
-import), Clinic Portal (own clinic only), audit-log DB trigger — plus now:
-public 7-day trial signup (no login) at `https://app.zenvydigitals.online/#trial`,
+(55 templates: 6 payers × 8 denial codes + payer-generic + generic), Clinic Portal (own clinic only), audit-log DB trigger — plus now:
+public paid signup (no login) at `https://app.zenvydigitals.online/#subscribe`,
 clinic-scoped owner accounts, split-screen auth with product showcase,
-dashboard Quick-Start checklist + trial banner — see [PLAN.md](PLAN.md)
+dashboard Quick-Start checklist + subscribe prompt — see [PLAN.md](PLAN.md)
 for the build order and the verification log. Live on Vercel at
 **app.zenvydigitals.online** (Hobby); pending only Rza's steps: Supabase
 SQL Editor migrations (001–016), Vercel env vars (including

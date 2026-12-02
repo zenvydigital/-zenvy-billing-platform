@@ -1,18 +1,20 @@
 'use strict';
 
 /**
- * Trial signup emails (Pass 5 follow-up #2) — sent best-effort AFTER a
- * public trial signup commits, through the same Resend helper the Pass 3
- * alert digests use (src/resend.js: same sender
- * billing@zenvydigitals.online, same "never throws" contract — a missing
- * key or a failed send returns { delivered: false, error } instead of
- * throwing).
+ * Paid signup emails (Pass 5 follow-up #2, trial wording REMOVED Pass 11
+ * — owner order 2026-12-02: the free trial has ended, new clinics pay
+ * $500/month first) — sent best-effort AFTER a public signup commits,
+ * through the same Resend helper the Pass 3 alert digests use
+ * (src/resend.js: same sender billing@zenvydigitals.online, same "never
+ * throws" contract — a missing key or a failed send returns
+ * { delivered: false, error } instead of throwing).
  *
- *   (a) Welcome email to the clinic's work email: trial started, 7 days,
- *       trial end date, what to do first (Quick-Start checklist, sample
- *       data already loaded), contact billing@zenvydigitals.online.
- *   (b) Notification email to billing@zenvydigitals.online: a new trial
- *       started — clinic name, contact name, work email, time.
+ *   (a) Welcome email to the clinic's work email: complete the
+ *       $500/month subscription to start using Zenvy, what to do first
+ *       (Quick-Start checklist, sample data already loaded), contact
+ *       billing@zenvydigitals.online. No trial wording anywhere.
+ *   (b) Notification email to billing@zenvydigitals.online: a new
+ *       signup — clinic name, contact name, work email, time.
  *   (c) Verification / password-reset code email (Pass 8.1 + 8.2).
  *
  * Pass 9: every email is built on the shared branded layout
@@ -32,6 +34,11 @@
  * "sent" status. Emails only send when RESEND_API_KEY is set in the
  * environment (Vercel dashboard in production); without it the signup
  * still returns 201 and the log says the key is missing.
+ *
+ * NOTE: the function/file names still say "trial" (sendTrialEmails,
+ * trial-emails.js) because the callers and tests import them — the
+ * WORDING they produce is paid-only. Renaming the module is a
+ * coordinator decision, not a Pass 11 behaviour change.
  */
 
 const { sendEmail } = require('./resend');
@@ -51,16 +58,15 @@ function clinicLine(branding, clinicName) {
   return `<p style="margin:0 0 16px 0;border-left:4px solid ${esc(accent)};padding-left:12px;"><strong style="color:${esc(accent)}">${esc(b.name || clinicName)}</strong>${tagline}</p>`;
 }
 
-function welcomeBodyHtml({ clinicName, name, trialEndsAt, sampleDataLoaded, branding }) {
+function welcomeBodyHtml({ clinicName, name, sampleDataLoaded, branding }) {
   const sampleLine = sampleDataLoaded
     ? '<li><strong>Sample data is already loaded</strong> in your clinic — 3 sample patients, 4 claims (one clean, one the scrubber catches, one paid, one denied), an open denial and AR to explore. It is clearly marked SAMPLE DATA and you can remove it in one click from the dashboard checklist.</li>'
     : '<li>Your clinic starts empty — load the one-click sample data from the dashboard checklist to see the platform working before you add real data.</li>';
   return `${clinicLine(branding, clinicName)}
 <p>Hello ${esc(name)},</p>
-<p>Welcome to Zenvy Digitals — your free trial for <strong>${esc(clinicName)}</strong> has started.</p>
+<p>Welcome to Zenvy Digitals — your account for <strong>${esc(clinicName)}</strong> is ready.</p>
 <ul>
-<li><strong>7-day free trial</strong> — no card required. Your trial ends on <strong>${esc(trialEndsAt)}</strong>.</li>
-<li>After the trial: <strong>$500/month per clinic</strong>, month-to-month, cancel any time.</li>
+<li><strong>Complete your $500/month subscription to start using Zenvy</strong> — sign in, open the Subscribe page and pay through Paddle. Your subscription starts the moment payment is confirmed: $500/month per clinic, month-to-month, cancel any time.</li>
 ${sampleLine}
 <li><strong>What to do first:</strong> follow the Quick-Start checklist on your dashboard — record your BAA, add your first patient (initials only), add an authorization, create a claim, and watch the scrubber catch mistakes before a payer does.</li>
 <li><strong>Real patient data stays blocked until your BAA is signed</strong> — record it from Settings when you are ready.</li>
@@ -69,82 +75,79 @@ ${sampleLine}
 <p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;
 }
 
-function welcomeText({ clinicName, name, trialEndsAt, sampleDataLoaded }) {
+function welcomeText({ clinicName, name, sampleDataLoaded }) {
   const sampleLine = sampleDataLoaded
     ? 'Sample data is already loaded in your clinic — 3 sample patients, 4 claims (one clean, one the scrubber catches, one paid, one denied), an open denial and AR to explore. It is clearly marked SAMPLE DATA and you can remove it in one click from the dashboard checklist.'
     : 'Your clinic starts empty — load the one-click sample data from the dashboard checklist to see the platform working before you add real data.';
-  return `Zenvy Digitals — Your trial started
+  return `Zenvy Digitals — Welcome — complete your subscription to start
 
 Hello ${name},
 
-Welcome to Zenvy Digitals — your free trial for ${clinicName} has started.
+Welcome to Zenvy Digitals — your account for ${clinicName} is ready.
 
-- 7-day free trial — no card required. Your trial ends on ${trialEndsAt}.
-- After the trial: $500/month per clinic, month-to-month, cancel any time.
+- Complete your $500/month subscription to start using Zenvy — sign in, open the Subscribe page and pay through Paddle. Your subscription starts the moment payment is confirmed: $500/month per clinic, month-to-month, cancel any time.
 - ${sampleLine}
 - What to do first: follow the Quick-Start checklist on your dashboard — record your BAA, add your first patient (initials only), add an authorization, create a claim, and watch the scrubber catch mistakes before a payer does.
 - Real patient data stays blocked until your BAA is signed — record it from Settings when you are ready.
 
 Questions? Reply to this email or write to ${NOTIFY_TO} — the Zenvy team helps with onboarding and data import, free.
 
-— Zenvy Digitals · ABA Billing, Handled Properly${textFooter('You received this email because a free trial was started for your clinic on the Zenvy Billing Platform.')}`;
+— Zenvy Digitals · ABA Billing, Handled Properly${textFooter('You received this email because an account was created for your clinic on the Zenvy Billing Platform.')}`;
 }
 
 /** Branded welcome HTML (kept export for callers/tests that used it). */
 function welcomeHtml(args) {
   return emailLayout({
-    title: 'Your Zenvy trial started',
+    title: 'Welcome to Zenvy — complete your subscription',
     bodyHtml: welcomeBodyHtml(args),
-    reason: 'You received this email because a free trial was started for your clinic on the Zenvy Billing Platform.',
+    reason: 'You received this email because an account was created for your clinic on the Zenvy Billing Platform.',
   });
 }
 
 function renderWelcomeEmail(args) {
   return {
-    subject: `Your Zenvy trial started — ${args.clinicName} (7 days free)`,
+    subject: `Welcome to Zenvy — complete your $500/month subscription, ${args.clinicName}`,
     html: welcomeHtml(args),
     text: welcomeText(args),
   };
 }
 
-function notifyBodyHtml({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
-  return `<p>A new free trial started on the Zenvy Billing Platform.</p>
+function notifyBodyHtml({ clinicName, name, email, startedAt, sampleDataLoaded }) {
+  return `<p>A new signup started on the Zenvy Billing Platform.</p>
 <ul>
 <li><strong>Clinic:</strong> ${esc(clinicName)}</li>
 <li><strong>Contact:</strong> ${esc(name)} (${esc(email)})</li>
 <li><strong>Started:</strong> ${esc(startedAt)}</li>
-<li><strong>Trial ends:</strong> ${esc(trialEndsAt)} (7 days)</li>
 <li><strong>Sample data:</strong> ${sampleDataLoaded ? 'loaded' : 'NOT loaded (load failed — see server log)'}</li>
 </ul>
-<p>Plan: platform-500 ($500/month after the trial). No card on file.</p>`;
+<p>Plan: platform-500 ($500/month). No payment yet — the clinic subscribes from the Subscribe page after verifying email.</p>`;
 }
 
-function notifyText({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
-  return `Zenvy Digitals — New trial started
+function notifyText({ clinicName, name, email, startedAt, sampleDataLoaded }) {
+  return `Zenvy Digitals — New signup
 
-A new free trial started on the Zenvy Billing Platform.
+A new signup started on the Zenvy Billing Platform.
 
 - Clinic: ${clinicName}
 - Contact: ${name} (${email})
 - Started: ${startedAt}
-- Trial ends: ${trialEndsAt} (7 days)
 - Sample data: ${sampleDataLoaded ? 'loaded' : 'NOT loaded (load failed — see server log)'}
 
-Plan: platform-500 ($500/month after the trial). No card on file.${textFooter('You received this email because a new trial started on the Zenvy Billing Platform.')}`;
+Plan: platform-500 ($500/month). No payment yet — the clinic subscribes from the Subscribe page after verifying email.${textFooter('You received this email because a new signup started on the Zenvy Billing Platform.')}`;
 }
 
 /** Branded notification HTML (kept export for callers/tests that used it). */
 function notifyHtml(args) {
   return emailLayout({
-    title: 'New trial started',
+    title: 'New signup',
     bodyHtml: notifyBodyHtml(args),
-    reason: 'You received this email because a new trial started on the Zenvy Billing Platform.',
+    reason: 'You received this email because a new signup started on the Zenvy Billing Platform.',
   });
 }
 
 function renderNotifyEmail(args) {
   return {
-    subject: `New trial started — ${args.clinicName}`,
+    subject: `New signup — ${args.clinicName}`,
     html: notifyHtml(args),
     text: notifyText(args),
   };
@@ -159,18 +162,19 @@ function withTimeout(promise, ms, label) {
 }
 
 /**
- * Send both trial emails. Returns { welcome, notify } with each entry
+ * Send both signup emails. Returns { welcome, notify } with each entry
  * the sendEmail outcome ({ delivered, id } or { delivered: false,
- * error }). Never throws.
+ * error }). Never throws. trialEndsAt is accepted for legacy callers
+ * and ignored — the paid welcome never mentions a trial.
  */
-async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) {
+async function sendTrialEmails({ clinic, user, sampleDataLoaded }) {
   const startedAt = new Date().toISOString();
   const branding = brandingFor(clinic);
   const welcome = renderWelcomeEmail({
-    clinicName: clinic.name, name: user.name, trialEndsAt, sampleDataLoaded, branding,
+    clinicName: clinic.name, name: user.name, sampleDataLoaded, branding,
   });
   const notify = renderNotifyEmail({
-    clinicName: clinic.name, name: user.name, email: user.email, trialEndsAt, startedAt, sampleDataLoaded,
+    clinicName: clinic.name, name: user.name, email: user.email, startedAt, sampleDataLoaded,
   });
   const jobs = [
     ['welcome', sendEmail({ to: user.email, subject: welcome.subject, html: welcome.html, text: welcome.text })],
@@ -178,10 +182,10 @@ async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) 
   ];
   const outcomes = {};
   await Promise.all(jobs.map(async ([key, p]) => {
-    const r = await withTimeout(p, SEND_TIMEOUT_MS, `trial ${key} email`);
+    const r = await withTimeout(p, SEND_TIMEOUT_MS, `signup ${key} email`);
     outcomes[key] = r;
-    if (r.delivered) console.log(`[trial] ${key} email sent for clinic ${clinic.id} (${r.id || 'no id'})`);
-    else console.error(`[trial] ${key} email NOT sent for clinic ${clinic.id}: ${r.error}`);
+    if (r.delivered) console.log(`[signup] ${key} email sent for clinic ${clinic.id} (${r.id || 'no id'})`);
+    else console.error(`[signup] ${key} email NOT sent for clinic ${clinic.id}: ${r.error}`);
   }));
   return outcomes;
 }
@@ -265,8 +269,8 @@ async function sendCodeEmail({ to, code, purpose }) {
     SEND_TIMEOUT_MS,
     'verification code email'
   );
-  if (r.delivered) console.log(`[trial] ${isReset ? 'reset' : 'verification'} code email sent to ${to} (${r.id || 'no id'})`);
-  else console.error(`[trial] ${isReset ? 'reset' : 'verification'} code email NOT sent to ${to}: ${r.error}`);
+  if (r.delivered) console.log(`[signup] ${isReset ? 'reset' : 'verification'} code email sent to ${to} (${r.id || 'no id'})`);
+  else console.error(`[signup] ${isReset ? 'reset' : 'verification'} code email NOT sent to ${to}: ${r.error}`);
   return r;
 }
 

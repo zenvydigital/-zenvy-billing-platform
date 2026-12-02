@@ -11,7 +11,7 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
-const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router();
@@ -95,7 +95,7 @@ router.patch('/:clinicId', loadClinic, requireWrite, async (req, res, next) => {
 });
 
 /** Delete a clinic — only when it holds no REAL billing data (plain message otherwise).
- * Sample (is_demo) rows never block a delete: a trial clinic whose only data is the
+ * Sample (is_demo) rows never block a delete: a clinic whose only data is the
  * auto-loaded sample set deletes cleanly, and its sample rows are purged with it.
  * Real rows are identified through the is_demo flag where the table has one
  * (patients, claims, referrals, era_lines) and through their sample patient/claim otherwise
@@ -177,7 +177,7 @@ router.delete('/:clinicId/users/:userId', loadClinic, requireClinicOwner, async 
 });
 
 /** Dashboard — leads with "Recovered this month". */
-router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
+router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async (req, res, next) => {
   try {
     const cid = req.clinic.id;
     const now = new Date();
@@ -252,7 +252,7 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
 /** AR aging: buckets by date of service + follow-up list, oldest first.
  *  Uses the SAME Open AR definition as the dashboard (submitted /
  *  partial / denied) so the two screens always agree. */
-router.get('/:clinicId/ar', loadClinic, async (req, res, next) => {
+router.get('/:clinicId/ar', loadClinic, requireActiveSubscription, async (req, res, next) => {
   try {
     const cid = req.clinic.id;
     const { rows } = await query(
@@ -280,53 +280,61 @@ router.get('/:clinicId/ar', loadClinic, async (req, res, next) => {
   }
 });
 
+/**
+ * Weekly report numbers — THE shared code path used by both
+ * GET /:clinicId/reports/weekly and the Zenvy Agent action
+ * 'weekly-report' (src/routes/agent.js). Last 7 days + totals to
+ * date, using the same Open AR definition as the dashboard. Read-only.
+ */
+async function getWeeklyReport(q, clinicId) {
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+  const rows = async (sql, params) => (await q(sql, params)).rows;
+  const week = await rows(
+    `SELECT
+       (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND created_at >= $2) AS claims_created,
+       (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status = 'submitted' AND updated_at >= $2) AS claims_submitted,
+       (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS claims_paid,
+       (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered,
+       (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND created_at >= $2) AS denials_opened`,
+    [clinicId, weekAgo]
+  );
+  const totals = await rows(
+    `SELECT
+       (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS total_claims,
+       (SELECT COALESCE(SUM(billed_amount), 0) FROM claims WHERE clinic_id = $1) AS total_billed,
+       (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')) AS total_recovered,
+       (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND status = 'open') AS open_denials,
+       (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar`,
+    [clinicId]
+  );
+  return {
+    week: {
+      claimsCreated: Number(week[0].claims_created),
+      claimsSubmitted: Number(week[0].claims_submitted),
+      claimsPaid: Number(week[0].claims_paid),
+      recovered: toMoney(week[0].recovered),
+      denialsOpened: Number(week[0].denials_opened),
+    },
+    totals: {
+      totalClaims: Number(totals[0].total_claims),
+      totalBilled: toMoney(totals[0].total_billed),
+      totalRecovered: toMoney(totals[0].total_recovered),
+      openDenials: Number(totals[0].open_denials),
+      openAr: toMoney(totals[0].open_ar),
+    },
+  };
+}
+
 /** Weekly report: last 7 days + totals to date. */
 router.get('/:clinicId/reports/weekly', loadClinic, async (req, res, next) => {
   try {
-    const cid = req.clinic.id;
-    const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
-    const q = async (sql, params) => (await query(sql, params)).rows;
-    const week = await q(
-      `SELECT
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND created_at >= $2) AS claims_created,
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status = 'submitted' AND updated_at >= $2) AS claims_submitted,
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS claims_paid,
-         (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered,
-         (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND created_at >= $2) AS denials_opened`,
-      [cid, weekAgo]
-    );
-    const totals = await q(
-      `SELECT
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS total_claims,
-         (SELECT COALESCE(SUM(billed_amount), 0) FROM claims WHERE clinic_id = $1) AS total_billed,
-         (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')) AS total_recovered,
-         (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND status = 'open') AS open_denials,
-         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar`,
-      [cid]
-    );
-    res.json({
-      ok: true,
-      report: {
-        week: {
-          claimsCreated: Number(week[0].claims_created),
-          claimsSubmitted: Number(week[0].claims_submitted),
-          claimsPaid: Number(week[0].claims_paid),
-          recovered: toMoney(week[0].recovered),
-          denialsOpened: Number(week[0].denials_opened),
-        },
-        totals: {
-          totalClaims: Number(totals[0].total_claims),
-          totalBilled: toMoney(totals[0].total_billed),
-          totalRecovered: toMoney(totals[0].total_recovered),
-          openDenials: Number(totals[0].open_denials),
-          openAr: toMoney(totals[0].open_ar),
-        },
-      },
-    });
+    res.json({ ok: true, report: await getWeeklyReport(query, req.clinic.id) });
   } catch (err) {
     next(err);
   }
 });
+
+router.getWeeklyReport = getWeeklyReport;
 
 /** Alerts: auths expiring within 30 days + appeal deadlines within 14 days. */
 router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {

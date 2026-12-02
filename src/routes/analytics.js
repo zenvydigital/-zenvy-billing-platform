@@ -39,10 +39,10 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { requireAuth, loadClinic } = require('../middleware');
+const { requireAuth, loadClinic, requireActiveSubscription } = require('../middleware');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 const UNKNOWN_PAYER = 'Unknown payer';
 const EMPTY_NOTE = 'Not enough data yet — add claims to this clinic and payer performance will appear here. Nothing is shown until there are real claims to measure.';

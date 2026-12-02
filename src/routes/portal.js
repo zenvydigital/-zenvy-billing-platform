@@ -18,7 +18,7 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
-const { requireAuth } = require('../middleware');
+const { requireAuth, subscriptionActive } = require('../middleware');
 const { brandingFor, poweredByLine } = require('../branding');
 
 const router = express.Router();
@@ -33,6 +33,12 @@ router.get('/', async (req, res, next) => {
     if (clinicRows.length === 0) throw new ApiError(404, 'Your clinic no longer exists — contact Zenvy support.');
     const clinic = clinicRows[0];
     const cid = clinic.id;
+    // Pass 11 subscription gate: the portal shows billing data, so an
+    // unsubscribed clinic (or an expired legacy trial) gets the same
+    // 402 as the dashboard. The platform owner never uses the portal.
+    if (!subscriptionActive(clinic)) {
+      throw new ApiError(402, 'Your subscription is not active — subscribe for $500/month to use the platform.');
+    }
     const q = async (sql, params) => (await query(sql, params)).rows;
 
     const now = new Date();

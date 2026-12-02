@@ -3,7 +3,7 @@
 /**
  * Clinic sample data — the same clearly-labelled set everywhere it is
  * loaded (Pass 2 platform demo loader, Pass 5 clinic-scoped loader,
- * Pass 5 follow-up #2 auto-load on trial signup):
+ * Pass 5 follow-up #2 auto-load on public signup):
  *   - 3 sample patients (initials only): L.M., T.K., A.B.
  *   - 2 authorizations (one expiring in 9 days), 3 verifications
  *   - 2 completed sessions, 4 claims (one clean, one the scrubber

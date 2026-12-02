@@ -20,13 +20,13 @@ const { query } = require('../db');
 const {
   ApiError, cleanRow, applyMerge, isValidCpt, toMoney, toInt, isoDate, daysUntil,
 } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
 const { scoreClaim } = require('../risk');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 async function getPatientInClinic(clinicId, patientId) {
   const { rows } = await query('SELECT * FROM patients WHERE id = $1 AND clinic_id = $2', [patientId, clinicId]);

@@ -58,7 +58,7 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
 /* ---------- Logged-out screens ---------- */
 #authView { max-width: 1080px; margin: 0 auto; padding: 36px 20px 48px; }
 #authView:empty { display: none; }
-/* Brand mark above the sign-in / trial screens: the real Zenvy logo. */
+/* Brand mark above the sign-in / subscribe screens: the real Zenvy logo. */
 #authView:not(:empty)::before {
   content: ""; display: block; width: 64px; height: 64px; margin: 2px auto 28px;
   background: url("/logo.png") no-repeat center / contain;
@@ -119,8 +119,8 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 .card ul li, .card ol li { margin: 4px 0; }
 .muted { color: var(--muted); font-size: 13px; }
 
-/* Trial / subscription cards: the premium trial banner owns the gold
-   treatment now (.trial-banner, Pass 9) — no blanket gold tint here. */
+/* Subscription cards: no blanket gold tint here — the gold is
+   reserved for the gold action button. (Pass 11: the trial banner was removed.) */
 
 /* Simulation banner: slim info strip, not a full card. */
 #simBanner {
@@ -413,44 +413,18 @@ select.clinicpick { flex: 1 1 auto; }
 
 /* ==================================================================
    PASS 9 — ADVANCED DESIGN POLISH (design-only stream)
-   Premium trial banner, dashboard hierarchy, auth + subscribe
-   polish, sidebar/topbar consistency, one button/input/table
-   system. No behaviour, pricing or logic changes. The honest
-   "Simulation mode" labelling (.pill.sim, #simBanner) is NOT
-   restyled or hidden — its rules above are untouched.
+   Dashboard hierarchy, auth + subscribe polish, sidebar/topbar
+   consistency, one button/input/table system. No behaviour, pricing
+   or logic changes. The honest "Simulation mode" labelling
+   (.pill.sim, #simBanner) is NOT restyled or hidden — its rules above
+   are untouched.
+   (Pass 11: the trial banner was removed with the free trial — the
+   navy/gold banner styles below are gone with it.)
    ================================================================== */
 
-/* ---------- Gold action button (trial Activate CTA) ---------- */
+/* ---------- Gold action button (Subscribe Activate CTA) ---------- */
 .btn.gold { background: var(--gold); border-color: var(--gold); color: var(--navy); }
 .btn.gold:hover { background: var(--gold-dark); border-color: var(--gold-dark); color: var(--navy); }
-
-/* ---------- Trial banner: navy product banner, gold accent ---------- */
-.trial-banner {
-  background: var(--navy); color: #fff; border: 1px solid var(--navy);
-  border-radius: var(--radius-lg); padding: 26px 28px;
-  display: flex; align-items: center; gap: 28px;
-  box-shadow: var(--shadow-lg); position: relative; overflow: hidden;
-}
-.trial-banner::before {
-  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
-  background: var(--gold);
-}
-.trial-banner .trial-copy { flex: 1; min-width: 0; }
-.trial-eyebrow {
-  display: block; font-size: 11px; font-weight: 700; letter-spacing: .12em;
-  text-transform: uppercase; color: var(--gold); margin-bottom: 6px;
-}
-.trial-banner h2 { color: #fff; font-size: 22px; margin: 0 0 6px; }
-.trial-banner p { color: rgba(255, 255, 255, .82); margin: 0; font-size: 14px; }
-.trial-banner p strong { color: #fff; }
-.trial-action { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; flex: 0 0 auto; }
-.trial-days { display: flex; align-items: baseline; gap: 8px; }
-.trial-days-n {
-  font-size: 44px; font-weight: 700; color: var(--gold); line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.trial-days-l { font-size: 14px; color: rgba(255, 255, 255, .82); }
-.trial-banner .btn.gold { box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
 
 /* ---------- Dashboard: Quick-Start checklist ---------- */
 .card ul.checklist { list-style: none; margin: 14px 0 4px; padding-left: 0; }
@@ -547,9 +521,6 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 
 /* ---------- Mobile (≤640px): banner + auth + price hero stack ---------- */
 @media (max-width: 640px) {
-  .trial-banner { flex-direction: column; align-items: stretch; gap: 16px; padding: 20px; }
-  .trial-action { align-items: flex-start; }
-  .trial-days-n { font-size: 36px; }
   .auth-form { padding: 20px; }
   .price-hero { padding: 14px 16px; }
   .price-hero .price { font-size: 32px; }

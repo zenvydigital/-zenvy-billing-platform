@@ -21,11 +21,11 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, toMoney, isoDate } = require('../util');
-const { requireAuth, requireWrite, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 function cleanEra(e) {
   return cleanRow(e, ['paid_amount'], ['date_of_service']);

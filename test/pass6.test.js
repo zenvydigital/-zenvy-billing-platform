@@ -8,15 +8,16 @@
  *
  * Covers: GET /api/config returns the live Paddle catalogue (product
  * pro_01m8vc6vhtt5t90fb6xhv1xtxq, price pri_01m8vc7jaa99zxdj0ah34cbq55,
- * $500/month, 7-day trial) and configured=false with no client-side
- * token — and configured=true with the token when PADDLE_CLIENT_TOKEN
- * is set; the server API key is never leaked in the config response;
- * the three legal pages serve with the right content; the footer and
- * the trial signup page link them; the Subscribe button opens Paddle
+ * $500/month, NO trialDays — the free trial ended Pass 11) and
+ * configured=false with no client-side token — and configured=true
+ * with the token when PADDLE_CLIENT_TOKEN is set; the server API key
+ * is never leaked in the config response; the three legal pages serve
+ * with the right content (no trial wording); the footer and the
+ * subscribe page link them; the Subscribe button opens Paddle
  * checkout (openPaddleCheckout, Paddle.Checkout.open, customData with
  * clinic_id) and never activates a clinic without payment; the
- * graceful "checkout is not set up yet" message exists; the 7-day
- * trial signup flow and the /activate endpoint still work.
+ * graceful "checkout is not set up yet" message exists; the paid
+ * signup flow and the /activate endpoint still work.
  *
  * Run with: npm run test:pass6
  */
@@ -84,7 +85,7 @@ async function main() {
   check('config answers', r.status === 200 && r.json.ok === true);
   check('config carries the live Paddle catalogue', r.json.paddle.productId === 'pro_01m8vc6vhtt5t90fb6xhv1xtxq'
     && r.json.paddle.priceId === 'pri_01m8vc7jaa99zxdj0ah34cbq55'
-    && r.json.paddle.priceMonthly === 500 && r.json.paddle.trialDays === 7);
+    && r.json.paddle.priceMonthly === 500 && !('trialDays' in r.json.paddle));
   check('config says checkout is NOT configured without a token', r.json.paddle.configured === false && r.json.paddle.clientToken === null);
   check('config defaults to sandbox environment', r.json.paddle.environment === 'sandbox');
   check('config never leaks the server API key', !('apiKey' in r.json.paddle) && !JSON.stringify(r.json).includes('PADDLE_API_KEY'));
@@ -99,8 +100,8 @@ async function main() {
   let page = await getText('/terms.html');
   check('Terms page serves', page.status === 200
     && page.text.includes('Terms of Service') && page.text.includes('$500')
-    && page.text.includes('7-day free trial') && page.text.includes('BAA')
-    && page.text.includes('billing@zenvydigitals.online'));
+    && page.text.includes('No free trial') && !/trial/i.test(page.text.replace(/No free trial/g, ''))
+    && page.text.includes('BAA') && page.text.includes('billing@zenvydigitals.online'));
   page = await getText('/privacy.html');
   check('Privacy page serves', page.status === 200
     && page.text.includes('Privacy Policy') && page.text.includes('HIPAA')
@@ -108,16 +109,17 @@ async function main() {
   page = await getText('/refund.html');
   check('Refund page serves', page.status === 200
     && page.text.includes('Refund Policy') && page.text.includes('No refund for the current paid month')
-    && page.text.includes('$500') && page.text.includes('7-day free trial'));
+    && page.text.includes('$500') && page.text.includes('Pay first — no free trial')
+    && !/free trial/i.test(page.text.replace(/no free trial/gi, '')));
   check('legal pages link each other', (await getText('/terms.html')).text.includes('/privacy.html')
     && (await getText('/terms.html')).text.includes('/refund.html'));
 
-  // --- footer + trial page link the legal pages -------------------------
+  // --- footer + subscribe page link the legal pages --------------------
   const home = await getText('/');
   check('footer links Terms, Privacy, Refund Policy', home.status === 200
     && home.text.includes('/terms.html') && home.text.includes('/privacy.html') && home.text.includes('/refund.html'));
   const appJs = await (await fetch(`${base}/app.js`)).text();
-  check('trial signup page links the legal pages', appJs.includes('/terms.html') && appJs.includes('/privacy.html') && appJs.includes('/refund.html'));
+  check('subscribe page links the legal pages', appJs.includes('/terms.html') && appJs.includes('/privacy.html') && appJs.includes('/refund.html'));
 
   // --- Paddle checkout wiring in the UI ---------------------------------
   check('UI loads Paddle.js v2 and opens checkout', appJs.includes('cdn.paddle.com/paddle/v2/paddle.js')

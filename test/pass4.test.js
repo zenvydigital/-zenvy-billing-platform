@@ -91,6 +91,10 @@ async function main() {
   const clinicId = r.json.clinic.id;
   r = await req('PATCH', `/api/clinics/${clinicId}`, { baa_signed: true, alerts_enabled: true, alert_email: 'alerts@example.com' });
   check('test clinic: BAA + alerts on', r.status === 200 && r.json.clinic.baa_signed === true);
+  // Pass 11 gate: activate the clinic so the portal test (a billing
+  // screen) sees data instead of a 402.
+  r = await req('POST', `/api/clinics/${clinicId}/subscription/activate`, {}, ownerCookie);
+  check('test clinic activated for the portal test', r.status === 200 && r.json.subscription.status === 'active');
 
   // Clinic-owner user for the portal test.
   r = await req('POST', '/api/auth/register', { name: 'Clinic Owner', email: 'clinicowner@example.com', password: 'password123', clinic_id: clinicId, role: 'owner' });

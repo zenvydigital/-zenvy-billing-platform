@@ -112,7 +112,7 @@ async function main() {
     return resendCalls.filter((c) => (c.to || []).includes(email) && subjectRe.test(c.subject || ''));
   }
   async function signup(email, n, clinicName) {
-    const r = await req('POST', '/api/public/start-trial',
+    const r = await req('POST', '/api/public/start-signup',
       { clinicName: clinicName || `Clinic ${email}`, name: 'Test Owner', email, password: 'password123' },
       null, ip(n));
     assert.equal(r.status, 201, `signup for ${email} returns 201 (got ${r.status}: ${JSON.stringify(r.json)})`);
@@ -139,7 +139,7 @@ async function main() {
   check('signup returns 201 needsVerification', r.json.needsVerification === true && r.json.email === 'trial@pass8.com');
   check('signup does NOT set a session cookie', !r.setCookie);
   check('signup reports the code email as sent', r.json.codeEmailSent === true);
-  check('signup returns clinic + trial end date', r.json.clinic.name === 'Bright Steps ABA' && r.json.trialEndsAt === d(7));
+  check('signup returns clinic (status none, no trial)', r.json.clinic.name === 'Bright Steps ABA' && r.json.clinic.subscription_status === 'none' && r.json.clinic.trial_ends_at === null);
   const trialCode = latestCode('trial@pass8.com', /verification code/i);
   check('code email contains a 6-digit code', /^\d{6}$/.test(trialCode));
   check('code email never leaks the code into the signup response', !JSON.stringify(r.json).includes(trialCode));
@@ -164,10 +164,10 @@ async function main() {
   r = await verify('trial@pass8.com', trialCode);
   check('correct code → 200 + session cookie', r.status === 200 && !!r.setCookie);
   check('verify returns the clinic-scoped owner user', r.json.user.role === 'clinic' && r.json.user.email === 'trial@pass8.com');
-  check('verify returns the trial clinic + end date', r.json.clinic.name === 'Bright Steps ABA' && r.json.trialEndsAt === d(7));
+  check('verify returns the new clinic (status none)', r.json.clinic.name === 'Bright Steps ABA' && r.json.clinic.subscription_status === 'none');
   const trialCookie = r.setCookie;
-  const welcome = resendCalls.find((c) => (c.to || []).includes('trial@pass8.com') && /trial started/i.test(c.subject || ''));
-  check('welcome email sent at verification (not at signup)', !!welcome && welcome.html.includes(d(7)));
+  const welcome = resendCalls.find((c) => (c.to || []).includes('trial@pass8.com') && /Welcome to Zenvy/i.test(c.subject || ''));
+  check('welcome email sent at verification (not at signup)', !!welcome && /Complete your \$500\/month subscription/.test(welcome.html) && !/trial/i.test(welcome.html));
   check('notify email sent to Zenvy at verification', resendCalls.some((c) => (c.to || []).includes('billing@zenvydigitals.online')));
   dbRows = await memPool.query("SELECT email_verified FROM users WHERE email = 'trial@pass8.com'");
   check('user is verified in the DB after the code', dbRows.rows[0].email_verified === true);

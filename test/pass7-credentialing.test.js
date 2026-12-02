@@ -67,6 +67,7 @@ async function main() {
   app.use('/api/auth', require('../src/routes/auth'));
   app.use('/api/public', require('../src/routes/public'));
   app.use('/api/clinics', require('../src/routes/clinics'));
+  app.use('/api/clinics/:clinicId/subscription', require('../src/routes/subscriptions'));
   app.use('/api/clinics/:clinicId', require('../src/routes/credentialing'));
   app.use((err, req, res, next) => {
     if (err && err.status) {
@@ -108,7 +109,7 @@ async function main() {
     return rows[0].n;
   };
 
-  // --- setup: owner + clinic A, trial clinic B, viewer in clinic A ----
+  // --- setup: owner + clinic A, clinic B (paid signup), viewer in clinic A ----
   let r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
   const ownerCookie = r.setCookie;
@@ -116,19 +117,26 @@ async function main() {
   r = await req('POST', '/api/clinics', { name: 'Clinic A', state: 'TX' }, ownerCookie);
   check('platform owner creates clinic A', r.status === 201);
   const clinicA = r.json.clinic.id;
+  // Pass 11 gate: activate clinic A so the viewer in it can read.
+  r = await req('POST', `/api/clinics/${clinicA}/subscription/activate`, {}, ownerCookie);
+  check('clinic A activated', r.status === 200 && r.json.subscription.status === 'active');
 
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Clinic B', name: 'Bee Owner', email: 'trial@clinicb.com', password: 'password123' },
     null);
-  check('trial signup creates clinic B', r.status === 201);
+  check('paid signup creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
-  // Pass 8: a trial signup no longer signs the user in — the account
+  // Pass 8: a signup no longer signs the user in — the account
   // starts unverified. Mark it verified directly in the test DB (the
   // verify-code flow itself is covered by pass8-auth) and sign in.
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@clinicb.com'");
   r = await req('POST', '/api/auth/login', { email: 'trial@clinicb.com', password: 'password123' });
-  check('trial user signs in after verification', r.status === 200 && !!r.setCookie);
+  check('clinic B user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
+  // Pass 11 gate: clinic B is status 'none' until it subscribes —
+  // activate it so its own-clinic credentialing checks can run.
+  r = await req('POST', `/api/clinics/${clinicB}/subscription/activate`, {}, trialCookie);
+  check('clinic B activates its subscription', r.status === 200 && r.json.subscription.status === 'active');
 
   r = await req('POST', '/api/auth/register',
     { name: 'Vera Viewer', email: 'viewer@clinica.com', password: 'password123', role: 'viewer', clinic_id: clinicA },

@@ -5,7 +5,9 @@
  *
  *   GET /api/config
  *   → { ok, paddle: { configured, clientToken, environment, productId,
- *       priceId, priceMonthly, trialDays } }
+ *       priceId, priceMonthly } }
+ *   (Pass 11: trialDays was removed — the free trial has ended; new
+ *   clinics pay $500/month first.)
  *
  * `configured` is false until PADDLE_CLIENT_TOKEN is set in the
  * environment (Paddle dashboard → Developer Tools → Authentication →

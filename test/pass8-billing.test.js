@@ -39,7 +39,7 @@
  *   - unknown-clinic transaction → acknowledged 200, no crash.
  *   - payment email falls back to the clinic user's email when the
  *     clinic has no contact_email.
- *   - trial clinics show autoRenew true with nextBillingDate = trial end.
+ *   - legacy trial clinics show autoRenew false with nextBillingDate = trial end.
  *
  * Run with: node test/pass8-billing.test.js
  */
@@ -314,14 +314,18 @@ async function main() {
   check('payment email falls back to the clinic user email',
     resendCalls.length === resendBeforeC + 1 && (resendCalls[resendCalls.length - 1].to || []).includes('c-owner@clinicc.example'));
 
-  // --- trial clinic: autoRenew true, nextBillingDate = trial end ------------
-  r = await req('POST', '/api/clinics', { name: 'Trial Clinic D', state: 'OH' }, ownerCookie);
+  // --- legacy trial clinic: autoRenew false, nextBillingDate = trial end ---
+  // Pass 11: no new trial can start (410), so a legacy trial is seeded
+  // directly in the DB — the state a pre-Pass-11 trial clinic is in.
+  r = await req('POST', '/api/clinics', { name: 'Legacy Trial Clinic D', state: 'OH' }, ownerCookie);
   check('clinic D created', r.status === 201);
   const clinicD = r.json.clinic.id;
   r = await req('POST', `/api/clinics/${clinicD}/subscription/trial`, {}, ownerCookie);
-  check('clinic D trial started', r.status === 201 && r.json.subscription.status === 'trial');
-  check('trial shows autoRenew true with nextBillingDate = trial end',
-    r.json.subscription.autoRenew === true && r.json.subscription.nextBillingDate === d(7));
+  check('starting a trial is gone (410)', r.status === 410 && /Free trial has ended/.test(r.json.error || ''));
+  await memPool.query("UPDATE clinics SET subscription_status = 'trial', trial_ends_at = $1 WHERE id = $2", [d(7), clinicD]);
+  r = await req('GET', `/api/clinics/${clinicD}/subscription`, undefined, ownerCookie);
+  check('legacy trial shows autoRenew false with nextBillingDate = trial end',
+    r.json.subscription.status === 'trial' && r.json.subscription.autoRenew === false && r.json.subscription.nextBillingDate === d(7));
 
   server.close();
   await memPool.end();

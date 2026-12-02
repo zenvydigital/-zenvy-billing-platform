@@ -8,15 +8,16 @@
  *            A clinic-scoped user can also carry role 'owner' for their own
  *            clinic (created by the platform owner) — loadClinic still
  *            confines them to that clinic.
- *   clinic — clinic owner created by public trial signup (Pass 5): owns
- *            exactly one clinic, manages it fully, but never sees other
- *            clinics, Costs & Model, or platform administration.
+ *   clinic — clinic owner created by public paid signup (Pass 5, trial
+ *            removed Pass 11): owns exactly one clinic, manages it fully,
+ *            but never sees other clinics, Costs & Model, or platform
+ *            administration.
  *   biller — works billing inside their own clinic
  *   viewer — read-only; every write is rejected with a plain message
  */
 
 const { query } = require('./db');
-const { ApiError } = require('./util');
+const { ApiError, isoDate } = require('./util');
 const { parseCookies, verifyToken, COOKIE_NAME } = require('./auth');
 const { checkTokenVersion } = require('./security');
 
@@ -101,4 +102,41 @@ async function loadClinic(req, res, next) {
   }
 }
 
-module.exports = { requireAuth, requireWrite, requireOwner, requirePlatformOwner, requireClinicOwner, loadClinic };
+/**
+ * Subscription gate (Pass 11 — the free trial ended 2026-12-02, so new
+ * signups pay first). Run AFTER loadClinic on the billing-data routes
+ * (patients, claims, ERA, analytics, credentialing, …). A clinic may
+ * use those routes only while its subscription is live:
+ *   - 'active' — always allowed.
+ *   - 'trial' — LEGACY only: clinics that started a trial before the
+ *     trial ended keep full access until their trial_ends_at; once
+ *     that date passes they fall under the same gate.
+ *   - anything else ('none', 'paused', 'cancelled', expired trial) —
+ *     402 with a plain message pointing at the Subscribe screen.
+ * The Zenvy platform owner (clinic_id NULL) is exempt — they manage
+ * clinics, they do not use them. Sign-in, email verification, the
+ * Subscribe screen and Settings basics are NOT gated (they live on
+ * routes that never mount this middleware), so an unsubscribed clinic
+ * can always sign in and pay.
+ */
+function subscriptionActive(clinic) {
+  if (!clinic) return false;
+  if (clinic.subscription_status === 'active') return true;
+  if (clinic.subscription_status === 'trial' && clinic.trial_ends_at) {
+    const today = new Date().toISOString().slice(0, 10);
+    const ends = isoDate(clinic.trial_ends_at);
+    return ends >= today;
+  }
+  return false;
+}
+
+function requireActiveSubscription(req, res, next) {
+  if (req.user && req.user.clinic_id === null) return next();
+  if (subscriptionActive(req.clinic)) return next();
+  return next(new ApiError(
+    402,
+    'Your subscription is not active — subscribe for $500/month to use the platform.'
+  ));
+}
+
+module.exports = { requireAuth, requireWrite, requireOwner, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription, subscriptionActive };

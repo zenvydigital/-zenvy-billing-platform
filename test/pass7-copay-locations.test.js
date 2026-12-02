@@ -64,6 +64,7 @@ async function main() {
   app.use(express.json());
   app.use('/api/auth', require('../src/routes/auth'));
   app.use('/api/clinics', require('../src/routes/clinics'));
+  app.use('/api/clinics/:clinicId/subscription', require('../src/routes/subscriptions'));
   app.use('/api/clinics/:clinicId', require('../src/routes/patients'));
   app.use('/api/clinics/:clinicId', require('../src/routes/billing'));
   app.use('/api/clinics/:clinicId/locations', require('../src/routes/locations'));
@@ -114,6 +115,10 @@ async function main() {
 
   r = await req('PATCH', `/api/clinics/${clinicA}`, { baa_signed: true }, 'owner');
   check('BAA signed on clinic A', r.status === 200 && r.json.clinic.baa_signed === true);
+  // Pass 11 gate: activate clinic A so staff-role checks see the role
+  // error (403), not the subscription gate (402).
+  r = await req('POST', `/api/clinics/${clinicA}/subscription/activate`, {}, 'owner');
+  check('clinic A activated', r.status === 200 && r.json.subscription.status === 'active');
 
   // Staff accounts inside clinic A: a biller (can write, not owner) and
   // a viewer (read-only).

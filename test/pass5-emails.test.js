@@ -1,27 +1,29 @@
 'use strict';
 
 /**
- * Pass 5 follow-up #2 verification — trial signup emails + auto-loaded
- * sample data. Runs the real Express app over HTTP against an in-memory
- * Postgres (pg-mem). No live DB, no real email.
+ * Pass 5 follow-up #2 verification — paid signup emails (trial removed
+ * Pass 11) + auto-loaded sample data. Runs the real Express app over
+ * HTTP against an in-memory Postgres (pg-mem). No live DB, no real email.
  *
  * Covers:
  *   - No-key path: with RESEND_API_KEY unset, signup still returns 201
  *     (code email skipped, logged, never blocking the signup) with
  *     codeEmailSent false + a human message; the account stays
  *     unverified and cannot sign in.
- *   - A new trial clinic has sample data present right after signup:
- *     dashboard hasSampleData + recovered $240, 3 is_demo patients,
- *     4 is_demo claims, 1 open CO-97 denial — and the BAA gate still
- *     blocks real patient entry.
+ *   - A new clinic (status 'none', no trial) has sample data present
+ *     right after signup: dashboard hasSampleData + recovered $240,
+ *     3 is_demo patients, 4 is_demo claims, 1 open CO-97 denial — and
+ *     the BAA gate still blocks real patient entry. The clinic is
+ *     activated before the dashboard checks (Pass 11 gate).
  *   - Manual sample load after auto-load is refused (409); remove works
  *     and the dashboard goes clean.
- *   - Non-trial clinics (created by the platform owner) do NOT get
+ *   - Plain clinics (created by the platform owner) do NOT get
  *     sample data auto-loaded.
  *   - With a stubbed Resend + fake key, signup sends exactly ONE email
  *     (the 6-digit verification code); verification then sends the two
- *     trial emails: welcome to the clinic's work email (7 days, trial
- *     end date, sample data already loaded) and notification to
+ *     paid signup emails: welcome to the clinic's work email
+ *     (complete the $500/month subscription, sample data already
+ *     loaded, NO trial wording) and notification to
  *     billing@zenvydigitals.online (clinic, contact, email, time);
  *     the 201 response reports codeEmailSent honestly.
  *   - With Resend rejecting (401), signup still returns 201 and
@@ -99,10 +101,10 @@ async function main() {
 
   // --- Phase A: no Resend key — signup still 201 ----------------------
   check('RESEND_API_KEY is unset for the no-key phase', !process.env.RESEND_API_KEY);
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'No Key Clinic', name: 'Ana NoKey', email: 'nokey@example.com', password: 'password123' },
     null, ip(1));
-  check('signup returns 201 with no Resend key', r.status === 201 && r.json.clinic.subscription_status === 'trial');
+  check('signup returns 201 with no Resend key', r.status === 201 && r.json.clinic.subscription_status === 'none');
   check('no-key signup needs verification and does NOT sign in', r.status === 201 && r.json.needsVerification === true && !r.setCookie);
   check('no-key signup reports the code email as not sent (honest)', r.status === 201 && r.json.codeEmailSent === false);
   check('no-key signup gives a human failure message', r.status === 201 && typeof r.json.emailError === 'string' && r.json.emailError.includes('billing@zenvydigitals.online'));
@@ -113,8 +115,11 @@ async function main() {
   // itself is covered in Phase B and in pass8-auth.
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'nokey@example.com'");
   r = await req('POST', '/api/auth/login', { email: 'nokey@example.com', password: 'password123' });
-  check('trial user signs in once verified', r.status === 200 && !!r.setCookie);
+  check('new user signs in once verified', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
+  // Pass 11 gate: activate before the dashboard/patient checks.
+  r = await req('POST', `/api/clinics/${trialClinicId}/subscription/activate`, {}, trialCookie);
+  check('clinic activates its subscription', r.status === 200 && r.json.subscription.status === 'active');
 
   // --- sample data is present right after signup -----------------------
   r = await req('GET', `/api/clinics/${trialClinicId}/dashboard`, undefined, trialCookie);
@@ -130,7 +135,7 @@ async function main() {
   r = await req('GET', `/api/clinics/${trialClinicId}/denials`, undefined, trialCookie);
   check('1 open sample denial (CO-97) present', r.status === 200 && r.json.denials.length === 1 && r.json.denials[0].denial_code === 'CO-97' && r.json.denials[0].status === 'open');
 
-  // --- BAA gate still holds for the trial clinic -----------------------
+  // --- BAA gate still holds for the new clinic -------------------------
   r = await req('POST', `/api/clinics/${trialClinicId}/patients`, { initials: 'J.D.', payer: 'BCBS', member_id: 'M-9' }, trialCookie);
   check('BAA gate still blocks real patient entry (sample data does not lift it)', r.status === 403 && /BAA/.test(r.json.error || ''));
 
@@ -147,18 +152,18 @@ async function main() {
   check('platform owner creates a plain clinic', r.status === 201);
   const plainClinicId = r.json.clinic.id;
   r = await req('GET', `/api/clinics/${plainClinicId}/dashboard`, undefined, ownerCookie);
-  check('plain (non-trial) clinic starts empty — no auto sample data', r.status === 200 && r.json.dashboard.hasSampleData === false && r.json.dashboard.totalClaims === 0);
+  check('plain clinic starts empty — no auto sample data', r.status === 200 && r.json.dashboard.hasSampleData === false && r.json.dashboard.totalClaims === 0);
 
   // --- duplicate email + rate limit unchanged ---------------------------
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Other Clinic', name: 'Second Try', email: 'nokey@example.com', password: 'password123' },
     null, ip(2));
   check('duplicate email rejected with a clear message', r.status === 400 && /already exists/.test(r.json.error || ''));
   for (let i = 0; i < 5; i += 1) {
-    r = await req('POST', '/api/public/start-trial', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
+    r = await req('POST', '/api/public/start-signup', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
     check(`rate-limit attempt ${i + 1} counted, not blocked`, r.status === 400);
   }
-  r = await req('POST', '/api/public/start-trial', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
+  r = await req('POST', '/api/public/start-signup', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
   check('6th attempt in an hour is rate-limited', r.status === 429);
 
   // --- Phase B: stubbed Resend — code email at signup, welcome + notify at verification ---
@@ -173,10 +178,10 @@ async function main() {
     return realFetch(url, opts);
   };
   try {
-    r = await req('POST', '/api/public/start-trial',
+    r = await req('POST', '/api/public/start-signup',
       { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed@example.com', password: 'password123' },
       null, ip(3));
-    check('signup with Resend key returns 201', r.status === 201 && r.json.clinic.subscription_status === 'trial');
+    check('signup with Resend key returns 201', r.status === 201 && r.json.clinic.subscription_status === 'none');
     check('signup reports the code email as sent', r.status === 201 && r.json.codeEmailSent === true);
     check('signup sends only the code email (welcome waits for verification)', resendCalls.length === 1);
     const codeCall = resendCalls[0];
@@ -190,15 +195,16 @@ async function main() {
     r = await req('POST', '/api/public/verify-email', { email: 'mailed@example.com', code: mailedCode });
     check('verification signs the user in', r.status === 200 && !!r.setCookie);
     check('verification sends welcome + notify (2 more emails)', resendCalls.length === 3);
-    const welcome = resendCalls.find((c) => (c.to || []).includes('mailed@example.com') && /trial started/i.test(c.subject || ''));
+    const welcome = resendCalls.find((c) => (c.to || []).includes('mailed@example.com') && /Welcome to Zenvy/i.test(c.subject || ''));
     const notify = resendCalls.find((c) => (c.to || []).includes('billing@zenvydigitals.online'));
     check('welcome email goes to the clinic work email', !!welcome);
-    check('welcome subject names the trial', !!welcome && /trial/i.test(welcome.subject));
-    check('welcome body has the 7-day trial end date', !!welcome && welcome.html.includes(d(7)));
+    check('welcome subject is the paid welcome (no trial wording)', !!welcome && /Welcome to Zenvy/.test(welcome.subject) && !/trial/i.test(welcome.subject));
+    check('welcome body says complete the $500/month subscription', !!welcome && /Complete your \$500\/month subscription/.test(welcome.html));
+    check('welcome body has NO trial wording at all', !!welcome && !/trial/i.test(welcome.html) && !/trial/i.test(welcome.text || ''));
     check('welcome body says sample data is already loaded', !!welcome && /Sample data is already loaded/.test(welcome.html));
     check('welcome body points at billing@zenvydigitals.online for help', !!welcome && welcome.html.includes('billing@zenvydigitals.online'));
     check('notification email goes to Zenvy', !!notify);
-    check('notification subject names the new clinic', !!notify && notify.subject.includes('Mailed Clinic'));
+    check('notification subject is the new-signup subject', !!notify && notify.subject === 'New signup — Mailed Clinic' && !/trial/i.test(notify.subject));
     check('notification body has clinic, contact, email and time', !!notify
       && notify.html.includes('Mailed Clinic') && notify.html.includes('Mia Mailed')
       && notify.html.includes('mailed@example.com') && /Started:/.test(notify.html));
@@ -211,10 +217,10 @@ async function main() {
       }
       return realFetch(url, opts);
     };
-    r = await req('POST', '/api/public/start-trial',
+    r = await req('POST', '/api/public/start-signup',
       { clinicName: 'Rejected Clinic', name: 'Rex Rejected', email: 'rejected@example.com', password: 'password123' },
       null, ip(4));
-    check('signup still returns 201 when Resend rejects', r.status === 201 && r.json.clinic.subscription_status === 'trial');
+    check('signup still returns 201 when Resend rejects', r.status === 201 && r.json.clinic.subscription_status === 'none');
     check('rejected code send reported as not sent (honest)', r.status === 201 && r.json.codeEmailSent === false);
     check('rejected send gives a human failure message', r.status === 201 && typeof r.json.emailError === 'string' && r.json.emailError.includes('billing@zenvydigitals.online'));
     check('sample data still loaded when emails fail', r.status === 201 && r.json.sampleDataLoaded === true);

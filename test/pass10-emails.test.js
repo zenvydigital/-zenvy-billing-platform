@@ -39,7 +39,7 @@
  *       extraction). The plain-text fallback still carries the code
  *       once ("Your code: 482913").
  *
- * Also confirms the "New trial started" notification email renders
+ * Also confirms the "New signup" notification email renders
  * with the Pass 9 branded layout (the plain-looking version Rza
  * screenshotted was sent 19:55 PKT, before Pass 9 went live at
  * 20:22 PKT — the branded rebuild is what renders now).
@@ -145,16 +145,17 @@ async function main() {
   check('code email (reset): the code is the ONLY 6-digit run in the text',
     sixDigitRuns(reset.text).length === 1 && sixDigitRuns(reset.text)[0] === '771204');
 
-  // --- (c) new-trial notification renders branded (not the old plain one) --
+  // --- (c) new-signup notification renders branded (not the old plain one) --
   const notify = renderNotifyEmail({
     clinicName: 'Brretha Aba', name: 'Muhammad Anis', email: 'aniskhanoffline@gmail.com',
-    trialEndsAt: '2026-12-09', startedAt: '2026-12-02T14:54:53.974Z', sampleDataLoaded: true,
+    startedAt: '2026-12-02T14:54:53.974Z', sampleDataLoaded: true,
   });
-  check('notify: subject unchanged from Pass 5', notify.subject === 'New trial started — Brretha Aba');
+  check('notify: subject is the new-signup subject (Pass 11)', notify.subject === 'New signup — Brretha Aba');
+  check('notify: NO trial wording anywhere', !/trial/i.test(notify.subject) && !/trial/i.test(notify.html) && !/trial/i.test(notify.text));
   check('notify: HTML is the branded layout (light logo + navy + gold)', notify.html.includes(LOGO_LIGHT_URL) && notify.html.includes(NAVY) && notify.html.includes(GOLD));
   check('notify: HTML has the Zenvy header, not a bare paragraph', notify.html.startsWith('<!DOCTYPE html>') && notify.html.includes('Zenvy Digitals'));
   check('notify: HTML footer says why the email arrived', /You received this email because/.test(notify.html));
-  for (const fact of ['Brretha Aba', 'Muhammad Anis', 'aniskhanoffline@gmail.com', '2026-12-02T14:54:53.974Z', '2026-12-09', '$500/month']) {
+  for (const fact of ['Brretha Aba', 'Muhammad Anis', 'aniskhanoffline@gmail.com', '2026-12-02T14:54:53.974Z', '$500/month']) {
     check(`notify: HTML carries ${fact}`, notify.html.includes(fact));
     check(`notify: plain text carries ${fact}`, notify.text.includes(fact));
   }

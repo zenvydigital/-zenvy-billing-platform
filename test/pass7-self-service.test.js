@@ -148,6 +148,12 @@ async function main() {
   r = await req(base, 'POST', '/api/clinics', { name: 'Clinic B', city: 'Austin', state: 'TX' }, ownerCookie);
   check('clinic B created', r.status === 201);
   const clinicB = r.json.clinic.id;
+  // Pass 11 gate: activate both clinics so clinic-scoped staff can use
+  // the billing screens the self-service flows touch.
+  r = await req(base, 'POST', `/api/clinics/${clinicA}/subscription/activate`, {}, ownerCookie);
+  check('clinic A activated', r.status === 200 && r.json.subscription.status === 'active');
+  r = await req(base, 'POST', `/api/clinics/${clinicB}/subscription/activate`, {}, ownerCookie);
+  check('clinic B activated', r.status === 200 && r.json.subscription.status === 'active');
 
   async function makeUser(name, email, role, clinicId) {
     const rr = await req(base, 'POST', '/api/auth/register', { name, email, password: 'password123', role, clinic_id: clinicId }, ownerCookie);

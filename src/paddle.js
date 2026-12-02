@@ -65,13 +65,14 @@ const crypto = require('node:crypto');
 /**
  * The live Paddle catalogue (created 2026-12-02 in the Paddle dashboard):
  * product "Zenvy Digitals Billing Platform", recurring $500.00 USD/month,
- * no trial in Paddle — the 7-day free trial is managed inside the app.
- * These IDs are public catalogue data, not secrets.
+ * no trial in Paddle — the price was created with no trial period, and
+ * no trial parameter is passed anywhere in the checkout or API calls
+ * below (Pass 11 verified). The old 7-day free trial was managed inside
+ * the app and is gone; new clinics pay first.
  */
 const PADDLE_PRODUCT_ID = 'pro_01m8vc6vhtt5t90fb6xhv1xtxq';
 const PADDLE_PRICE_ID = 'pri_01m8vc7jaa99zxdj0ah34cbq55';
 const PRICE_MONTHLY = 500;
-const TRIAL_DAYS = 7;
 
 /** 'sandbox' | 'live' | 'not-configured'. Sandbox until Paddle is live. */
 function paddleMode() {
@@ -102,7 +103,6 @@ function paddleCheckoutConfig() {
     productId: PADDLE_PRODUCT_ID,
     priceId: PADDLE_PRICE_ID,
     priceMonthly: PRICE_MONTHLY,
-    trialDays: TRIAL_DAYS,
   };
 }
 
@@ -136,7 +136,10 @@ function verifyWebhookSignature(rawBody, signatureHeader) {
     : { ok: false, error: 'Paddle webhook signature does not match — event rejected.' };
 }
 
-/** Map a Paddle subscription status to our clinic subscription_status. */
+/** Map a Paddle subscription status to our clinic subscription_status.
+ *  'trialing' maps to legacy 'trial' only — the Paddle price has no
+ *  trial, so no new trialing subscription can be created; the mapping
+ *  stays so a legacy event is never misread. */
 function mapPaddleStatus(paddleStatus) {
   switch (paddleStatus) {
     case 'trialing':
@@ -265,6 +268,6 @@ async function cancelSubscriptionAtPeriodEnd(subscriptionId) {
 
 module.exports = {
   paddleMode, paddleConfigured, verifyWebhookSignature, mapPaddleStatus,
-  paddleCheckoutConfig, PADDLE_PRODUCT_ID, PADDLE_PRICE_ID, PRICE_MONTHLY, TRIAL_DAYS,
+  paddleCheckoutConfig, PADDLE_PRODUCT_ID, PADDLE_PRICE_ID, PRICE_MONTHLY,
   paddleApi, getSubscriptionPaymentLast4, createPortalSession, cancelSubscriptionAtPeriodEnd,
 };

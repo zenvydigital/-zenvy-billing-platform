@@ -1,20 +1,28 @@
 'use strict';
 
 /**
- * Public trial signup (Pass 5) — no login required.
+ * Public paid signup (Pass 5, trial REMOVED Pass 11 — owner order
+ * 2026-12-02): the free trial has ended. New signups pay first.
  *
- *   POST /api/public/start-trial
+ *   POST /api/public/start-signup
  *        { clinicName, name, email, password }
- *        → creates the clinic (status 'trial', 7-day trial on the
- *          $500/month plan) + a clinic-scoped owner account (role
- *          'clinic', clinic_id = the new clinic), auto-loads sample
- *          data, and emails a 6-digit verification code. The account
- *          starts UNVERIFIED and cannot sign in until the code is
- *          confirmed (POST /verify-email) — the website's Subscribe
- *          button links here: https://app.zenvydigitals.online/#trial
+ *        → creates the clinic (status 'none', NO trial_ends_at) + a
+ *          clinic-scoped owner account (role 'clinic', clinic_id = the
+ *          new clinic), auto-loads sample data, and emails a 6-digit
+ *          verification code. The account starts UNVERIFIED and cannot
+ *          sign in until the code is confirmed (POST /verify-email).
+ *          The clinic can sign in and use the Subscribe screen, but
+ *          billing screens stay gated until the $500/month Paddle
+ *          subscription is active (see middleware.requireActiveSubscription).
+ *          The website's Subscribe button links here:
+ *          https://app.zenvydigitals.online/#subscribe
+ *   POST /api/public/start-trial
+ *        → 410, gone: "The free trial has ended — subscribe for
+ *          $500/month to start." Kept only so old links/bookmarks get
+ *          a plain answer instead of a dead end.
  *   POST /api/public/verify-email { email, code }
- *        → marks the account verified, sends the welcome + notify
- *          emails, signs the user in.
+ *        → marks the account verified, sends the paid welcome +
+ *          notify emails, signs the user in.
  *   POST /api/public/resend-code { email }
  *        → fresh signup code for an existing unverified account
  *          (generic response either way).
@@ -25,7 +33,7 @@
  *        → sets the new password, invalidates all sessions, and
  *          marks the account verified.
  *
- * ONE trial per email: an email that already has any account is
+ * ONE signup per email: an email that already has any account is
  * rejected with a plain message ("sign in instead").
  *
  * Pass 5 follow-up #2: after a successful signup the clinic also gets
@@ -44,7 +52,7 @@
  * falling back to req.ip. Email format + password ≥ 8 chars are
  * validated like the normal register route.
  *
- * The hard BAA gate is untouched: a trial clinic still cannot enter
+ * The hard BAA gate is untouched: a new clinic still cannot enter
  * real patient data until its BAA is recorded (see routes/patients.js).
  */
 
@@ -59,7 +67,6 @@ const { requestCode, verifyCode } = require('../email-codes');
 
 const router = express.Router();
 
-const TRIAL_DAYS = 7;
 const PRICE_MONTHLY = 500;
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
@@ -79,15 +86,11 @@ function rateLimited(ip) {
   return false;
 }
 
-function trialEndsAt() {
-  return new Date(Date.now() + TRIAL_DAYS * 86400000).toISOString().slice(0, 10);
-}
-
-router.post('/start-trial', async (req, res, next) => {
+router.post('/start-signup', async (req, res, next) => {
   try {
     const ip = clientIp(req);
     if (rateLimited(ip)) {
-      throw new ApiError(429, 'Too many trial signups from this address — please try again in an hour.');
+      throw new ApiError(429, 'Too many signups from this address — please try again in an hour.');
     }
 
     const clinicName = String(req.body.clinicName || req.body.clinic_name || '').trim();
@@ -99,13 +102,12 @@ router.post('/start-trial', async (req, res, next) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid work email address is required.');
     if (password.length < 8) throw new ApiError(400, 'Password must be at least 8 characters.');
 
-    // ONE trial per email — any existing account with this email blocks it.
+    // ONE signup per email — any existing account with this email blocks it.
     const existing = await query('SELECT id FROM users WHERE email = $1', [email]);
     if (existing.rows.length > 0) {
       throw new ApiError(400, 'An account with that email already exists — sign in instead, or use a different work email.');
     }
 
-    const endsAt = trialEndsAt();
     const pool = getPool();
     const client = await pool.connect();
     let clinic;
@@ -115,8 +117,8 @@ router.post('/start-trial', async (req, res, next) => {
       const q = (t, p) => client.query(t, p);
       clinic = (await q(
         `INSERT INTO clinics (name, contact_name, contact_email, subscription_status, subscription_plan, trial_ends_at)
-         VALUES ($1, $2, $3, 'trial', 'platform-500', $4) RETURNING *`,
-        [clinicName, name, email, endsAt]
+         VALUES ($1, $2, $3, 'none', 'platform-500', NULL) RETURNING *`,
+        [clinicName, name, email]
       )).rows[0];
       const hash = await hashPassword(password);
       user = (await q(
@@ -137,19 +139,19 @@ router.post('/start-trial', async (req, res, next) => {
 
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
-      action: 'create', detail: { name: clinicName, source: 'public-trial' },
+      action: 'create', detail: { name: clinicName, source: 'public-signup' },
     });
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'user', entityId: user.id,
-      action: 'create', detail: { email, role: 'clinic', source: 'public-trial' },
+      action: 'create', detail: { email, role: 'clinic', source: 'public-signup' },
     });
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'subscription', entityId: clinic.id,
-      action: 'trial-start',
-      detail: { from: 'none', to: 'trial', trialDays: TRIAL_DAYS, priceMonthly: PRICE_MONTHLY, source: 'public-trial' },
+      action: 'signup',
+      detail: { from: 'none', to: 'none', priceMonthly: PRICE_MONTHLY, source: 'public-signup' },
     });
 
-    // Auto-load sample data into the new trial clinic (Pass 5 follow-up
+    // Auto-load sample data into the new clinic (Pass 5 follow-up
     // #2): a fresh clinic must not look empty — the scrubber, risk
     // scores, appeals, ERA matching and AR aging are invisible until
     // there is data. Same is_demo rows as the manual loader, removable
@@ -164,24 +166,24 @@ router.post('/start-trial', async (req, res, next) => {
         await loadClinicSampleData((t, p) => sclient.query(t, p), clinic.id);
         await sclient.query('COMMIT');
         sampleDataLoaded = true;
-        console.log(`[trial] sample data loaded for clinic ${clinic.id}`);
+        console.log(`[signup] sample data loaded for clinic ${clinic.id}`);
       } catch (err) {
         await sclient.query('ROLLBACK');
-        console.error(`[trial] sample data load failed for clinic ${clinic.id}: ${err.message}`);
+        console.error(`[signup] sample data load failed for clinic ${clinic.id}: ${err.message}`);
       } finally {
         sclient.release();
       }
     } catch (err) {
-      console.error(`[trial] sample data load failed for clinic ${clinic.id}: ${err.message}`);
+      console.error(`[signup] sample data load failed for clinic ${clinic.id}: ${err.message}`);
     }
     if (sampleDataLoaded) {
       try {
         await audit(query, {
           actor: user, clinicId: clinic.id, entity: 'demo', entityId: clinic.id,
-          action: 'load', detail: { clinic: clinicName, source: 'public-trial-auto' },
+          action: 'load', detail: { clinic: clinicName, source: 'public-signup-auto' },
         });
       } catch (err) {
-        console.error(`[trial] audit of auto sample load failed for clinic ${clinic.id}: ${err.message}`);
+        console.error(`[signup] audit of auto sample load failed for clinic ${clinic.id}: ${err.message}`);
       }
     }
 
@@ -204,7 +206,7 @@ router.post('/start-trial', async (req, res, next) => {
       codeEmailSent = !!outcome.delivered;
       if (!codeEmailSent) emailError = outcome.error || 'We could not send the verification code.';
     } catch (err) {
-      console.error(`[trial] verification code failed for clinic ${clinic.id} (${email}): ${err.message}`);
+      console.error(`[signup] verification code failed for clinic ${clinic.id} (${email}): ${err.message}`);
       codeEmailSent = false;
       emailError = err.message || 'We could not send the verification code.';
     }
@@ -214,8 +216,7 @@ router.post('/start-trial', async (req, res, next) => {
       needsVerification: true,
       email,
       clinic: cleanRow(clinic, [], ['trial_ends_at']),
-      trialEndsAt: endsAt,
-      note: '7-day free trial started — no card required. Check your email for the 6-digit verification code.',
+      note: 'Account created — check your email for the 6-digit verification code, then complete your $500/month subscription to start using Zenvy.',
       sampleDataLoaded,
       codeEmailSent,
     };
@@ -229,10 +230,24 @@ router.post('/start-trial', async (req, res, next) => {
 });
 
 /**
+ * POST /api/public/start-trial — GONE (Pass 11). The free trial has
+ * ended; new clinics subscribe for $500/month first. Kept as a 410
+ * with a plain message so old links, bookmarks and the website's old
+ * #trial hash get an answer instead of a dead end.
+ */
+router.post('/start-trial', (req, res) => {
+  res.status(410).json({
+    ok: false,
+    error: 'The free trial has ended — subscribe for $500/month to start.',
+    subscribeUrl: '/#subscribe',
+  });
+});
+
+/**
  * POST /api/public/verify-email { email, code }
  * Checks the signup code, marks the account verified, sends the
  * welcome + notify emails (best-effort), signs the user in and
- * returns the clinic + trial end date.
+ * returns the clinic.
  */
 router.post('/verify-email', async (req, res, next) => {
   try {
@@ -273,14 +288,14 @@ router.post('/verify-email', async (req, res, next) => {
         );
         sampleDataLoaded = s.rows.length > 0;
       } catch (err) {
-        console.error(`[trial] sample-data check failed for clinic ${clinic.id}: ${err.message}`);
+        console.error(`[signup] sample-data check failed for clinic ${clinic.id}: ${err.message}`);
       }
       try {
         await sendTrialEmails({
           clinic, user: verifiedUser, trialEndsAt: cleanClinic.trial_ends_at, sampleDataLoaded,
         });
       } catch (err) {
-        console.error(`[trial] welcome emails failed after verification for clinic ${clinic.id}: ${err.message}`);
+        console.error(`[signup] welcome emails failed after verification for clinic ${clinic.id}: ${err.message}`);
       }
     }
 
@@ -289,7 +304,6 @@ router.post('/verify-email', async (req, res, next) => {
       ok: true,
       user: cleanRow(verifiedUser),
       clinic: cleanClinic,
-      trialEndsAt: cleanClinic ? cleanClinic.trial_ends_at : null,
     });
   } catch (err) {
     next(err);
@@ -322,7 +336,7 @@ router.post('/resend-code', async (req, res, next) => {
     } catch (err) {
       // Rate limit (429) surfaces; a send failure stays a plain 200.
       if (err instanceof ApiError) throw err;
-      console.error(`[trial] resend-code failed for ${email}: ${err.message}`);
+      console.error(`[signup] resend-code failed for ${email}: ${err.message}`);
       return res.json({
         ...generic,
         codeEmailSent: false,
@@ -354,7 +368,7 @@ router.post('/forgot-password', async (req, res, next) => {
         } catch (err) {
           // Best-effort: a rate limit or send failure never changes
           // the response — the user retries, or contacts Zenvy.
-          console.error(`[trial] reset code failed for ${email}: ${err.message}`);
+          console.error(`[signup] reset code failed for ${email}: ${err.message}`);
         }
         try {
           await audit(query, {
@@ -362,7 +376,7 @@ router.post('/forgot-password', async (req, res, next) => {
             action: 'password-reset-request', detail: { email },
           });
         } catch (err) {
-          console.error(`[trial] audit of reset request failed for ${email}: ${err.message}`);
+          console.error(`[signup] audit of reset request failed for ${email}: ${err.message}`);
         }
       }
     }

@@ -10,7 +10,7 @@
  *     logo + wordmark, gold rule, footer with billing@zenvydigitals.online
  *     + zenvydigitals.online + a "you received this because…" line.
  *   - Every email type renders branded HTML AND a plain-text fallback
- *     carrying the same facts: verification code, reset code, trial end
+ *     carrying the same facts: verification code, reset code, paid welcome
  *     date, $500/month, payment amount + period + next billing date,
  *     digest items + date. Subjects unchanged from Pass 3 / 5 / 8.
  *   - The 6-digit code is prominent, copy-friendly, and the FIRST
@@ -93,34 +93,36 @@ async function main() {
 
   // --- (b) welcome email -------------------------------------------------
   const welcome = renderWelcomeEmail({
-    clinicName: 'Bright Path ABA', name: 'Ana Owner', trialEndsAt: '2026-12-09',
+    clinicName: 'Bright Path ABA', name: 'Ana Owner',
     sampleDataLoaded: true, branding: { name: 'Bright Path ABA', tagline: 'Care that counts', accentColor: '#1a73e8' },
   });
-  check('welcome: subject unchanged from Pass 5', welcome.subject === 'Your Zenvy trial started — Bright Path ABA (7 days free)');
+  check('welcome: subject is the paid welcome (Pass 11)', welcome.subject === 'Welcome to Zenvy — complete your $500/month subscription, Bright Path ABA');
   brandedHtmlChecks('welcome', welcome.html);
-  check('welcome: HTML has the 7-day trial end date', welcome.html.includes('2026-12-09'));
+  check('welcome: HTML has NO trial wording', !/trial/i.test(welcome.html));
+  check('welcome: HTML says complete the $500/month subscription', /Complete your \$500\/month subscription/.test(welcome.html));
   check('welcome: HTML says sample data is already loaded', /Sample data is already loaded/.test(welcome.html));
   check('welcome: HTML carries the $500/month price', welcome.html.includes('$500/month'));
   check('welcome: HTML keeps the clinic white-label line', welcome.html.includes('Bright Path ABA') && welcome.html.includes('Care that counts'));
-  check('welcome: plain text carries the trial end date', welcome.text.includes('2026-12-09'));
+  check('welcome: plain text has NO trial wording', !/trial/i.test(welcome.text));
   check('welcome: plain text carries sample data + price', /Sample data is already loaded/.test(welcome.text) && welcome.text.includes('$500/month'));
   check('welcome: plain text carries the support email', welcome.text.includes(SUPPORT_EMAIL));
 
   const welcomeEmpty = renderWelcomeEmail({
-    clinicName: 'Empty Clinic', name: 'Bo Empty', trialEndsAt: '2026-12-09',
+    clinicName: 'Empty Clinic', name: 'Bo Empty',
     sampleDataLoaded: false, branding: null,
   });
   check('welcome (empty clinic): HTML says the clinic starts empty', /starts empty/.test(welcomeEmpty.html));
   check('welcome (empty clinic): plain text says the clinic starts empty', /starts empty/.test(welcomeEmpty.text));
 
-  // --- (e) new-trial notification to Zenvy -------------------------------
+  // --- (e) new-signup notification to Zenvy ----------------------------
   const notify = renderNotifyEmail({
     clinicName: 'Bright Path ABA', name: 'Ana Owner', email: 'ana@brightpath.example',
-    trialEndsAt: '2026-12-09', startedAt: '2026-12-02T15:00:00.000Z', sampleDataLoaded: true,
+    startedAt: '2026-12-02T15:00:00.000Z', sampleDataLoaded: true,
   });
-  check('notify: subject unchanged from Pass 5', notify.subject === 'New trial started — Bright Path ABA');
+  check('notify: subject is the new-signup subject (Pass 11)', notify.subject === 'New signup — Bright Path ABA');
+  check('notify: subject + body have NO trial wording', !/trial/i.test(notify.subject) && !/trial/i.test(notify.html) && !/trial/i.test(notify.text));
   brandedHtmlChecks('notify', notify.html);
-  for (const fact of ['Bright Path ABA', 'Ana Owner', 'ana@brightpath.example', '2026-12-02T15:00:00.000Z', '2026-12-09']) {
+  for (const fact of ['Bright Path ABA', 'Ana Owner', 'ana@brightpath.example', '2026-12-02T15:00:00.000Z']) {
     check(`notify: HTML carries ${fact}`, notify.html.includes(fact));
     check(`notify: plain text carries ${fact}`, notify.text.includes(fact));
   }
@@ -156,7 +158,7 @@ async function main() {
 
   // --- escaping: user-controlled text never becomes raw HTML -------------
   const evil = renderWelcomeEmail({
-    clinicName: '<script>alert(1)</script>', name: '<b>Bo</b>', trialEndsAt: '2026-12-09',
+    clinicName: '<script>alert(1)</script>', name: '<b>Bo</b>',
     sampleDataLoaded: false, branding: null,
   });
   check('escaping: clinic name is escaped in the welcome HTML', !evil.html.includes('<script>alert(1)</script>') && evil.html.includes('&lt;script&gt;'));

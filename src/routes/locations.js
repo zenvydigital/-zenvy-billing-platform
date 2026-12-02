@@ -24,11 +24,11 @@
 const express = require('express');
 const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toInt, OPEN_AR_SQL } = require('../util');
-const { requireAuth, requireWrite, requireClinicOwner, loadClinic } = require('../middleware');
+const { requireAuth, requireWrite, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 
 const router = express.Router({ mergeParams: true });
-router.use(requireAuth, loadClinic);
+router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 function cleanLocation(l) {
   return cleanRow(l);

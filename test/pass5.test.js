@@ -1,19 +1,23 @@
 'use strict';
 
 /**
- * Pass 5 verification test — public 7-day trial signup + clinic-scoped
- * access + pro auth screens. Runs the real Express app over HTTP against
- * an in-memory Postgres (pg-mem). No live DB, no network, no real data.
+ * Pass 5 verification test — public paid signup (trial removed Pass 11)
+ * + clinic-scoped access + pro auth screens. Runs the real Express app
+ * over HTTP against an in-memory Postgres (pg-mem). No live DB, no
+ * network, no real data.
  *
- * Covers: public signup creates clinic (trial, ends in 7 days) + scoped
- * 'clinic' user + session cookie; duplicate email rejected; validation
- * (bad email, short password, missing clinic name); scoped user sees
- * only their own clinic (403 / empty for others), cannot see Costs &
- * Model, cannot create clinics or use the platform demo loader; BAA gate
- * still blocks real patient entry for a trial clinic until the BAA is
- * recorded (and the trial owner CAN record it); own subscription visible
- * and manageable; clinic-scoped sample data load/remove; rate limit
- * (5/hour per IP); bootstrap/first-run unchanged; normal login works.
+ * Covers: public signup creates clinic (status 'none', NO trial) +
+ * scoped 'clinic' user + session cookie; duplicate email rejected;
+ * validation (bad email, short password, missing clinic name); scoped
+ * user sees only their own clinic (403 / empty for others), cannot see
+ * Costs & Model, cannot create clinics or use the platform demo loader;
+ * BAA gate still blocks real patient entry for a new clinic until the
+ * BAA is recorded (and the clinic owner CAN record it); own
+ * subscription visible and manageable; clinic-scoped sample data
+ * load/remove; rate limit (5/hour per IP); bootstrap/first-run
+ * unchanged; normal login works. Pass 11: the new clinic is gated
+ * from billing screens until activated, so the test activates it
+ * (manual /activate fallback) before the dashboard/patient checks.
  * Pass 5 follow-up: platform-owner clinic delete (DELETE /api/clinics/:id
  * surfaced by the Settings "Delete clinic" button) — empty clinic deleted
  * with its users + audit row; scoped users 403; clinic with billing
@@ -94,8 +98,8 @@ async function main() {
   r = await req('POST', '/api/auth/login', { email: 'owner@zenvydigitals.online', password: 'password123' });
   check('normal platform-owner login still works', r.status === 200 && !!r.setCookie);
 
-  // --- public trial signup ------------------------------------------
-  // Pass 8: signup no longer signs in — the trial user must verify the
+  // --- public paid signup (Pass 11: no trial) -----------------------
+  // Pass 8: signup no longer signs in — the new user must verify the
   // emailed 6-digit code first. Stub Resend (fake key) so the code
   // email is captured and the code can be extracted from its HTML.
   process.env.RESEND_API_KEY = 're_test_key_for_pass5';
@@ -116,12 +120,12 @@ async function main() {
     return m[1];
   }
 
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'trial@brightsteps.com', password: 'password123' },
     null, ip(1));
-  check('public signup creates trial clinic', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
-  check('trial ends in 7 days', r.json.trialEndsAt === d(7) && r.json.clinic.trial_ends_at === d(7));
-  check('clinic is on the $500/mo plan, trialing', r.json.clinic.subscription_status === 'trial' && r.json.clinic.subscription_plan === 'platform-500');
+  check('public signup creates clinic (pay-first, no trial)', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
+  check('new clinic has status none and NO trial end date', r.json.clinic.subscription_status === 'none' && r.json.clinic.trial_ends_at === null && r.json.trialEndsAt === undefined);
+  check('clinic is on the $500/mo plan', r.json.clinic.subscription_plan === 'platform-500');
   check('signup needs email verification and does NOT sign in', r.status === 201 && r.json.needsVerification === true && !r.setCookie);
   check('signup reports the verification code email as sent', r.json.codeEmailSent === true);
   const trialClinicId = r.json.clinic.id;
@@ -129,31 +133,40 @@ async function main() {
   check('signup sent exactly one email (the code) — welcome waits for verification', resendCalls.length === 1);
 
   r = await req('POST', '/api/public/verify-email', { email: 'trial@brightsteps.com', code: trialCode });
-  check('email verification signs the trial user in', r.status === 200 && !!r.setCookie);
+  check('email verification signs the new user in', r.status === 200 && !!r.setCookie);
   check('verification returns the clinic-scoped owner user', r.json.user.role === 'clinic' && r.json.user.clinic_id === trialClinicId);
-  check('verification returns the trial clinic + end date', r.json.clinic.id === trialClinicId && r.json.trialEndsAt === d(7));
+  check('verification returns the new clinic (status none)', r.json.clinic.id === trialClinicId && r.json.clinic.subscription_status === 'none');
   const trialCookie = r.setCookie;
 
   r = await req('GET', '/api/auth/me', undefined, trialCookie);
   check('me works right after verification', r.status === 200 && r.json.user.role === 'clinic' && r.json.user.clinic_id === trialClinicId);
 
-  // --- one trial per email -------------------------------------------
-  r = await req('POST', '/api/public/start-trial',
+  // Pass 11 gate: a status-'none' clinic cannot use billing screens
+  // until it subscribes. The dashboard refuses with 402 first…
+  r = await req('GET', `/api/clinics/${trialClinicId}/dashboard`, undefined, trialCookie);
+  check('unsubscribed clinic is gated from the dashboard (402)', r.status === 402 && /subscribe/i.test(r.json.error || ''));
+  // …then the clinic activates (manual /activate fallback, standing
+  // in for the Paddle webhook) and the rest of the test proceeds.
+  r = await req('POST', `/api/clinics/${trialClinicId}/subscription/activate`, {}, trialCookie);
+  check('clinic activates its $500/month subscription', r.status === 200 && r.json.subscription.status === 'active');
+
+  // --- one signup per email ------------------------------------------
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Other Clinic', name: 'Second Try', email: 'trial@brightsteps.com', password: 'password123' },
     null, ip(2));
   check('duplicate email rejected with a clear message', r.status === 400 && /already exists/.test(r.json.error || ''));
 
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Other Clinic', name: 'Second Try', email: 'owner@zenvydigitals.online', password: 'password123' },
     null, ip(2));
-  check('platform owner email cannot take a trial either', r.status === 400 && /already exists/.test(r.json.error || ''));
+  check('platform owner email cannot sign up again either', r.status === 400 && /already exists/.test(r.json.error || ''));
 
   // --- validation -----------------------------------------------------
-  r = await req('POST', '/api/public/start-trial', { clinicName: 'X', name: 'Y', email: 'not-an-email', password: 'password123' }, null, ip(3));
+  r = await req('POST', '/api/public/start-signup', { clinicName: 'X', name: 'Y', email: 'not-an-email', password: 'password123' }, null, ip(3));
   check('bad email rejected', r.status === 400 && /email/i.test(r.json.error || ''));
-  r = await req('POST', '/api/public/start-trial', { clinicName: 'X', name: 'Y', email: 'ok@example.com', password: 'short' }, null, ip(3));
+  r = await req('POST', '/api/public/start-signup', { clinicName: 'X', name: 'Y', email: 'ok@example.com', password: 'short' }, null, ip(3));
   check('short password rejected', r.status === 400 && /8 characters/.test(r.json.error || ''));
-  r = await req('POST', '/api/public/start-trial', { name: 'Y', email: 'ok2@example.com', password: 'password123' }, null, ip(3));
+  r = await req('POST', '/api/public/start-signup', { name: 'Y', email: 'ok2@example.com', password: 'password123' }, null, ip(3));
   check('missing clinic name rejected', r.status === 400 && /Clinic name/.test(r.json.error || ''));
 
   // --- a second clinic, owned by the platform owner -------------------
@@ -179,21 +192,24 @@ async function main() {
   r = await req('GET', `/api/clinics/${trialClinicId}/dashboard`, undefined, ownerCookie);
   check('platform owner still reads any dashboard', r.status === 200);
 
-  // --- BAA gate still holds for a trial clinic ------------------------
+  // --- BAA gate still holds for a new clinic --------------------------
   r = await req('POST', `/api/clinics/${trialClinicId}/patients`, { initials: 'J.D.', payer: 'BCBS', member_id: 'M-9' }, trialCookie);
-  check('BAA gate blocks real patient entry for a trial clinic', r.status === 403 && /BAA/.test(r.json.error || ''));
+  check('BAA gate blocks real patient entry for a new clinic', r.status === 403 && /BAA/.test(r.json.error || ''));
   r = await req('PATCH', `/api/clinics/${trialClinicId}`, { baa_signed: true }, trialCookie);
-  check('trial owner CAN record their own clinic BAA', r.status === 200 && r.json.clinic.baa_signed === true);
+  check('clinic owner CAN record their own clinic BAA', r.status === 200 && r.json.clinic.baa_signed === true);
   r = await req('POST', `/api/clinics/${trialClinicId}/patients`, { initials: 'J.D.', payer: 'BCBS', member_id: 'M-9' }, trialCookie);
   check('patient entry works once the BAA is recorded', r.status === 201);
 
   // --- own subscription visible + manageable ---------------------------
   r = await req('GET', `/api/clinics/${trialClinicId}/subscription`, undefined, trialCookie);
-  check('trial user sees own subscription (trial, ends in 7 days)', r.status === 200 && r.json.subscription.status === 'trial' && r.json.subscription.trialEndsAt === d(7));
+  check('clinic user sees own subscription (active, $500/mo)', r.status === 200 && r.json.subscription.status === 'active' && r.json.subscription.priceMonthly === 500 && r.json.subscription.autoRenew === true);
   r = await req('POST', `/api/clinics/${trialClinicId}/subscription/pause`, {}, trialCookie);
-  check('trial owner can pause their own subscription', r.status === 200 && r.json.subscription.status === 'paused');
+  check('clinic owner can pause their own subscription', r.status === 200 && r.json.subscription.status === 'paused');
   r = await req('POST', `/api/clinics/${trialClinicId}/subscription/resume`, {}, trialCookie);
-  check('trial owner can resume their own subscription', r.status === 200 && r.json.subscription.status === 'trial');
+  check('clinic owner can resume their own subscription', r.status === 200 && r.json.subscription.status === 'active');
+  // Pass 11: starting a trial is gone (410) — even for an active clinic.
+  r = await req('POST', `/api/clinics/${trialClinicId}/subscription/trial`, {}, trialCookie);
+  check('POST /subscription/trial is gone (410)', r.status === 410 && /Free trial has ended/.test(r.json.error || ''));
 
   // --- clinic-scoped sample data --------------------------------------
   r = await req('POST', `/api/clinics/${trialClinicId}/demo/load`, {}, trialCookie);
@@ -211,26 +227,26 @@ async function main() {
 
   // --- rate limit: 5/hour per IP --------------------------------------
   for (let i = 0; i < 5; i += 1) {
-    r = await req('POST', '/api/public/start-trial', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
+    r = await req('POST', '/api/public/start-signup', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
     check(`rate-limit attempt ${i + 1} counted, not blocked`, r.status === 400);
   }
-  r = await req('POST', '/api/public/start-trial', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
+  r = await req('POST', '/api/public/start-signup', { clinicName: '', name: '', email: '', password: '' }, null, ip(9));
   check('6th attempt in an hour is rate-limited', r.status === 429);
 
   // --- audit trail -----------------------------------------------------
   r = await req('GET', `/api/clinics/${trialClinicId}/audit?limit=500`, undefined, ownerCookie);
   const actions = new Set((r.json.audit || []).map((e) => e.action));
-  check('audit log records public trial signup', r.status === 200 && actions.has('trial-start'));
+  check('audit log records public signup', r.status === 200 && actions.has('signup'));
 
   // --- delete clinic (Pass 5 follow-up: Settings button surfaces DELETE /api/clinics/:id) ---
-  r = await req('POST', '/api/public/start-trial',
+  r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Delete Me Clinic', name: 'Temp Owner', email: 'deleteme@example.com', password: 'password123' },
     null, ip(20));
-  check('empty trial clinic created for the delete test', r.status === 201);
+  check('empty clinic created for the delete test', r.status === 201);
   const deleteClinicId = r.json.clinic.id;
   const deleteCode = codeFor('deleteme@example.com');
   r = await req('POST', '/api/public/verify-email', { email: 'deleteme@example.com', code: deleteCode });
-  check('delete-test trial user verified + signed in', r.status === 200 && !!r.setCookie);
+  check('delete-test user verified + signed in', r.status === 200 && !!r.setCookie);
   const deleteUserCookie = r.setCookie;
 
   r = await req('DELETE', `/api/clinics/${deleteClinicId}`, undefined, trialCookie);

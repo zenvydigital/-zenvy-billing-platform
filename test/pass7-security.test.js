@@ -11,7 +11,7 @@
  *      no-update/no-truncate trigger still present (005_pass4.sql);
  *      session cookie flags (httpOnly, secure in production, sameSite
  *      lax, 12h maxAge) in src/auth.js; JSON body limit 2mb in
- *      src/app.js; public trial signup rate limit still present
+ *      src/app.js; public signup rate limit still present
  *      (src/routes/public.js, 5/hour/IP); BAA gate still hard
  *      (patients.js + csv.js import); credential encryption uses the
  *      ONE env var CREDENTIALS_ENCRYPTION_KEY (no second key name);
@@ -214,9 +214,9 @@ async function main() {
   check('vendor-credentials route fails closed without an encryption key (503, stores nothing)',
     vcSrc.includes('503') && vcSrc.includes('Credential encryption is not configured'));
   const publicSrc = read('src/routes/public.js');
-  check('public trial signup rate limit still exists (5/hour per IP, src/routes/public.js)',
+  check('public signup rate limit still exists (5/hour per IP, src/routes/public.js)',
     publicSrc.includes('RATE_LIMIT_MAX = 5') && publicSrc.includes('RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000')
-    && publicSrc.includes('Too many trial signups'));
+    && publicSrc.includes('Too many signups'));
   const patientsSrc = read('src/routes/patients.js');
   check('BAA gate still hard in patients.js (requireBaa, 403 without a signed BAA)',
     patientsSrc.includes('function requireBaa') && patientsSrc.includes('has not signed the BAA')

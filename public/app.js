@@ -5,7 +5,7 @@ const $ = (s) => document.querySelector(s);
 const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {} };
 
 const TABS = [
-  ['dashboard', 'Dashboard'], ['patients', 'Patients'], ['referrals', 'Referrals'],
+  ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
   ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
   ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
   ['sessions', 'Sessions'], ['claims', 'Claims'], ['denials', 'Denials'],
@@ -105,7 +105,7 @@ function pillFor(status) {
 
 function isOwner() { return state.user && state.user.role === 'owner'; }
 function isZenvyOwner() { return state.user && state.user.role === 'owner' && state.user.clinic_id === null; }
-/** Owns a clinic: platform owner, clinic-scoped owner, or trial clinic owner. */
+/** Owns a clinic: platform owner, clinic-scoped owner, or clinic owner. */
 function isClinicOwner() { return state.user && (state.user.role === 'owner' || state.user.role === 'clinic'); }
 function canWrite() { return state.user && state.user.role !== 'viewer'; }
 
@@ -113,14 +113,15 @@ function canWrite() { return state.user && state.user.role !== 'viewer'; }
 
 async function boot() {
   try {
-    // A signed-in user landing on #trial goes straight to the app.
+    // A signed-in user landing on #subscribe goes straight to the app.
     try {
       const me = await get('/api/auth/me');
       state.user = me.user;
-      if (location.hash === '#trial') history.replaceState(null, '', location.pathname);
+      if (location.hash === '#subscribe' || location.hash === '#trial') history.replaceState(null, '', location.pathname);
       return showApp();
     } catch { /* not signed in — fall through to the public views */ }
-    if (location.hash === '#trial') return showTrial();
+    if (location.hash === '#subscribe') return showSubscribe();
+    if (location.hash === '#trial') return showSubscribe('The free trial has ended — subscribe for $500/month to start.');
     const s = await get('/api/auth/status');
     if (!s.usersExist) return showSetup();
     return showLogin();
@@ -131,7 +132,8 @@ async function boot() {
 
 window.addEventListener('hashchange', () => {
   if (state.user) return; // signed in — the app owns the screen
-  if (location.hash === '#trial') showTrial();
+  if (location.hash === '#subscribe') showSubscribe();
+  else if (location.hash === '#trial') showSubscribe('The free trial has ended — subscribe for $500/month to start.');
   else showLogin();
 });
 
@@ -160,13 +162,13 @@ function showLogin() {
         <p>Zenvy Billing Platform tracks authorizations before they expire, scrubs every claim before it goes out, and chases denials oldest-first — so the money your clinic already earned actually arrives.</p>
         <ul class="showcase-list">
           <li><strong>$500/month</strong> per clinic — month-to-month, cancel any time</li>
-          <li><strong>7-day free trial</strong> — no card required</li>
+          <li><strong>Pay first to start</strong> — subscribe and your clinic is live the moment payment is confirmed</li>
           <li>Authorizations with 30 / 14 / 7-day expiry alerts</li>
           <li>Automatic claim scrubbing — a failed scrub blocks the submit</li>
           <li>Denials &amp; appeals with deadlines, AR follow-up oldest-first</li>
         </ul>
         <p class="muted">Built by a billing company, not a software company. Your data is yours — export it any time.</p>
-        <div class="btnrow"><a class="btn" href="#trial">Start free trial</a></div>
+        <div class="btnrow"><a class="btn" href="#subscribe">Subscribe — $500/month</a></div>
       </div>
       <div class="card auth-form">
         <h2>Sign in</h2>
@@ -178,44 +180,45 @@ function showLogin() {
           <button class="btn" type="submit">Sign in</button>
         </form>
         <p class="muted"><a href="#" data-action="goto-forgot">Forgot password?</a></p>
-        <p class="muted">No account yet? <a href="#trial">Start your 7-day free trial</a> — $500/month after that, cancel any time.</p>
+        <p class="muted">No account yet? <a href="#subscribe">Subscribe — $500/month</a>, pay first to start, cancel any time.</p>
       </div>
     </div>`;
 }
 
-/** Public trial signup — no login required. Linked from the website's Subscribe button. */
-function showTrial() {
+/** Public paid signup — no login required. Linked from the website's Subscribe button. */
+function showSubscribe(notice) {
   $('#authView').innerHTML = `
     <div class="auth-split">
       <div class="card showcase">
-        <span class="pill ok">7-day free trial — no card</span>
-        <h2>Try the whole platform free for 7 days.</h2>
+        <span class="pill ok">Subscribe — $500/month</span>
+        <h2>Your clinic, live from the first payment.</h2>
         <p>Your own clinic workspace, from the first minute: add patients (initials only), track authorizations, create claims, watch the scrubber catch mistakes before a payer does.</p>
         <ul class="showcase-list">
-          <li><strong>$500/month</strong> per clinic after the trial — month-to-month</li>
+          <li><strong>$500/month</strong> per clinic — month-to-month, cancel any time</li>
           <li>Load sample data with one click to see it working, then remove it</li>
           <li>Real patient data stays blocked until your BAA is signed</li>
           <li>Free onboarding and data-import help from the Zenvy team</li>
         </ul>
-        <p class="muted">One trial per email. Questions? billing@zenvydigitals.online</p>
+        <p class="muted">One account per email. Questions? billing@zenvydigitals.online</p>
       </div>
       <div class="card auth-form">
-        <h2>Start your free trial</h2>
-        <p>Your clinic is ready the moment you verify your email — we send a 6-digit code to your work email, you enter it, and you are in. No waiting, no sales call.</p>
-        <form class="grid" data-form="trial">
+        ${notice ? `<p class="err-text">${esc(notice)}</p>` : ''}
+        <h2>Subscribe — $500/month</h2>
+        <p>Your clinic is ready the moment you verify your email — we send a 6-digit code to your work email, you enter it, then you subscribe on the Subscribe page and pay through Paddle. No waiting, no sales call.</p>
+        <form class="grid" data-form="subscribe">
           <label>Clinic name<input name="clinicName" required placeholder="e.g. Bright Steps ABA"></label>
           <label>Your name<input name="name" required></label>
           <label>Work email<input name="email" type="email" required></label>
           <label>Password (8+ characters)<input name="password" type="password" minlength="8" required></label>
-          <button class="btn" type="submit">Start 7-day free trial</button>
+          <button class="btn" type="submit">Create my account</button>
         </form>
         <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
-        <p class="muted">By starting your trial you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
+        <p class="muted">By subscribing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
       </div>
     </div>`;
 }
 
-/** Email verification — shown after trial signup, or after a login that
+/** Email verification — shown after paid signup, or after a login that
  *  reports the account is unverified. The 6-digit code expires in 30
  *  minutes; "resend code" issues a fresh one (max 5 per hour). */
 function showVerifyCode(email, opts) {
@@ -225,7 +228,7 @@ function showVerifyCode(email, opts) {
       <div class="card showcase">
         <span class="pill ok">Check your email</span>
         <h2>Enter the 6-digit code.</h2>
-        <p>We sent a code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Enter it below to activate your account and start your trial.</p>
+        <p>We sent a code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Enter it below to activate your account.</p>
         <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
       </div>
       <div class="card auth-form">
@@ -235,10 +238,10 @@ function showVerifyCode(email, opts) {
         <form class="grid" data-form="verify-code">
           <input type="hidden" name="email" value="${esc(email)}">
           <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
-          <button class="btn" type="submit">Verify and start trial</button>
+          <button class="btn" type="submit">Verify my account</button>
         </form>
         <p class="muted">Did not get a code? <a href="#" data-action="resend-code" data-email="${esc(email)}">Send a new code</a></p>
-        <p class="muted">Wrong email? <a href="#trial">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
+        <p class="muted">Wrong email? <a href="#subscribe">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
       </div>
     </div>`;
 }
@@ -301,6 +304,18 @@ async function showApp() {
   sel.innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
   state.clinicId = state.user.clinic_id || (clinics[0] && clinics[0].id);
   if (state.clinicId) sel.value = String(state.clinicId);
+  // A clinic that has not subscribed yet (status 'none', or a legacy
+  // trial that has ended) lands on the Subscribe tab — the billing
+  // screens are gated server-side until the $500/month subscription
+  // is active. The platform owner keeps the dashboard.
+  if (!isZenvyOwner() && state.clinicId) {
+    const sel2 = clinics.find((c) => c.id === state.clinicId);
+    if (sel2) {
+      const today = new Date().toISOString().slice(0, 10);
+      const trialLive = sel2.subscription_status === 'trial' && sel2.trial_ends_at && String(sel2.trial_ends_at).slice(0, 10) >= today;
+      if (sel2.subscription_status !== 'active' && !trialLive) state.tab = 'subscribe';
+    }
+  }
   sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; applyBranding(); renderTab(); };
   await applyBranding();
   renderTabs();
@@ -363,6 +378,13 @@ async function renderTab() {
     const fn = TAB_RENDER[state.tab] || renderDashboard;
     el.innerHTML = await fn();
   } catch (e) {
+    // 402 = subscription gate: this clinic has not subscribed (or its
+    // legacy trial ended). Send them to the Subscribe tab instead of a
+    // dead error card — the server already refused the data.
+    if (e.status === 402 && state.tab !== 'subscribe') {
+      state.tab = 'subscribe';
+      return renderTab();
+    }
     el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
   }
 }
@@ -421,9 +443,6 @@ async function renderDashboard() {
   const d = dash.dashboard;
   const c = clinic();
   const b = state.branding;
-  const trialDaysLeft = c.subscription_status === 'trial' && c.trial_ends_at
-    ? Math.max(0, Math.round((new Date(c.trial_ends_at + 'T00:00:00Z').getTime() - new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime()) / 86400000))
-    : null;
   const steps = [
     { label: 'Sign the BAA — real patient data stays blocked until then', done: !!c.baa_signed },
     { label: 'Add your first patient (initials only)', done: d.activePatients > 0 },
@@ -431,20 +450,8 @@ async function renderDashboard() {
     { label: 'Create your first claim — the scrubber checks it before submit', done: d.totalClaims > 0 },
     { label: 'See money recovered on this dashboard', done: d.recoveredThisMonth > 0 },
   ];
-  const showChecklist = c.subscription_status === 'trial' || steps.some((s) => !s.done);
+  const showChecklist = steps.some((s) => !s.done);
   return `
-  ${trialDaysLeft !== null ? `
-  <div class="card trial-banner">
-    <div class="trial-copy">
-      <span class="trial-eyebrow">Free trial</span>
-      <h2>Your free trial — ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'} left</h2>
-      <p>Everything below is live for your clinic. When the trial ends, activate for $500/month — month-to-month, cancel any time. Trial ends ${esc(c.trial_ends_at)}.</p>
-    </div>
-    <div class="trial-action">
-      <div class="trial-days"><span class="trial-days-n">${trialDaysLeft}</span><span class="trial-days-l">day${trialDaysLeft === 1 ? '' : 's'} left</span></div>
-      <button class="btn gold" data-action="goto-subscribe">Activate — $500/month</button>
-    </div>
-  </div>` : ''}
   ${showChecklist ? `
   <div class="card">
     <h2>Quick-Start checklist</h2>
@@ -897,7 +904,7 @@ async function renderSettings() {
   ${isClinicOwner() ? `
   <div class="card">
     <h2>Subscription</h2>
-    <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)} · Trial ends: ${esc(c.trial_ends_at || '—')}</p>
+    <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)}${c.trial_ends_at ? ` · Trial ends: ${esc(c.trial_ends_at)}` : ''}</p>
     <div class="btnrow"><button class="btn ghost" data-action="goto-subscribe">Manage subscription</button></div>
   </div>` : ''}
   ${brandingSection}
@@ -1040,12 +1047,12 @@ async function renderSubscribe() {
   const checkoutReady = cfg.paddle.configured && cfg.paddle.clientToken;
   const actions = [];
   if (s.status === 'none' || s.status === 'cancelled') {
-    actions.push(`<button class="btn" data-action="sub-trial">Start 7-day free trial (no card)</button>`);
-    if (checkoutReady) actions.push(`<button class="btn ghost" data-action="sub-activate">Subscribe now — $500/month</button>`);
+    if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Subscribe — $500/month</button>`);
   }
   if (s.status === 'trial') {
+    // LEGACY trial only — the clinic keeps access until trialEndsAt,
+    // then must subscribe like everyone else. No new trial can start.
     if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Activate — $500/month</button>`);
-    actions.push(`<button class="btn ghost" data-action="sub-pause">Pause trial</button>`);
     actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel</button>`);
   }
   if (s.status === 'active') {
@@ -1063,13 +1070,13 @@ async function renderSubscribe() {
       <div><span class="price">$${s.priceMonthly}</span><span class="per">/month</span></div>
       <div class="price-note">${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</div>
     </div>
-    <p>${cfg.paddle.configured
+    <p>${s.status === 'none' ? 'Your account is created — <strong>pay $500/month to start using Zenvy</strong>. Your subscription starts the moment Paddle confirms your payment.' : ''}${cfg.paddle.configured
       ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
-      : '<strong>Online checkout is being set up</strong> — the Activate button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
+      : '<strong>Online checkout is being set up</strong> — the Subscribe button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
     <h3>Billing</h3>
     <ul class="sub-facts">
       <li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>
-      <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}${s.status === 'trial' ? ' Your first $500 payment is taken when the trial ends unless you cancel.' : ''}</li>
+      <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}</li>
       <li><strong>Next billing date:</strong> ${s.nextBillingDate ? esc(s.nextBillingDate) : '—'}</li>
       <li><strong>Payment method:</strong> ${s.paymentMethodLast4 ? `Card ending in ${esc(s.paymentMethodLast4)} (charged by Paddle)` : 'No card on file — add one at checkout, or see the Paddle customer portal.'}</li>
     </ul>
@@ -1089,7 +1096,7 @@ async function renderSubscribe() {
     <p>One $240 paid claim covers almost half a month. Most clinics recover the $500 from a single overturned denial — if it does not recover more than it costs, you walk away. That is the deal.</p>
     <h3>Honest answers</h3>
     <ul>
-      <li><strong>Trial:</strong> 7 days, no card. Try it with sample data first.</li>
+      <li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>
       <li><strong>Contract:</strong> none — month-to-month, cancel any time.</li>
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
@@ -1167,7 +1174,7 @@ async function renderCosts() {
   return `
   <div class="card">
     <h2>Costs &amp; Model <span class="pill">Zenvy owner only — clinics never see this page</span></h2>
-    <p>What the platform costs to run, and what it earns. Price: <strong>$${costs.priceMonthly}/month per clinic</strong>, ${costs.trialDays}-day free trial, no card.</p>
+    <p>What the platform costs to run, and what it earns. Price: <strong>$${costs.priceMonthly}/month per clinic</strong> — new clinics pay first, no free trial.</p>
     <table><thead><tr><th>Cost</th><th>Per month</th></tr></thead>
     <tbody>${costs.monthlyCosts.map((c) => `<tr><td>${esc(c.item)}</td><td>${esc(c.cost)}</td></tr>`).join('')}</tbody></table>
     <h3>Profit</h3>
@@ -1281,6 +1288,7 @@ const TAB_RENDER = {
   // their references must resolve at CALL time, not at this map's eval
   // time (a bare reference here throws ReferenceError and kills the app).
   'batch-eligibility': (...a) => renderBatchEligibility(...a),
+  agent: (...a) => renderAgent(...a),
   credentialing: (...a) => renderCredentialing(...a),
   authorizations: renderAuthorizations,
   sessions: renderSessions, claims: renderClaims, denials: renderDenials,
@@ -1362,25 +1370,25 @@ document.addEventListener('submit', async (e) => {
         throw err;
       }
     }
-    if (kind === 'trial') {
-      const r = await post('/api/public/start-trial', data);
+    if (kind === 'subscribe') {
+      const r = await post('/api/public/start-signup', data);
       if (r.needsVerification) {
         // The account exists but stays inactive until the emailed code
         // is entered — never sign them in before verification.
         history.replaceState(null, '', location.pathname);
-        toast('Trial created — check your email for the 6-digit code.');
+        toast('Account created — check your email for the 6-digit code.');
         return showVerifyCode(r.email, { codeEmailSent: r.codeEmailSent, emailError: r.emailError });
       }
       state.user = r.user;
       history.replaceState(null, '', location.pathname);
-      toast(`Trial started — your clinic is ready. Free until ${r.trialEndsAt}.`);
+      toast('Account created — complete your $500/month subscription to start.');
       return showApp();
     }
     if (kind === 'verify-code') {
       const r = await post('/api/public/verify-email', { email: data.email, code: data.code });
       state.user = r.user;
       history.replaceState(null, '', location.pathname);
-      toast('Email verified — welcome to Zenvy. Your 7-day trial has started.');
+      toast('Email verified — welcome to Zenvy. Complete your $500/month subscription on the Subscribe page to start.');
       return showApp();
     }
     if (kind === 'forgot-password') {
@@ -1709,9 +1717,6 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Remove all sample data from this clinic? Your real data stays.')) return;
       await post(`/api/clinics/${cid()}/demo/remove`, {});
       toast('Sample data removed.');
-    } else if (action === 'sub-trial') {
-      const r = await post(`/api/clinics/${cid()}/subscription/trial`, {});
-      toast(`Trial started — ends ${r.subscription.trialEndsAt}. No card required.`);
     } else if (action === 'sub-activate') {
       // Opens Paddle checkout ($500/month). Activation comes from the Paddle
       // webhook once payment succeeds — this never marks a clinic active
