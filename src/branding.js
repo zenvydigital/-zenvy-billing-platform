@@ -11,11 +11,17 @@
  *   brandingFor(clinicRow) — maps a clinics table row (snake_case
  *     columns) to the public branding shape the API returns and the
  *     frontend renders:
- *       { name, tagline, accentColor, hasLogo, logoDataUrl }
- *     tagline / accentColor / logoDataUrl are null when unset; hasLogo
- *     is false when no logo is stored. The logo data URL itself is only
- *     ever handed to the owning clinic (the GET /branding endpoint is
- *     clinic-scoped via loadClinic) — never to another clinic.
+ *       { name, tagline, accentColor, hasLogo, logoDataUrl,
+ *         themePreset, themeSidebar, themeAccent, themeMode,
+ *         hasCover, coverDataUrl, theme, themes }
+ *     tagline / accentColor / logoDataUrl / coverDataUrl are null when
+ *     unset; hasLogo / hasCover are false when nothing is stored.
+ *     themePreset defaults to 'zenvy'; themeSidebar / themeAccent /
+ *     themeMode are null until the clinic sets a custom theme. theme
+ *     is the fully resolved theme (see src/themes.js) and themes is
+ *     the picker list. The logo / cover data URLs are only ever handed
+ *     to the owning clinic (the GET /branding endpoint is clinic-scoped
+ *     via loadClinic) — never to another clinic.
  *   poweredByLine() — the exact credit string, "Powered by Zenvy
  *     Digitals".
  *
@@ -33,19 +39,38 @@
  *     is not faked.
  */
 
+const { THEME_PRESETS, resolveTheme } = require('./themes');
+
 const POWERED_BY = 'Powered by Zenvy Digitals';
 
 function brandingFor(clinicRow) {
   if (!clinicRow) {
-    return { name: '', tagline: null, accentColor: null, hasLogo: false, logoDataUrl: null };
+    return {
+      name: '', tagline: null, accentColor: null, hasLogo: false, logoDataUrl: null,
+      themePreset: 'zenvy', themeSidebar: null, themeAccent: null, themeMode: null,
+      hasCover: false, coverDataUrl: null, theme: resolveTheme({}), themes: THEME_PRESETS,
+    };
   }
   const logoDataUrl = clinicRow.logo_data || null;
+  const coverDataUrl = clinicRow.cover_data || null;
+  const themePreset = clinicRow.theme_preset || 'zenvy';
+  const themeSidebar = clinicRow.theme_sidebar || null;
+  const themeAccent = clinicRow.theme_accent || null;
+  const themeMode = clinicRow.theme_mode || null;
   return {
     name: clinicRow.name || '',
     tagline: clinicRow.tagline || null,
     accentColor: clinicRow.accent_color || null,
     hasLogo: logoDataUrl !== null,
     logoDataUrl,
+    themePreset,
+    themeSidebar,
+    themeAccent,
+    themeMode,
+    hasCover: coverDataUrl !== null,
+    coverDataUrl,
+    theme: resolveTheme({ preset: themePreset, sidebar: themeSidebar, accent: themeAccent, mode: themeMode }),
+    themes: THEME_PRESETS,
   };
 }
 

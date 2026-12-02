@@ -29,8 +29,73 @@
  * clinic is signing in, so per-clinic login branding is not faked.
  */
 
-const BRAND_MAX_LOGO_BYTES = 200 * 1024; // 200KB decoded — must match the server cap
+const BRAND_MAX_LOGO_BYTES = 500 * 1024; // 500KB decoded — must match the server cap (Pass 13)
+const BRAND_MAX_COVER_BYTES = 1024 * 1024; // 1MB decoded — cover photo cap (Pass 13)
 const BRAND_DEFAULT_ACCENT = '#1a73e8';
+
+/** Appearance & theme card (Pass 13): theme presets + manual custom
+ *  colours + cover photo upload. Rendered inside Settings next to the
+ *  branding card. Only the clinic owner can change it; other roles
+ *  see which theme is active. */
+function appearanceHtml(branding, canEdit) {
+  const themes = Array.isArray(branding.themes) ? branding.themes : [];
+  const preset = branding.themePreset || 'zenvy';
+  const customSide = branding.themeSidebar || '#0b1f3a';
+  const customAccent = branding.themeAccent || '#c9a227';
+  const customMode = branding.themeMode || 'light';
+  const presetCards = themes.length === 0
+    ? '<p class="muted">Theme options are loading with the next update.</p>'
+    : `<div class="preset-grid">${themes.map((t) => `
+      <button type="button" class="preset-card ${preset === t.id ? 'active' : ''}" data-action="brand-theme-preset" data-preset="${esc(t.id)}" ${canEdit ? '' : 'disabled'}>
+        <span class="prev" style="background:${esc(t.sidebar)}">
+          <span class="mini-side" style="background:${esc(t.accent)}"></span>
+          <span class="mini-lines"><i></i><i></i><i></i></span>
+        </span>
+        <span class="pname">${esc(t.name)}${preset === t.id ? ' ✓' : ''}</span>
+        <span class="pnote">${t.id === 'custom' ? 'Pick your own colours' : (t.mode === 'dark' ? 'Dark mode' : 'Light mode')}</span>
+      </button>`).join('')}</div>`;
+  return `
+  <div class="card">
+    <h2>Appearance &amp; theme</h2>
+    <p>Choose how the app looks for your clinic. The theme applies to everyone in your clinic and stays until you change it. Your clinic logo and cover photo appear at the top of the dashboard.</p>
+    ${presetCards}
+    ${canEdit ? `
+    <div id="customThemeBox" class="${preset === 'custom' ? '' : 'hidden'}" style="margin-top: 16px;">
+      <h3 style="margin-top: 0;">Manual colours</h3>
+      <p class="muted">Pick your own sidebar colour, accent colour and light or dark mode.</p>
+      <form class="grid" data-form="theme-custom">
+        <label>Sidebar colour
+          <span style="display: flex; align-items: center; gap: 8px;">
+            <input type="color" name="themeSidebar" value="${esc(customSide)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
+            <code>${esc(customSide)}</code>
+          </span>
+        </label>
+        <label>Accent colour
+          <span style="display: flex; align-items: center; gap: 8px;">
+            <input type="color" name="themeAccent" value="${esc(customAccent)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
+            <code>${esc(customAccent)}</code>
+          </span>
+        </label>
+        <label>Mode
+          <select name="themeMode">
+            <option value="light" ${customMode === 'light' ? 'selected' : ''}>Light</option>
+            <option value="dark" ${customMode === 'dark' ? 'selected' : ''}>Dark</option>
+          </select>
+        </label>
+        <span></span><span></span>
+        <button class="btn" type="submit">Save custom theme</button>
+      </form>
+    </div>
+    <h3 style="margin-top: 18px;">Cover photo</h3>
+    ${branding.hasCover ? `
+    <img class="cover-preview" src="${esc(branding.coverDataUrl)}" alt="Clinic cover photo">
+    <div class="btnrow"><button class="btn danger small" data-action="brand-remove-cover">Remove cover photo</button></div>` : '<p class="muted">No cover photo yet — it appears as the banner at the top of your dashboard.</p>'}
+    <label>Upload a cover photo (PNG or JPEG, max 1MB)
+      <input type="file" data-input="brand-cover-file" accept="image/png,image/jpeg">
+    </label>
+    <p class="muted">The cover photo is stored in the database (not as a file), so it survives app updates and deploys.</p>` : '<p>Only the clinic owner can change the appearance.</p>'}
+  </div>`;
+}
 
 async function renderBranding() {
   const { branding } = await get(`/api/clinics/${cid()}/branding`);
@@ -70,13 +135,14 @@ async function renderBranding() {
       ${branding.hasLogo ? `
       <p><img src="${esc(branding.logoDataUrl)}" alt="Current clinic logo" style="max-height: 96px; max-width: 320px; object-fit: contain; border: 1px solid #e0e0e0; padding: 8px; background: #fff;"></p>
       <div class="btnrow"><button class="btn danger small" data-action="brand-remove-logo">Remove logo</button></div>` : '<p class="muted">No logo yet — upload one below.</p>'}
-      <label>Upload a logo (PNG or JPEG, max 200KB)
+      <label>Upload a logo (PNG or JPEG, max 500KB)
         <input type="file" data-input="brand-logo-file" accept="image/png,image/jpeg">
       </label>
       <p class="muted">The logo is stored in the database (not as a file), so it survives app updates and deploys.</p>
     </div>` : '<p>Only the clinic owner can change branding.</p>'}
     <p class="muted" style="text-align: center; margin-bottom: 0;">Powered by Zenvy Digitals</p>
-  </div>`;
+  </div>
+  ${appearanceHtml(branding, canEdit)}`;
 
   const view = document.querySelector('#view');
   if (view) {
@@ -111,7 +177,23 @@ function wireBranding(root) {
 
   root.addEventListener('submit', async (e) => {
     const form = e.target;
-    if (!form.dataset || form.dataset.form !== 'branding') return;
+    if (!form.dataset) return;
+    if (form.dataset.form === 'theme-custom') {
+      e.preventDefault();
+      const data = {};
+      for (const el of new FormData(form).entries()) data[el[0]] = el[1];
+      try {
+        const name = (state.branding && state.branding.name) || '';
+        await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode });
+        toast('Custom theme saved.');
+        await applyBranding();
+        renderTab();
+      } catch (err) {
+        toast(err.message, true);
+      }
+      return;
+    }
+    if (form.dataset.form !== 'branding') return;
     e.preventDefault();
     const data = {};
     for (const el of new FormData(form).entries()) data[el[0]] = el[1];
@@ -137,7 +219,7 @@ function wireBranding(root) {
       return;
     }
     if (file.size > BRAND_MAX_LOGO_BYTES) {
-      toast('Logo must be 200KB or smaller — please use a smaller image.', true);
+      toast('Logo must be 500KB or smaller — please use a smaller image.', true);
       input.value = '';
       return;
     }
@@ -150,6 +232,40 @@ function wireBranding(root) {
       });
       await post(`/api/clinics/${cid()}/branding/logo`, { logoDataUrl: dataUrl });
       toast('Logo uploaded.');
+      renderTab();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    input.value = '';
+  });
+
+  root.addEventListener('change', async (e) => {
+    const input = e.target;
+    if (!input.dataset || input.dataset.input !== 'brand-cover-file') return;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    // Client-side pre-check (the server validates again: prefix, magic
+    // bytes and the 1MB cap — never trust the client alone).
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      toast('Cover photo must be a PNG or JPEG image.', true);
+      input.value = '';
+      return;
+    }
+    if (file.size > BRAND_MAX_COVER_BYTES) {
+      toast('Cover photo must be 1MB or smaller — please use a smaller image.', true);
+      input.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('Could not read that file.'));
+        fr.readAsDataURL(file);
+      });
+      await post(`/api/clinics/${cid()}/branding/cover`, { coverDataUrl: dataUrl });
+      toast('Cover photo uploaded.');
+      await applyBranding();
       renderTab();
     } catch (err) {
       toast(err.message, true);
@@ -172,6 +288,19 @@ function wireBranding(root) {
         const name = form ? form.elements.name.value : '';
         await patch(`/api/clinics/${cid()}/branding`, { name, accentColor: null });
         toast('Accent colour cleared.');
+        renderTab();
+      } else if (action === 'brand-theme-preset') {
+        const preset = btn.dataset.preset;
+        const name = (state.branding && state.branding.name) || '';
+        await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset });
+        toast('Theme updated.');
+        await applyBranding();
+        renderTab();
+      } else if (action === 'brand-remove-cover') {
+        if (!confirm('Remove the cover photo?')) return;
+        await del(`/api/clinics/${cid()}/branding/cover`);
+        toast('Cover photo removed.');
+        await applyBranding();
         renderTab();
       }
     } catch (err) {

@@ -19,7 +19,49 @@ const TABS = [
   ['integrations', 'Integrations'], ['connections', 'My Connections'], ['portal', 'Clinic Portal'],
 ];
 
-const CPTS = ['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158'];
+/* Pass 13 — inline SVG line icons, one per nav tab (no emoji, no
+   external icon font — the app must work offline). Each icon is a
+   24x24 line drawing stroked with currentColor. */
+const ICONS = {
+  dashboard: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  agent: '<rect x="6" y="9" width="12" height="10" rx="2"/><path d="M12 9V5"/><circle cx="12" cy="4" r="1"/><circle cx="9.5" cy="13.5" r="1"/><circle cx="14.5" cy="13.5" r="1"/><path d="M9 17h6"/>',
+  patients: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 15.2c2.6.3 4.7 1.8 5.5 4.3"/>',
+  referrals: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
+  verifications: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  'batch-eligibility': '<path d="M9 3H4v18h5"/><path d="M14 3h6v18h-6"/><path d="M7 12l1.5 1.5L11 11"/><path d="M16.5 12l1.5 1.5L20.5 11"/>',
+  authorizations: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 13l2 2 4-4"/>',
+  credentialing: '<circle cx="12" cy="9" r="5"/><path d="M9 13.5L7.5 21l4.5-2.5L16.5 21 15 13.5"/><path d="M12 7l.8 1.6 1.7.2-1.3 1.2.3 1.7-1.5-.8-1.5.8.3-1.7-1.3-1.2 1.7-.2z"/>',
+  sessions: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  claims: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/>',
+  'fee-schedules': '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  underpayments: '<path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/>',
+  'payer-rules': '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  'timely-filing': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M12 14v3l2 1.5"/>',
+  denials: '<path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/>',
+  appeals: '<path d="M12 4v16M6 20h12"/><path d="M5 7h14"/><path d="M7 7l-2.5 6a3 3 0 005 0L7 7zM17 7l-2.5 6a3 3 0 005 0L17 7z"/>',
+  era: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
+  'era-auto': '<path d="M20 12a8 8 0 11-2.3-5.6"/><path d="M20 3v5h-5"/>',
+  ar: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
+  'ar-audit': '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/><path d="M8.5 11l1.8 1.8L14 9"/>',
+  analytics: '<path d="M4 4v16h16"/><path d="M8 16v-5M12 16V8M16 16v-3"/>',
+  copay: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/>',
+  locations: '<path d="M12 21s-7-5.5-7-11a7 7 0 0114 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  import: '<path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/>',
+  audit: '<path d="M8 3h8l4 4v14H8z"/><path d="M16 3v4h4"/><path d="M11 12h5M11 16h5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
+  subscribe: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/>',
+  automation: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>',
+  costs: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  integrations: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
+  connections: '<path d="M10 14a5 5 0 007.1 0l2.4-2.4a5 5 0 00-7.1-7.1L11 5.9"/><path d="M14 10a5 5 0 00-7.1 0l-2.4 2.4a5 5 0 007.1 7.1L13 14.1"/>',
+  portal: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/>',
+};
+function iconFor(key) {
+  const inner = ICONS[key];
+  if (!inner) return '';
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform' };
 
 function esc(v) {
   return String(v === null || v === undefined ? '' : v)
@@ -156,6 +198,9 @@ function showSetup() {
 }
 
 function showLogin() {
+  // Logged-out screens keep the Zenvy brand: reset any clinic theme.
+  document.documentElement.dataset.theme = 'zenvy';
+  clearCustomThemeVars();
   $('#authView').innerHTML = `
     <div class="auth-split">
       <div class="card showcase">
@@ -331,9 +376,9 @@ async function showApp() {
   if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
 }
 
-/** Load this clinic's branding (name, logo, tagline, accent colour) and
- *  apply the accent as the --clinic-accent CSS variable. Cosmetic only —
- *  a failed fetch never blocks the app. */
+/** Load this clinic's branding (name, logo, tagline, accent colour,
+ *  theme) and apply the accent + theme. Cosmetic only — a failed
+ *  fetch never blocks the app. */
 async function applyBranding() {
   state.branding = null;
   if (!state.clinicId) return;
@@ -341,7 +386,71 @@ async function applyBranding() {
     const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
     state.branding = branding;
     document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
+    applyTheme(branding);
+    renderSideBrand(branding);
+    renderThemePicker();
   } catch { /* branding is cosmetic — keep the default accent */ }
+}
+
+/** Apply a resolved theme (from GET /branding) to the page. Presets
+ *  are pure CSS ([data-theme] on <html>); the Custom theme sets the
+ *  same variables inline from the clinic's own colours. */
+const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--accent', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
+function clearCustomThemeVars() {
+  for (const v of THEME_VARS) document.documentElement.style.removeProperty(v);
+}
+function applyTheme(branding) {
+  const root = document.documentElement;
+  const t = (branding && branding.theme) || null;
+  if (!t) { root.dataset.theme = 'zenvy'; clearCustomThemeVars(); return; }
+  root.dataset.theme = t.preset || 'zenvy';
+  if (t.preset === 'custom') {
+    const map = {
+      '--side-bg': t.sidebar, '--side-text': t.sidebarText, '--side-muted': t.sidebarMuted,
+      '--side-hover-bg': t.sidebarHover, '--side-active-bg': t.sidebarActive, '--side-active-text': t.sidebarText,
+      '--side-active-bar': t.accent, '--side-border': t.sidebarBorder, '--accent': t.accent,
+      '--bg': t.bg, '--surface': t.surface, '--topbar-bg': t.surface,
+      '--ink': t.ink, '--ink-soft': t.inkSoft, '--muted': t.muted, '--line': t.line, '--line-soft': t.lineSoft, '--hover': t.hover,
+    };
+    for (const [k, v] of Object.entries(map)) {
+      if (v) root.style.setProperty(k, v);
+    }
+  } else {
+    clearCustomThemeVars();
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && t.sidebar && !String(t.sidebar).startsWith('linear')) meta.setAttribute('content', t.sidebar);
+}
+
+/** Sidebar brand block: the clinic's own round logo + name when it has
+ *  one, else the Zenvy mark. The "Powered by Zenvy Digitals" footer
+ *  line stays in the page footer either way. */
+function renderSideBrand(branding) {
+  const sb = document.querySelector('.side-brand');
+  if (!sb) return;
+  if (branding && branding.hasLogo) {
+    sb.innerHTML = `<img class="logo-mark round" src="${esc(branding.logoDataUrl)}" alt="Clinic logo"><span><span class="brand">${esc(branding.name)}</span><span class="brand-sub">ABA Billing Platform</span></span>`;
+  } else {
+    sb.innerHTML = `<img class="logo-mark" src="/logo.png" alt="Zenvy Digitals logo"><span><span class="brand">ZENVY <span>DIGITALS</span></span><span class="brand-sub">ABA Billing Platform</span></span>`;
+  }
+}
+
+/** Quick theme switcher in the top bar (Design 4 header): preset dots
+ *  + a Custom dot that opens Settings. Owners only. */
+function renderThemePicker() {
+  let host = document.getElementById('themePicker');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'themePicker';
+    host.className = 'theme-picker';
+    const who = document.getElementById('whoBox');
+    if (who && who.parentNode) who.parentNode.insertBefore(host, who);
+    else return;
+  }
+  const inner = themePickerInner();
+  if (!inner) { host.classList.add('hidden'); host.innerHTML = ''; return; }
+  host.classList.remove('hidden');
+  host.innerHTML = inner;
 }
 
 function visibleTabs() {
@@ -355,7 +464,7 @@ function visibleTabs() {
 
 function renderTabs() {
   $('#tabs').innerHTML = visibleTabs().map(([k, label]) =>
-    `<button class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${label}</button>`).join('');
+    `${TAB_GROUPS[k] ? `<div class="tab-group">${TAB_GROUPS[k]}</div>` : ''}<button class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${iconFor(k)}<span>${label}</span></button>`).join('');
 }
 
 async function renderTab() {
@@ -446,10 +555,12 @@ function claimOptions(selected) {
 // --------------------------------------------------------------- dashboard
 
 async function renderDashboard() {
-  const [dash, alerts, creds] = await Promise.all([
+  const [dash, alerts, creds, revenue, activity] = await Promise.all([
     get(`/api/clinics/${cid()}/dashboard`),
     get(`/api/clinics/${cid()}/alerts`),
     get(`/api/clinics/${cid()}/credentials/expiring`).catch(() => null),
+    get(`/api/clinics/${cid()}/analytics/revenue`).catch(() => null),
+    get(`/api/clinics/${cid()}/recent-activity`).catch(() => null),
   ]);
   const d = dash.dashboard;
   const c = clinic();
@@ -462,34 +573,55 @@ async function renderDashboard() {
     { label: 'See money recovered on this dashboard', done: d.recoveredThisMonth > 0 },
   ];
   const showChecklist = steps.some((s) => !s.done);
+  const initial = (c.name || '?').trim().charAt(0).toUpperCase();
+  const chartHtml = revenueChartHtml(revenue);
+  const activityHtml = recentActivityHtml(activity);
   return `
-  ${showChecklist ? `
-  <div class="card">
-    <h2>Quick-Start checklist</h2>
-    <p>Five steps from an empty clinic to money recovered. ${d.hasSampleData ? 'Sample data is loaded — it is marked SAMPLE everywhere and never mixes with real patients.' : 'Not sure where to start? Load sample data below and click around first.'}</p>
-    <ul class="checklist">
-      ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}">${esc(s.label)}</li>`).join('')}
-    </ul>
-    ${isClinicOwner() ? `<div class="btnrow">
-      ${d.hasSampleData
-        ? `<button class="btn danger" data-action="demo-remove-own">Remove sample data</button>`
-        : `<button class="btn ghost" data-action="demo-load-own">Load sample data</button>`}
-      ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
-    </div>` : ''}
-  </div>` : ''}
-  <div class="card clinic-summary"${b && b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
-    <h2>${b && b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</h2>
-    ${b && b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
-    <p class="clinic-meta">${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'}</p>
-    <div class="statgrid">
-      <div class="stat hero"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
-      <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'})</div></div>
-      <div class="stat"><div class="n">${money(d.draftBalance || 0)}</div><div class="l">Draft claims awaiting submission (${d.draftClaims || 0} claim${(d.draftClaims || 0) === 1 ? '' : 's'})</div></div>
-      <div class="stat"><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
-      <div class="stat"><div class="n">${d.authsExpiring30d}</div><div class="l">Authorizations expiring in 30 days</div></div>
-      <div class="stat"><div class="n">${d.totalClaims}</div><div class="l">Total claims</div></div>
+  <div class="card dash-head">
+    ${b && b.hasLogo
+      ? `<img class="clinic-logo" src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo">`
+      : `<span class="clinic-logo fallback" aria-hidden="true">${esc(initial)}</span>`}
+    <div>
+      <div class="clinic-name">${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</div>
+      ${b && b.tagline ? `<div class="clinic-tag">${esc(b.tagline)}</div>` : ''}
+      <div class="clinic-meta">${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'} · Authorizations expiring in 30 days: <strong>${d.authsExpiring30d}</strong> · Total claims: <strong>${d.totalClaims}</strong></div>
     </div>
-    <p class="muted">Open AR counts submitted, partial and denied claims only — draft claims are not owed by any payer yet, so their balance is listed separately above. ERA “collected” and “recovered” come from the same paid claims, so the figures agree.</p>
+    <div class="head-spacer"></div>
+    <div class="theme-picker">${themePickerInner()}</div>
+  </div>
+  ${b && b.hasCover
+    ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"></div>`
+    : `<div class="cover-banner fallback">${isClinicOwner() ? '<span>Upload a cover photo in Settings → Appearance &amp; branding</span>' : ''}</div>`}
+  <div class="statrow">
+    <div class="stat hero"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></svg></span><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'})</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></span><div class="n">${money(d.draftBalance || 0)}</div><div class="l">Draft claims awaiting submission (${d.draftClaims || 0} claim${(d.draftClaims || 0) === 1 ? '' : 's'})</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/></svg></span><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
+    <div class="chart-card">
+      <h3>Revenue (last 6 months)</h3>
+      <div class="sub">Recovered amounts from paid claims — your clinic's own figures.</div>
+      ${chartHtml}
+    </div>
+  </div>
+  <div class="dash-grid-2">
+    ${showChecklist ? `
+    <div class="card">
+      <h2>Quick-Start checklist</h2>
+      <p>Five steps from an empty clinic to money recovered. ${d.hasSampleData ? 'Sample data is loaded — it is marked SAMPLE everywhere and never mixes with real patients.' : 'Not sure where to start? Load sample data below and click around first.'}</p>
+      <ul class="checklist checklist-2col">
+        ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}">${esc(s.label)}</li>`).join('')}
+      </ul>
+      ${isClinicOwner() ? `<div class="btnrow">
+        ${d.hasSampleData
+          ? `<button class="btn danger" data-action="demo-remove-own">Remove sample data</button>`
+          : `<button class="btn ghost" data-action="demo-load-own">Load sample data</button>`}
+        ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
+      </div>` : ''}
+    </div>` : ''}
+    <div class="card">
+      <h2>Recent activity</h2>
+      ${activityHtml}
+    </div>
   </div>
   <div class="card">
     <h2>Phone app &amp; alerts</h2>
@@ -505,6 +637,65 @@ async function renderDashboard() {
       ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
       ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
   </div>`;
+}
+
+/** Short dollar figure for chart labels ($240, never $240.00). */
+function moneyShort(n) {
+  return '$' + Math.round(Number(n) || 0).toLocaleString('en-US');
+}
+
+/** Revenue chart (Pass 13): plain CSS bars from the clinic's own
+ *  recovered amounts (GET /analytics/revenue). All-zero months render
+ *  flat; an empty history says so honestly — never invented bars. */
+function revenueChartHtml(revenue) {
+  if (!revenue || !revenue.revenue || !Array.isArray(revenue.revenue.months)) {
+    return '<div class="chart-empty">Revenue chart is unavailable right now.</div>';
+  }
+  const months = revenue.revenue.months;
+  if (!months.length || (revenue.revenue.total || 0) <= 0) {
+    return '<div class="chart-empty">No payments yet — recovered amounts will appear here once claims are paid.</div>';
+  }
+  const max = Math.max(...months.map((m) => m.total), 0);
+  return `<div class="chart">${months.map((m) => {
+    const h = max > 0 ? Math.max(4, Math.round((m.total / max) * 88)) : 4;
+    return `<div class="bar-col"><span class="bar-val">${m.total > 0 ? moneyShort(m.total) : ''}</span><div class="bar ${m.total === 0 ? 'zero' : ''}" style="height:${h}px" title="${esc(m.label)}: ${money(m.total)}"></div><span class="bar-lab">${esc(m.label)}</span></div>`;
+  }).join('')}</div>`;
+}
+
+/** Recent activity (Pass 13): plain sentences from the clinic's own
+ *  audit_log (GET /recent-activity). Newest first, latest five. */
+function recentActivityHtml(activity) {
+  if (!activity || !Array.isArray(activity.activity)) {
+    return '<p class="muted">Activity is unavailable right now.</p>';
+  }
+  if (activity.activity.length === 0) return '<p class="muted">No activity yet.</p>';
+  return `<ul class="activity-list">${activity.activity.map((a) =>
+    `<li><span class="dot"></span><span>${esc(a.text)}</span><span class="when">${esc(timeAgo(a.at))}</span></li>`).join('')}</ul>`;
+}
+
+/** Relative time for activity rows ("2h ago", "3d ago", else a date). */
+function timeAgo(iso) {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** Inner HTML for every theme picker (top bar + dashboard header):
+ *  preset dots + a Custom dot that opens Settings. Owners only. */
+function themePickerInner() {
+  const b = state.branding;
+  if (!b || !Array.isArray(b.themes) || !isClinicOwner()) return '';
+  const dots = b.themes.filter((t) => t.id !== 'custom').map((t) =>
+    `<button class="swatch ${b.themePreset === t.id ? 'active' : ''}" data-action="theme-pick" data-preset="${esc(t.id)}" title="${esc(t.name)}" style="background:${esc(t.sidebar)}" aria-label="Theme: ${esc(t.name)}"></button>`).join('');
+  return `<span class="tp-label">Theme</span>${dots}<button class="swatch" data-action="goto-settings" title="Custom theme — open Settings" style="background:conic-gradient(#c9a227,#7c3aed,#0d9488,#0b1f3a,#c9a227)" aria-label="Custom theme"></button>`;
 }
 
 // --------------------------------------------------------------- patients
@@ -2184,6 +2375,20 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'goto-settings') {
       state.tab = 'settings';
       renderTab();
+    } else if (action === 'theme-pick') {
+      // Quick theme switch (top bar / dashboard header dots): owner only,
+      // applies instantly and persists per clinic. Viewers never see the
+      // picker (themePickerInner returns '' for them).
+      if (!isClinicOwner()) { toast('Only the clinic owner can change the theme.', true); return; }
+      const preset = btn.dataset.preset;
+      try {
+        await patch(`/api/clinics/${cid()}/branding`, { name: (state.branding && state.branding.name) || (clinic() && clinic().name) || '', themePreset: preset });
+        await applyBranding();
+        renderTab();
+        toast('Theme updated.');
+      } catch (err) {
+        toast(err.message, true);
+      }
     } else if (action === 'goto-login') {
       history.replaceState(null, '', location.pathname);
       showLogin();

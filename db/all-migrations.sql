@@ -10,9 +10,10 @@
 -- Pass 12 (branch pass12): fee schedules (017), payer rules + filing
 -- limits + claims.submitted_at (018), push subscriptions (019).
 -- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
+-- Pass 13 (branch pass12): themes + cover photo (021).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 020_agent_tasks.sql, in order, with exactly FIVE adjustments so this
+-- 021_themes.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -28,7 +29,7 @@
 -- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS, and the
 -- DROP-then-ADD constraint pairs in 006/011) was already idempotent.
 -- 016 needs no adjustment (IF NOT EXISTS + idempotent UPDATE). The footer
--- records all 20 files in schema_migrations, so a later `npm run migrate`
+-- records all 21 files in schema_migrations, so a later `npm run migrate`
 -- (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
@@ -988,6 +989,31 @@ CREATE TABLE IF NOT EXISTS agent_task_steps (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_task_steps_task ON agent_task_steps(task_id);
 
+-- ----------------------------------------------------------------------------
+-- 021_themes.sql (Pass 13)
+-- ----------------------------------------------------------------------------
+-- 021_themes.sql — Pass 13 (design + themes + clinic branding)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- Each clinic picks a dashboard theme: one of four presets (zenvy navy+gold
+-- default, purple, teal light, dark) or 'custom' with manual sidebar /
+-- accent colours + light/dark mode. Custom values are stored even while a
+-- preset is active, so returning to Custom restores them; the API only
+-- resolves them when the preset is 'custom' (see src/themes.js).
+-- The clinic may also upload a cover photo for the dashboard header,
+-- stored as a data URL (TEXT) like the logo — the app runs on Vercel
+-- serverless where the filesystem is ephemeral, so a file upload would
+-- vanish on the next deploy. Cover images are capped at 1MB decoded
+-- (PNG or JPEG only) — enforced in the API, see src/routes/branding.js.
+
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_preset TEXT NOT NULL DEFAULT 'zenvy'
+  CHECK (theme_preset IN ('zenvy', 'purple', 'teal', 'dark', 'custom'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_sidebar TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_accent TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_mode TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS cover_data TEXT;
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1008,5 +1034,6 @@ INSERT INTO schema_migrations (filename) VALUES
   ('017_fee_schedules.sql'),
   ('018_payer_rules.sql'),
   ('019_push_subscriptions.sql'),
-  ('020_agent_tasks.sql')
+  ('020_agent_tasks.sql'),
+  ('021_themes.sql')
 ON CONFLICT (filename) DO NOTHING;

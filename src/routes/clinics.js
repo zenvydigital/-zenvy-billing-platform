@@ -389,4 +389,103 @@ router.get('/:clinicId/audit', loadClinic, async (req, res, next) => {
   }
 });
 
+/**
+ * Recent activity — the latest 5 audit_log rows for THIS clinic only
+ * (clinic_id = $1; the clinic_id IS NULL platform rows the audit view
+ * includes are NOT shown here), newest first, as plain human text.
+ *
+ * The text is built server-side from action + entity + entity_id only —
+ * never detail invented from nowhere. Known combos get a fixed phrase
+ * ("Claim #12 created", "Logo uploaded", "Signed in"); anything else
+ * falls back to a plain humanized "{action} {entity}" (e.g. "Update
+ * branding"). Empty -> [].
+ */
+const ACTIVITY_ENTITY_LABELS = {
+  claim: 'Claim',
+  patient: 'Patient',
+  authorization: 'Authorization',
+  session: 'Session',
+  denial: 'Denial',
+  referral: 'Referral',
+  verification: 'Verification',
+  provider: 'Provider',
+  location: 'Location',
+  fee_schedule: 'Fee schedule',
+  payer_rule: 'Payer rule',
+  payer_filing_limit: 'Filing limit',
+  branding: 'Branding',
+  clinic: 'Clinic',
+  user: 'User',
+  appeal_draft: 'Appeal draft',
+  era: 'ERA',
+  subscription: 'Subscription',
+  demo: 'Demo data',
+  agent_task: 'Agent task',
+  agent: 'Agent',
+  copay_payment: 'Copay payment',
+  vendor_credential: 'Vendor credential',
+  clinic_vendor_connection: 'Vendor connection',
+  connection: 'Connection',
+  automation_rule: 'Automation rule',
+  alert_digest: 'Alert digest',
+  ar_audit: 'AR audit',
+  push_subscription: 'Push subscription',
+  import: 'Import',
+  export: 'Export',
+};
+
+function humanizeWords(s) {
+  return String(s || '').replace(/[_-]+/g, ' ').trim();
+}
+
+function activityText(row) {
+  const action = String(row.action || '');
+  const entity = String(row.entity || '');
+  const label = ACTIVITY_ENTITY_LABELS[entity] || (humanizeWords(entity)
+    ? humanizeWords(entity).replace(/^./, (c) => c.toUpperCase())
+    : '');
+  const idSuffix = row.entity_id !== null && row.entity_id !== undefined ? ` #${row.entity_id}` : '';
+  const fixed = {
+    'logo-upload': 'Logo uploaded',
+    'logo-delete': 'Logo removed',
+    'cover-upload': 'Cover photo uploaded',
+    'cover-delete': 'Cover photo removed',
+    login: 'Signed in',
+    logout: 'Signed out',
+    signup: 'Signed up',
+    'baa-signed': 'BAA signed',
+    'password-change': 'Password changed',
+    'password-reset': 'Password reset',
+  };
+  if (Object.prototype.hasOwnProperty.call(fixed, action)) return fixed[action];
+  const verbs = { create: 'created', update: 'updated', delete: 'deleted', submit: 'submitted' };
+  if (Object.prototype.hasOwnProperty.call(verbs, action) && label) {
+    return `${label}${idSuffix} ${verbs[action]}`;
+  }
+  // Fallback: plain humanized "{action} {entity}" — nothing invented.
+  const actionWords = humanizeWords(action).replace(/^./, (c) => c.toUpperCase());
+  return [actionWords, label].filter(Boolean).join(' ');
+}
+
+router.get('/:clinicId/recent-activity', loadClinic, async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT id, action, entity, entity_id, created_at FROM audit_log
+        WHERE clinic_id = $1
+        ORDER BY created_at DESC, id DESC LIMIT 5`,
+      [req.clinic.id]
+    );
+    res.json({
+      ok: true,
+      activity: rows.map((r) => ({
+        id: r.id,
+        text: activityText(r),
+        at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 module.exports = router;

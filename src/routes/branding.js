@@ -7,13 +7,17 @@
  *   PATCH  /api/clinics/:clinicId/branding        — clinic owner only, audited
  *   POST   /api/clinics/:clinicId/branding/logo   — clinic owner only, audited
  *   DELETE /api/clinics/:clinicId/branding/logo   — clinic owner only, audited
+ *   POST   /api/clinics/:clinicId/branding/cover  — clinic owner only, audited
+ *   DELETE /api/clinics/:clinicId/branding/cover  — clinic owner only, audited
  *
  * Branding shape (every read/write returns it under `branding`):
- *   { name, tagline, accentColor, hasLogo, logoDataUrl }
+ *   { name, tagline, accentColor, hasLogo, logoDataUrl,
+ *     themePreset, themeSidebar, themeAccent, themeMode,
+ *     hasCover, coverDataUrl, theme, themes }
  *
  * Clinic-scoped (loadClinic): a clinic user only ever sees or changes
  * their own clinic's branding — clinic B can never read or change
- * clinic A's branding, logo included. The Zenvy platform owner
+ * clinic A's branding, logo or cover included. The Zenvy platform owner
  * (clinic_id NULL) may read/change any clinic's branding, like every
  * other clinic setting.
  *
@@ -23,13 +27,22 @@
  * accentColor may be sent as null to clear them. Omitted fields keep
  * their stored value (merge, never blank).
  *
+ * Theme (Pass 13): themePreset must be one of 'zenvy', 'purple',
+ * 'teal', 'dark', 'custom'; themeSidebar / themeAccent must be a
+ * 6-digit hex colour or null; themeMode must be 'light', 'dark' or
+ * null. Custom values are STORED even while a preset is active, so
+ * returning to Custom restores them; the resolved theme only uses them
+ * when the preset is 'custom' (see src/themes.js).
+ *
  * Logo upload: JSON { logoDataUrl } — a PNG or JPEG data URL only,
- * decoded size at most 200KB. Both the data-URL prefix AND the image
- * magic bytes are checked (PNG 89 50 4E 47, JPEG FF D8 FF), so a
- * renamed file or a fake prefix is rejected. The logo is stored as a
- * data URL in clinics.logo_data (not a file on disk): the app runs on
- * Vercel serverless where the filesystem is ephemeral — a DB-stored
- * logo survives deploys.
+ * decoded size at most 500KB. Cover upload: JSON { coverDataUrl } —
+ * a PNG or JPEG data URL only, decoded size at most 1MB. Both the
+ * data-URL prefix AND the image magic bytes are checked (PNG 89 50 4E
+ * 47, JPEG FF D8 FF), so a renamed file or a fake prefix is rejected.
+ * Logo and cover are stored as data URLs in clinics.logo_data /
+ * clinics.cover_data (not files on disk): the app runs on Vercel
+ * serverless where the filesystem is ephemeral — a DB-stored image
+ * survives deploys.
  *
  * The login page keeps the Zenvy brand: pre-auth the app cannot know
  * which clinic is signing in, so per-clinic login branding is not
@@ -52,8 +65,12 @@ router.use(requireAuth, loadClinic);
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const MAX_TAGLINE = 120;
-const MAX_LOGO_BYTES = 200 * 1024; // 200KB decoded
-const LOGO_PREFIX = /^data:image\/(png|jpeg);base64,/;
+const MAX_LOGO_BYTES = 500 * 1024; // 500KB decoded
+const MAX_COVER_BYTES = 1024 * 1024; // 1MB decoded
+const IMAGE_PREFIX = /^data:image\/(png|jpeg);base64,/;
+
+const THEME_PRESETS = ['zenvy', 'purple', 'teal', 'dark', 'custom'];
+const THEME_MODES = ['light', 'dark'];
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -63,36 +80,40 @@ function magicMatches(buf, magic) {
   return magic.every((b, i) => buf[i] === b);
 }
 
+function formatBytes(n) {
+  return n >= 1024 * 1024 ? `${Math.round(n / (1024 * 1024))}MB` : `${Math.round(n / 1024)}KB`;
+}
+
 /**
- * Validate a logo data URL. Returns the decoded Buffer on success;
+ * Validate an image data URL. Returns the decoded Buffer on success;
  * throws a plain 400 ApiError otherwise. Checks, in order: it is a
  * string, the prefix names PNG or JPEG, the base64 payload decodes,
- * the decoded size is within 200KB, and the magic bytes match the
- * declared type.
+ * the decoded size is within maxBytes, and the magic bytes match the
+ * declared type. `label` ('Logo' / 'Cover photo') is used in messages.
  */
-function decodeLogo(logoDataUrl) {
-  if (typeof logoDataUrl !== 'string' || !logoDataUrl) {
-    throw new ApiError(400, 'A logo image is required — upload a PNG or JPEG file.');
+function decodeImage(dataUrl, maxBytes, label) {
+  if (typeof dataUrl !== 'string' || !dataUrl) {
+    throw new ApiError(400, `A ${label.toLowerCase()} image is required — upload a PNG or JPEG file.`);
   }
-  const m = LOGO_PREFIX.exec(logoDataUrl);
+  const m = IMAGE_PREFIX.exec(dataUrl);
   if (!m) {
-    throw new ApiError(400, 'Logo must be a PNG or JPEG image (data URL).');
+    throw new ApiError(400, `${label} must be a PNG or JPEG image (data URL).`);
   }
   const type = m[1]; // 'png' | 'jpeg'
-  const b64 = logoDataUrl.slice(m[0].length);
+  const b64 = dataUrl.slice(m[0].length);
   if (!b64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
-    throw new ApiError(400, 'Logo image data is not valid base64.');
+    throw new ApiError(400, `${label} image data is not valid base64.`);
   }
   const buf = Buffer.from(b64, 'base64');
   if (buf.length === 0) {
-    throw new ApiError(400, 'Logo image is empty.');
+    throw new ApiError(400, `${label} image is empty.`);
   }
-  if (buf.length > MAX_LOGO_BYTES) {
-    throw new ApiError(400, 'Logo must be 200KB or smaller — please use a smaller image.');
+  if (buf.length > maxBytes) {
+    throw new ApiError(400, `${label} must be ${formatBytes(maxBytes)} or smaller — please use a smaller image.`);
   }
   const magic = type === 'png' ? PNG_MAGIC : JPEG_MAGIC;
   if (!magicMatches(buf, magic)) {
-    throw new ApiError(400, 'Logo file does not look like a real PNG or JPEG image — please upload a real image file.');
+    throw new ApiError(400, `${label} file does not look like a real PNG or JPEG image — please upload a real image file.`);
   }
   return buf;
 }
@@ -119,7 +140,38 @@ function validateBrandingPatch(body) {
     }
     accentColor = accentColor.trim();
   }
-  return { name, tagline, accentColor };
+  // Theme (Pass 13). Omitted fields keep their stored value; null clears
+  // a custom colour / mode. Custom values are stored even while a preset
+  // is active, so returning to Custom restores them.
+  let themePreset = body.themePreset;
+  if (themePreset !== undefined && themePreset !== null) {
+    if (typeof themePreset !== 'string' || !THEME_PRESETS.includes(themePreset.trim())) {
+      throw new ApiError(400, "Theme must be one of 'zenvy', 'purple', 'teal', 'dark' or 'custom'.");
+    }
+    themePreset = themePreset.trim();
+  }
+  let themeSidebar = body.themeSidebar;
+  if (themeSidebar !== undefined && themeSidebar !== null) {
+    if (typeof themeSidebar !== 'string' || !HEX_COLOR.test(themeSidebar.trim())) {
+      throw new ApiError(400, 'Theme sidebar colour must be a 6-digit hex colour, e.g. #0b1f3a.');
+    }
+    themeSidebar = themeSidebar.trim();
+  }
+  let themeAccent = body.themeAccent;
+  if (themeAccent !== undefined && themeAccent !== null) {
+    if (typeof themeAccent !== 'string' || !HEX_COLOR.test(themeAccent.trim())) {
+      throw new ApiError(400, 'Theme accent colour must be a 6-digit hex colour, e.g. #c9a227.');
+    }
+    themeAccent = themeAccent.trim();
+  }
+  let themeMode = body.themeMode;
+  if (themeMode !== undefined && themeMode !== null) {
+    if (typeof themeMode !== 'string' || !THEME_MODES.includes(themeMode.trim())) {
+      throw new ApiError(400, "Theme mode must be 'light' or 'dark'.");
+    }
+    themeMode = themeMode.trim();
+  }
+  return { name, tagline, accentColor, themePreset, themeSidebar, themeAccent, themeMode };
 }
 
 /** The clinic's own branding only — never another clinic's. */
@@ -127,10 +179,11 @@ router.get('/', (req, res) => {
   res.json({ ok: true, branding: brandingFor(req.clinic) });
 });
 
-/** Update name / tagline / accent colour — clinic owner only, audited. */
+/** Update name / tagline / accent colour / theme — clinic owner only, audited. */
 router.patch('/', requireClinicOwner, async (req, res, next) => {
   try {
-    const { name, tagline, accentColor } = validateBrandingPatch(req.body || {});
+    const { name, tagline, accentColor, themePreset, themeSidebar, themeAccent, themeMode } =
+      validateBrandingPatch(req.body || {});
     const sets = ['name = $2'];
     const params = [req.clinic.id, name];
     let i = 3;
@@ -142,6 +195,27 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
     if (accentColor !== undefined) {
       sets.push(`accent_color = $${i}`);
       params.push(accentColor === null ? null : accentColor);
+      i += 1;
+    }
+    if (themePreset !== undefined) {
+      sets.push(`theme_preset = $${i}`);
+      // theme_preset is NOT NULL: a null clears back to the default preset.
+      params.push(themePreset === null ? 'zenvy' : themePreset);
+      i += 1;
+    }
+    if (themeSidebar !== undefined) {
+      sets.push(`theme_sidebar = $${i}`);
+      params.push(themeSidebar === null ? null : themeSidebar);
+      i += 1;
+    }
+    if (themeAccent !== undefined) {
+      sets.push(`theme_accent = $${i}`);
+      params.push(themeAccent === null ? null : themeAccent);
+      i += 1;
+    }
+    if (themeMode !== undefined) {
+      sets.push(`theme_mode = $${i}`);
+      params.push(themeMode === null ? null : themeMode);
       i += 1;
     }
     sets.push('updated_at = now()');
@@ -164,11 +238,11 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
   }
 });
 
-/** Upload a logo — clinic owner only, audited. PNG/JPEG, max 200KB decoded. */
+/** Upload a logo — clinic owner only, audited. PNG/JPEG, max 500KB decoded. */
 router.post('/logo', requireClinicOwner, async (req, res, next) => {
   try {
     const logoDataUrl = (req.body || {}).logoDataUrl;
-    const logoBuf = decodeLogo(logoDataUrl); // throws a plain 400 on anything invalid
+    const logoBuf = decodeImage(logoDataUrl, MAX_LOGO_BYTES, 'Logo'); // throws a plain 400 on anything invalid
     const { rows } = await query(
       'UPDATE clinics SET logo_data = $2, updated_at = now() WHERE id = $1 RETURNING *',
       [req.clinic.id, logoDataUrl]
@@ -202,6 +276,52 @@ router.delete('/logo', requireClinicOwner, async (req, res, next) => {
       entity: 'branding',
       entityId: updated.id,
       action: 'logo-delete',
+      detail: {},
+    });
+    res.json({ ok: true, deleted: true, branding: brandingFor(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Upload a cover photo — clinic owner only, audited. PNG/JPEG, max 1MB decoded. */
+router.post('/cover', requireClinicOwner, async (req, res, next) => {
+  try {
+    const coverDataUrl = (req.body || {}).coverDataUrl;
+    const coverBuf = decodeImage(coverDataUrl, MAX_COVER_BYTES, 'Cover photo'); // throws a plain 400 on anything invalid
+    const { rows } = await query(
+      'UPDATE clinics SET cover_data = $2, updated_at = now() WHERE id = $1 RETURNING *',
+      [req.clinic.id, coverDataUrl]
+    );
+    const updated = rows[0];
+    await audit(query, {
+      actor: req.user,
+      clinicId: updated.id,
+      entity: 'branding',
+      entityId: updated.id,
+      action: 'cover-upload',
+      detail: { bytes: coverBuf.length },
+    });
+    res.json({ ok: true, branding: brandingFor(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Remove the cover photo — clinic owner only, audited. */
+router.delete('/cover', requireClinicOwner, async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      'UPDATE clinics SET cover_data = NULL, updated_at = now() WHERE id = $1 RETURNING *',
+      [req.clinic.id]
+    );
+    const updated = rows[0];
+    await audit(query, {
+      actor: req.user,
+      clinicId: updated.id,
+      entity: 'branding',
+      entityId: updated.id,
+      action: 'cover-delete',
       detail: {},
     });
     res.json({ ok: true, deleted: true, branding: brandingFor(updated) });
