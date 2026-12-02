@@ -486,6 +486,7 @@ router.post('/claims/:id/submit', requireWrite, async (req, res, next) => {
     const payerNumber = `SIM-${String(Math.floor(100000 + Math.random() * 900000))}`;
     const updated = await query(
       `UPDATE claims SET scrub_status = 'passed', scrub_errors = $1, status = 'submitted',
+        submitted_at = now(),
         clearinghouse_batch_ref = $2, payer_claim_number = $3, updated_at = now()
         WHERE id = $4 RETURNING *`,
       [JSON.stringify(result.errors), batchRef, payerNumber, claim.id]

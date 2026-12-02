@@ -8,9 +8,11 @@ const TABS = [
   ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
   ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
   ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
-  ['sessions', 'Sessions'], ['claims', 'Claims'], ['denials', 'Denials'],
+  ['sessions', 'Sessions'], ['claims', 'Claims'], ['fee-schedules', 'Fee Schedules'],
+  ['underpayments', 'Underpayments'], ['payer-rules', 'Payer Rules'], ['timely-filing', 'Timely Filing'],
+  ['denials', 'Denials'],
   ['appeals', 'Appeals'], ['era', 'ERA / Payments'],
-  ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['analytics', 'Analytics'],
+  ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['ar-audit', 'AR Audit'], ['analytics', 'Analytics'],
   ['copay', 'Copays'], ['locations', 'Locations'],
   ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
   ['subscribe', 'Subscribe'], ['automation', 'Automation'], ['costs', 'Costs & Model'],
@@ -320,6 +322,13 @@ async function showApp() {
   await applyBranding();
   renderTabs();
   renderTab();
+  // PWA (Pass 12 #54): refresh install/push status now that the clinic
+  // is known, and start the in-app watch polling once. pwa.js is a
+  // separate fragment — guard so the app still works without it.
+  if (typeof pwaRefreshStatus === 'function') {
+    pwaRefreshStatus().then(() => { if (typeof renderPwaCard === 'function') renderPwaCard(); }).catch(() => {});
+  }
+  if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
 }
 
 /** Load this clinic's branding (name, logo, tagline, accent colour) and
@@ -377,6 +386,8 @@ async function renderTab() {
   try {
     const fn = TAB_RENDER[state.tab] || renderDashboard;
     el.innerHTML = await fn();
+    // Fill any PWA card slot on this tab (dashboard / settings).
+    if (typeof renderPwaCard === 'function') renderPwaCard();
   } catch (e) {
     // 402 = subscription gate: this clinic has not subscribed (or its
     // legacy trial ended). Send them to the Subscribe tab instead of a
@@ -479,6 +490,10 @@ async function renderDashboard() {
       <div class="stat"><div class="n">${d.totalClaims}</div><div class="l">Total claims</div></div>
     </div>
     <p class="muted">Open AR counts submitted, partial and denied claims only — draft claims are not owed by any payer yet, so their balance is listed separately above. ERA “collected” and “recovered” come from the same paid claims, so the figures agree.</p>
+  </div>
+  <div class="card">
+    <h2>Phone app &amp; alerts</h2>
+    <div data-pwa-card></div>
   </div>
   <div class="card">
     <h2>Needs attention</h2>
@@ -907,6 +922,11 @@ async function renderSettings() {
     <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)}${c.trial_ends_at ? ` · Trial ends: ${esc(c.trial_ends_at)}` : ''}</p>
     <div class="btnrow"><button class="btn ghost" data-action="goto-subscribe">Manage subscription</button></div>
   </div>` : ''}
+  <div class="card">
+    <h2>Phone app &amp; alerts</h2>
+    <p class="muted">Install Zenvy on this phone and turn on push alerts for denials and authorizations expiring soon — next to the email-alert settings above.</p>
+    <div data-pwa-card></div>
+  </div>
   ${brandingSection}
   <div class="card">
     <h2>Security</h2>
@@ -1291,9 +1311,13 @@ const TAB_RENDER = {
   agent: (...a) => renderAgent(...a),
   credentialing: (...a) => renderCredentialing(...a),
   authorizations: renderAuthorizations,
-  sessions: renderSessions, claims: renderClaims, denials: renderDenials,
+  sessions: renderSessions, claims: renderClaims,
+  'fee-schedules': renderFeeSchedules, underpayments: renderUnderpayments,
+  'payer-rules': renderPayerRules, 'timely-filing': renderTimelyFiling,
+  denials: renderDenials,
   appeals: renderAppeals,
   era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
+  'ar-audit': renderArAudit,
   analytics: (...a) => renderAnalytics(...a),
   copay: (...a) => renderCopay(...a), locations: (...a) => renderLocations(...a),
   import: renderImport,
@@ -1324,6 +1348,344 @@ function renderNoClinicSettings() {
       <button class="btn danger" data-action="demo-remove">Remove demo data</button>
     </div>
   </div>`;
+}
+
+// ------------------------------------------------- Pass 12: fee schedules
+
+function feeScheduleFormHtml(row, pre) {
+  const isEdit = !!row;
+  const payer = row ? row.payer : (pre ? pre.payer : '');
+  const cpt = row ? row.cpt_code : (pre ? pre.cpt : '97153');
+  const rate = row ? row.rate : '';
+  const eff = row ? (row.effective_from || '') : '';
+  const active = row ? !!row.is_active : true;
+  return `
+  <form class="grid" data-form="${isEdit ? 'edit-fee-schedule' : 'add-fee-schedule'}">
+    ${isEdit ? `<input type="hidden" name="fee_id" value="${row.id}">` : ''}
+    <label>Payer — exactly as on the patient<input name="payer" required value="${esc(payer)}" placeholder="Aetna"></label>
+    <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>Rate $/unit<input name="rate" type="number" min="0" step="0.01" required value="${esc(rate)}" placeholder="25.00"></label>
+    <label>Effective from<input name="effective_from" type="date" value="${esc(eff)}"></label>
+    <label class="check"><input type="checkbox" name="is_active" ${active ? 'checked' : ''}> Active</label>
+    <button class="btn" type="submit">${isEdit ? 'Save rate' : 'Add rate'}</button>
+    ${isEdit ? `<button class="btn ghost" type="button" data-action="fee-edit-cancel">Cancel</button>` : ''}
+  </form>
+  <p class="err-text" id="feeErr" style="display:none"></p>`;
+}
+
+async function renderFeeSchedules() {
+  const { feeSchedules = [] } = await get(`/api/clinics/${cid()}/fee-schedules`);
+  const pre = state.feePrefill || null;
+  state.feePrefill = null;
+  const editRow = state.editFeeId ? feeSchedules.find((f) => f.id === state.editFeeId) : null;
+  const owner = isClinicOwner();
+  return `
+  <div class="card">
+    <h2>Fee schedules</h2>
+    <p>Your contracted rate per payer + CPT, in dollars per unit. The payer name must match the patient payer name exactly, or the rate will not match any claim.</p>
+    ${owner ? feeScheduleFormHtml(editRow, pre) : '<p>Only the clinic owner can add or change rates — viewer and biller accounts are read-only here.</p>'}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>CPT</th><th>Rate $/unit</th><th>Effective from</th><th>Active</th><th></th></tr></thead>
+    <tbody>${feeSchedules.map((f) => `<tr>
+      <td><strong>${esc(f.payer)}</strong></td><td>${esc(f.cpt_code)}</td><td>${money(f.rate)}</td>
+      <td>${esc(f.effective_from || '—')}</td>
+      <td>${f.is_active ? pillFor('active') : '<span class="pill">inactive</span>'}</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-fee-schedule" data-id="${f.id}">Edit</button>
+        <button class="btn danger small" data-action="delete-fee-schedule" data-id="${f.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No fee schedules yet — add the contracted rate for each payer + CPT.</td></tr>'}</tbody></table></div>
+  </div>`;
+}
+
+// -------------------------------------------------- Pass 12: underpayments
+
+async function renderUnderpayments() {
+  const r = await get(`/api/clinics/${cid()}/underpayments`);
+  const underpaid = (r.underpaid || []).slice().sort((a, b) => (b.shortfall || 0) - (a.shortfall || 0));
+  const noRate = r.noRate || [];
+  const totals = r.totals || { underpaidCount: 0, totalShortfall: 0 };
+  const owner = isClinicOwner();
+  return `
+  <div class="card">
+    <h2>Underpayments</h2>
+    <p>A paid claim is underpaid when the payer paid less than your contracted rate (fee schedule) × units. Only paid or partial claims with a payment over $0 are checked.</p>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${totals.underpaidCount}</div><div class="l">claims underpaid</div></div>
+      <div class="stat hero"><div class="n">${money(totals.totalShortfall)}</div><div class="l">Total shortfall</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Underpaid claims</h2>
+    ${underpaid.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Expected</th><th>Shortfall</th></tr></thead>
+    <tbody>${underpaid.map((u) => {
+      const cls = u.shortfall >= u.expected_amount / 2 ? 'shortfall-red' : 'shortfall-amber';
+      return `<tr>
+      <td><strong>#${u.claim_id}</strong></td><td>${esc(u.patient_initials)}</td><td>${esc(u.payer || '—')}</td>
+      <td>${esc(u.cpt_code)}</td><td>${u.units}</td><td>${money(u.billed_amount)}</td><td>${money(u.paid_amount)}</td>
+      <td>${money(u.expected_amount)}</td><td><span class="${cls}">${money(u.shortfall)}</span></td>
+    </tr>`;}).join('')}</tbody></table></div>` : '<p>No underpayments found — every paid claim met its contracted rate.</p>'}
+  </div>
+  <div class="card">
+    <h2>No rate on file — these are NOT underpayments</h2>
+    <p class="muted">These paid claims have no contracted rate for their payer + CPT, so no shortfall can be computed. Add a rate on the Fee Schedules tab and they will be checked next time.</p>
+    ${noRate.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>CPT</th><th>Units</th><th>Paid</th><th></th></tr></thead>
+    <tbody>${noRate.map((u) => `<tr>
+      <td><strong>#${u.claim_id}</strong></td><td>${esc(u.patient_initials)}</td><td>${esc(u.payer || '—')}</td>
+      <td>${esc(u.cpt_code)}</td><td>${u.units}</td><td>${money(u.paid_amount)}</td>
+      <td>${owner ? `<button class="btn small" data-action="underpay-add-rate" data-payer="${esc(u.payer || '')}" data-cpt="${esc(u.cpt_code)}">Add rate</button>` : '<span class="muted">Owner only</span>'}</td>
+    </tr>`).join('')}</tbody></table></div>` : '<p>Every paid claim has a rate on file.</p>'}
+  </div>`;
+}
+
+// ------------------------------------------------------- Pass 12: AR audit
+
+function arAuditReportHtml(rep) {
+  const buckets = [['0-30', '0–30 days'], ['31-60', '31–60 days'], ['61-90', '61–90 days'], ['90+', '90+ days']];
+  const bad = rep.badRows || { count: 0, sample: [] };
+  return `
+  <div class="card">
+    <h2>AR audit result <span class="pill">${esc(rep.source === 'live' ? 'Live data' : 'Uploaded file')}</span></h2>
+    <div class="big">${money(rep.totalAr)}</div>
+    <p class="muted">Total open AR · ${rep.rowsAnalyzed} row(s) analysed${rep.rowsReceived !== undefined ? ` of ${rep.rowsReceived} received` : ''}</p>
+    <div class="statgrid">
+      ${buckets.map(([k, label]) => `<div class="stat"><div class="n">${money((rep.bucketTotals || {})[k] || 0)}</div><div class="l">${label} · ${(rep.bucketCounts || {})[k] || 0} claim(s)</div></div>`).join('')}
+    </div>
+    <h3>At-risk vs actionable</h3>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${money(rep.atRisk)}</div><div class="l">At-risk $ — 90+ days old or denied (counted once when both apply)</div></div>
+      <div class="stat"><div class="n">${money(rep.actionable)}</div><div class="l">Actionable $ — non-denied, 0–90 days</div></div>
+    </div>
+    <p class="muted">At-risk and actionable are computed from the file/live data only.</p>
+    <h3>Top 5 payers</h3>
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Claims</th><th>Amount</th></tr></thead>
+    <tbody>${(rep.topPayers || []).map((p) => `<tr><td><strong>${esc(p.payer)}</strong></td><td>${p.count}</td><td>${money(p.amount)}</td></tr>`).join('') || '<tr class="empty-row"><td colspan="3">No payers in this report.</td></tr>'}</tbody></table></div>
+    <h3>Oldest items — follow up in this order</h3>
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Claim</th><th>Patient</th><th>Amount</th><th>Age</th><th>Date of service</th></tr></thead>
+    <tbody>${(rep.oldestItems || []).map((it) => `<tr><td>${esc(it.payer)}</td><td>${esc(it.claim || '—')}</td><td>${esc(it.patient || '—')}</td><td><strong>${money(it.amount)}</strong></td><td>${it.ageDays} days</td><td>${esc(it.date || '—')}</td></tr>`).join('') || '<tr class="empty-row"><td colspan="6">No open items.</td></tr>'}</tbody></table></div>
+    <h3>Denied claims (${rep.deniedCount} · ${money(rep.deniedTotal)})</h3>
+    ${(rep.deniedItems || []).length ? `<div class="table-wrap"><table><thead><tr><th>Claim</th><th>Payer</th><th>Patient</th><th>Amount</th><th>Code</th><th>Reason</th></tr></thead>
+    <tbody>${rep.deniedItems.map((it) => `<tr><td>${esc(it.claim || '—')}</td><td>${esc(it.payer)}</td><td>${esc(it.patient || '—')}</td><td><strong>${money(it.amount)}</strong></td><td>${esc(it.denialCode || '—')}</td><td>${esc(it.reason || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p>No denied claims in this report.</p>'}
+    <h3>Next actions</h3>
+    <ol>${(rep.nextActions || []).map((a) => `<li>${esc(String(a).replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ol>
+    ${rep.unmatchedEraLines > 0 ? `<p><strong>${rep.unmatchedEraLines} unmatched ERA payment(s) totalling ${money(rep.unmatchedEraTotal)}</strong> — match them on the ERA tab so the AR above isn't overstated.</p>` : ''}
+    ${bad.count > 0 ? `<h3>Rows that could not be used (${bad.count})</h3>
+    <p class="muted">These rows were left out of every total. Showing the first ${bad.sample.length}.</p>
+    <div class="table-wrap"><table><thead><tr><th>Row</th><th>Reason</th></tr></thead>
+    <tbody>${bad.sample.map((b) => `<tr><td>${esc(b.row)}</td><td>${esc(b.reason)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${rep.note ? `<p class="muted">${esc(rep.note)}</p>` : ''}
+  </div>`;
+}
+
+async function renderArAudit() {
+  const source = state.arAuditSource || 'upload';
+  const rep = state.arAuditReport || null;
+  const err = state.arAuditErr || null;
+  return `
+  <div class="card">
+    <h2>AR Audit <span class="pill">self-serve Free AR Audit</span></h2>
+    <p>Upload your aging report (CSV) or run the same audit on this clinic's live data. Nothing is stored — the file is analysed and discarded. Every figure is computed from the rows supplied only; no recovery percentage or forecast is estimated.</p>
+    <div class="btnrow">
+      <button class="btn ${source === 'upload' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="upload">Upload aging report</button>
+      <button class="btn ${source === 'live' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="live">Use my live data</button>
+    </div>
+    ${err ? `<p class="err-text">${esc(err)}</p>` : ''}
+    ${source === 'upload' ? `
+    <form class="grid" data-form="ar-audit-upload">
+      <label>Aging report (CSV file)<input type="file" name="file" accept=".csv,text/csv"></label>
+      <label>Or paste CSV text<textarea name="csvText" rows="4" placeholder="payer,claim,patient,amount,date_of_service,denied"></textarea></label>
+      <button class="btn" type="submit">Run audit on this file</button>
+    </form>
+    <p class="err-text" id="arAuditErr" style="display:none"></p>
+    <div class="btnrow"><a class="btn ghost" href="data:text/csv;charset=utf-8,payer%2Cclaim%2Cpatient%2Camount%2Cdate_of_service%2Cdenied%0A" download="ar-aging-template.csv">Download blank template (CSV)</a></div>
+    <p class="muted">Template headers: payer, claim, patient, amount, date_of_service, denied. Amounts like $1,234.56 work; dates as YYYY-MM-DD or MM/DD/YYYY; denied as yes/no.</p>` : `
+    <p>Builds the same report from this clinic's own claims, denials and ERA lines — no file needed.</p>
+    <div class="btnrow"><button class="btn" data-action="ar-audit-live">Run audit on live data</button></div>`}
+  </div>
+  ${rep ? arAuditReportHtml(rep) : ''}`;
+}
+
+// ------------------------------------------- Pass 12: payer rules + limits
+
+function payerRuleConfigText(rule) {
+  const cfg = rule.config || {};
+  switch (rule.rule_type) {
+    case 'modifier-required': return `Modifier ${esc(cfg.modifier || '—')} required`;
+    case 'units-max': return `At most ${esc(cfg.maxUnits !== undefined && cfg.maxUnits !== null ? cfg.maxUnits : '—')} unit(s) per claim`;
+    case 'auth-required': return 'Authorization required on every claim';
+    case 'cpt-allowed': return `Allowed CPTs: ${esc((cfg.cptCodes || []).join(', ') || '—')}`;
+    case 'note': return esc(cfg.text || '');
+    default: return esc(JSON.stringify(cfg));
+  }
+}
+
+function payerRuleFormHtml(rule, ruleTypes) {
+  const isEdit = !!rule;
+  const type = rule ? rule.rule_type : (ruleTypes[0] || 'modifier-required');
+  const cfg = rule ? (rule.config || {}) : {};
+  const cpt = rule ? (rule.cpt_code || '') : '';
+  const field = (forType, inner) => `<div data-config-for="${forType}" style="${forType === type ? '' : 'display:none'}">${inner}</div>`;
+  return `
+  <form class="grid" data-form="${isEdit ? 'edit-payer-rule' : 'add-payer-rule'}">
+    ${isEdit ? `<input type="hidden" name="rule_id" value="${rule.id}">` : ''}
+    <label>Payer<input name="payer" required value="${esc(rule ? rule.payer : '')}" placeholder="Aetna"></label>
+    <label>CPT<select name="cpt_code"><option value="">All CPTs</option>${CPTS.map((c) => `<option value="${c}" ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>Rule type<select name="rule_type">${ruleTypes.map((t) => `<option ${t === type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    ${field('modifier-required', `<label>Modifier<input name="modifier" value="${esc(cfg.modifier || '')}" placeholder="59"></label>`)}
+    ${field('units-max', `<label>Max units<input name="maxUnits" type="number" min="1" step="1" value="${esc(cfg.maxUnits !== undefined && cfg.maxUnits !== null ? cfg.maxUnits : '')}"></label>`)}
+    ${field('auth-required', `<p class="muted">No extra setting needed — the rule fires when a claim has no authorization linked.</p>`)}
+    ${field('cpt-allowed', `<span>Allowed CPTs</span><span>${CPTS.map((c) => `<label class="check"><input type="checkbox" name="cptCodes" value="${c}" ${(cfg.cptCodes || []).includes(c) ? 'checked' : ''}> ${c}</label>`).join(' ')}</span>`)}
+    ${field('note', `<label>Note<textarea name="noteText" rows="2">${esc(cfg.text || '')}</textarea></label>`)}
+    <label class="check"><input type="checkbox" name="is_active" ${rule ? (rule.is_active ? 'checked' : '') : 'checked'}> Active</label>
+    <button class="btn" type="submit">${isEdit ? 'Save rule' : 'Add rule'}</button>
+    ${isEdit ? `<button class="btn ghost" type="button" data-action="rule-edit-cancel">Cancel</button>` : ''}
+  </form>
+  <p class="err-text" id="prErr" style="display:none"></p>`;
+}
+
+/** Show only the config field that belongs to the selected rule type. */
+function togglePayerRuleConfig(form) {
+  if (!form) return;
+  const sel = form.querySelector('select[name="rule_type"]');
+  if (!sel) return;
+  form.querySelectorAll('[data-config-for]').forEach((el) => {
+    el.style.display = el.dataset.configFor === sel.value ? '' : 'none';
+  });
+}
+
+async function renderPayerRules() {
+  const [rulesRes, limitsRes] = await Promise.all([
+    get(`/api/clinics/${cid()}/payer-rules`),
+    get(`/api/clinics/${cid()}/filing-limits`),
+  ]);
+  const rules = rulesRes.payerRules || rulesRes.rules || [];
+  const ruleTypes = rulesRes.ruleTypes || ['modifier-required', 'units-max', 'auth-required', 'cpt-allowed', 'note'];
+  const limits = limitsRes.filingLimits || [];
+  const owner = isClinicOwner();
+  const editRule = state.editRuleId ? rules.find((x) => x.id === state.editRuleId) : null;
+  return `
+  <div class="card">
+    <h2>Payer rules</h2>
+    <p><strong>Rules are your clinic's own settings — Zenvy ships no payer defaults. A rule only fires for the payer and CPT you set.</strong></p>
+    <p class="muted">Active rules are checked by the claim scrubber. A "note" rule never fails a scrub — it only warns the biller.</p>
+    ${owner ? payerRuleFormHtml(editRule, ruleTypes) : '<p>Only the clinic owner can add or change rules — viewer and biller accounts are read-only here.</p>'}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>CPT</th><th>Type</th><th>Rule</th><th>Active</th><th></th></tr></thead>
+    <tbody>${rules.map((x) => `<tr>
+      <td><strong>${esc(x.payer)}</strong></td>
+      <td>${x.cpt_code ? esc(x.cpt_code) : '<span class="muted">All CPTs</span>'}</td>
+      <td>${esc(x.rule_type)}</td>
+      <td>${payerRuleConfigText(x)}</td>
+      <td>${owner ? `<input type="checkbox" data-action="toggle-payer-rule" data-id="${x.id}" ${x.is_active ? 'checked' : ''} aria-label="Rule active">` : (x.is_active ? 'Yes' : 'No')}</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-payer-rule" data-id="${x.id}">Edit</button>
+        <button class="btn danger small" data-action="delete-payer-rule" data-id="${x.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No payer rules yet — the scrubber runs its standard checks only.</td></tr>'}</tbody></table></div>
+  </div>
+  <div class="card">
+    <h2>Filing limits</h2>
+    <p class="muted">How many days each payer allows from the date of service to file a claim. A payer with no limit here uses the 365-day default.</p>
+    ${owner ? `<form class="grid" data-form="add-filing-limit">
+      <label>Payer<input name="payer" required placeholder="Aetna"></label>
+      <label>Limit (days)<input name="limit_days" type="number" min="1" step="1" required placeholder="90"></label>
+      <button class="btn" type="submit">Add limit</button>
+    </form>
+    <p class="err-text" id="flErr" style="display:none"></p>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Limit (days)</th><th></th></tr></thead>
+    <tbody>${limits.map((l) => `<tr>
+      <td><strong>${esc(l.payer)}</strong></td><td>${l.limit_days} days</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-filing-limit" data-id="${l.id}" data-days="${l.limit_days}">Edit</button>
+        <button class="btn danger small" data-action="delete-filing-limit" data-id="${l.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="3">No filing limits set — every payer uses the 365-day default.</td></tr>'}</tbody></table></div>
+  </div>`;
+}
+
+// ------------------------------------------------- Pass 12: timely filing
+
+const BAND_LABEL = { ok: 'OK', 'due-soon': 'Due soon', urgent: 'Urgent', expiring: 'Expiring', expired: 'Expired', filed: 'Filed' };
+const BAND_PILL = { ok: 'ok', 'due-soon': 'warn', urgent: 'urgent', expiring: 'bad', expired: 'expired', filed: 'ok' };
+
+function timelyClaimDetailHtml(it) {
+  return `
+  <div class="card">
+    <h2>Claim #${it.claim_id} <span class="pill ${BAND_PILL[it.band] || ''}">${BAND_LABEL[it.band] || esc(it.band)}</span></h2>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${esc(it.patient_initials)}</div><div class="l">Patient</div></div>
+      <div class="stat"><div class="n">${esc(it.payer || '—')}</div><div class="l">Payer</div></div>
+      <div class="stat"><div class="n">${esc(it.cpt_code)} · ${it.units} unit(s)</div><div class="l">CPT</div></div>
+      <div class="stat"><div class="n">${money(it.billed_amount)}</div><div class="l">Billed</div></div>
+      <div class="stat"><div class="n">${esc(it.date_of_service)}</div><div class="l">Date of service</div></div>
+      <div class="stat"><div class="n">${esc(it.deadline)}</div><div class="l">Filing deadline (${it.limit_days} days${it.limit_source === 'default-365' ? ' — 365-day default' : ''})</div></div>
+      <div class="stat"><div class="n">${it.days_left} day(s)</div><div class="l">Days left</div></div>
+      <div class="stat"><div class="n">${it.filed_on_time === true ? 'Yes' : it.filed_on_time === false ? 'No — filed late' : 'Not filed yet'}</div><div class="l">Filed on time</div></div>
+    </div>
+    <p class="muted">Status: ${esc(it.status)}${it.submitted_at ? ` · submitted ${esc(String(it.submitted_at).slice(0, 10))}` : ''}.</p>
+    <div class="btnrow">
+      <button class="btn ghost" data-action="goto-tab" data-tab="claims">Open in Claims</button>
+      <button class="btn ghost" data-action="timely-claim-close">Close detail</button>
+    </div>
+  </div>`;
+}
+
+async function renderTimelyFiling() {
+  const r = await get(`/api/clinics/${cid()}/timely-filing`);
+  const items = r.items || [];
+  const counts = r.counts || {};
+  const attention = r.attention || 0;
+  const detail = state.timelyClaimId ? items.find((i) => i.claim_id === state.timelyClaimId) : null;
+  return `
+  <div class="card">
+    <h2>Timely filing</h2>
+    <p>Every payer gives a filing window from the date of service — miss it and the denial is unrecoverable. Claims are listed most urgent first; click a row to see the claim detail.</p>
+    <div class="statgrid">
+      <div class="stat hero"><div class="n">${attention}</div><div class="l">claims need attention</div></div>
+      <div class="stat"><div class="n">${counts.ok || 0}</div><div class="l">OK</div></div>
+      <div class="stat"><div class="n">${counts['due-soon'] || 0}</div><div class="l">Due soon</div></div>
+      <div class="stat"><div class="n">${counts.urgent || 0}</div><div class="l">Urgent</div></div>
+      <div class="stat"><div class="n">${counts.expiring || 0}</div><div class="l">Expiring</div></div>
+      <div class="stat"><div class="n">${counts.expired || 0}</div><div class="l">Expired</div></div>
+      <div class="stat"><div class="n">${counts.filed || 0}</div><div class="l">Filed</div></div>
+    </div>
+  </div>
+  ${detail ? timelyClaimDetailHtml(detail) : ''}
+  <div class="card">
+    <h2>Claims by deadline</h2>
+    ${items.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>Status</th><th>Date of service</th><th>Deadline</th><th>Days left</th><th>Filed on time</th><th>Band</th></tr></thead>
+    <tbody>${items.map((it) => `<tr data-action="timely-claim" data-id="${it.claim_id}" style="cursor:pointer" title="Open claim detail">
+      <td><strong>#${it.claim_id}</strong></td><td>${esc(it.patient_initials)}</td><td>${esc(it.payer || '—')}</td>
+      <td>${pillFor(it.status)}</td><td>${esc(it.date_of_service)}</td>
+      <td>${esc(it.deadline)}${it.limit_source === 'default-365' ? `<br><span class="muted">365-day default — <a href="#" data-action="goto-tab" data-tab="payer-rules">set this payer's real limit</a></span>` : `<br><span class="muted">${it.limit_days}-day limit</span>`}</td>
+      <td>${it.days_left} day${it.days_left === 1 ? '' : 's'}</td>
+      <td>${it.filed_on_time === true ? 'Yes' : it.filed_on_time === false ? 'No' : 'Not filed yet'}</td>
+      <td><span class="pill ${BAND_PILL[it.band] || ''}">${BAND_LABEL[it.band] || esc(it.band)}</span></td>
+    </tr>`).join('')}</tbody></table></div>` : '<p>No open claims to track — paid claims are done.</p>'}
+  </div>`;
+}
+
+// ------------------------------------------------------- Pass 12: PWA card
+
+/** Phone app + push alerts card (Pass 12 #54). Renders into every
+ *  [data-pwa-card] slot on the current tab (dashboard + settings).
+ *  pwa.js calls this on install-prompt / install events when present.
+ *  Reads the global pwaStatus that pwa.js maintains; safe to call
+ *  before pwa.js has refreshed it (shows the not-set-up states). */
+function pwaCardHtml() {
+  if (typeof pwaStatus === 'undefined' || !pwaStatus) {
+    return '<p class="muted">Phone app &amp; alerts are loading…</p>';
+  }
+  const s = pwaStatus;
+  let install = '';
+  if (s.installed) install = '<p><strong>Installed on this phone ✓</strong></p>';
+  else if (s.installable) install = '<p>Install Zenvy on this phone for one-tap access.</p><div class="btnrow"><button class="btn" data-action="pwa-install">Install app</button></div>';
+  let alerts = '';
+  if (!s.supported) alerts = '<p>Push alerts aren\'t supported in this browser.</p>';
+  else if (!s.vapidConfigured) alerts = '<p>Push alerts aren\'t set up on the server yet.</p>';
+  else if (!s.subscribed) alerts = '<p>Get denial and auth-expiry alerts on this phone, even when the app is closed.</p><div class="btnrow"><button class="btn" data-action="pwa-subscribe">Turn on phone alerts</button></div>';
+  else alerts = '<p><strong>Alerts on for this phone</strong></p><div class="btnrow"><button class="btn ghost" data-action="pwa-unsubscribe">Turn off</button></div>';
+  const inApp = s.supported ? '<p class="muted">While the app is open, new urgent denials and authorizations expiring within 7 days also alert here.</p>' : '';
+  return install + alerts + inApp;
+}
+
+function renderPwaCard() {
+  document.querySelectorAll('[data-pwa-card]').forEach((slot) => { slot.innerHTML = pwaCardHtml(); });
 }
 
 // ------------------------------------------------------------ form handling
@@ -1527,6 +1889,78 @@ document.addEventListener('submit', async (e) => {
     } else if (kind === 'change-password') {
       await post('/api/auth/change-password', { currentPassword: data.currentPassword, newPassword: data.newPassword });
       toast('Password changed — you are signed out everywhere else.');
+    } else if (kind === 'add-fee-schedule' || kind === 'edit-fee-schedule') {
+      const isEdit = kind === 'edit-fee-schedule';
+      const body = {
+        payer: data.payer, cpt_code: data.cpt_code, rate: Number(data.rate),
+        effective_from: data.effective_from || null, is_active: !!data.is_active,
+      };
+      try {
+        if (isEdit) {
+          await patch(`/api/clinics/${cid()}/fee-schedules/${data.fee_id}`, body);
+          state.editFeeId = null;
+          toast('Fee schedule updated.');
+        } else {
+          await post(`/api/clinics/${cid()}/fee-schedules`, body);
+          toast('Fee schedule added.');
+        }
+      } catch (err) {
+        const box = $('#feeErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'ar-audit-upload') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const ta = form.querySelector('textarea[name="csvText"]');
+      try {
+        let csvText = ta ? ta.value : '';
+        if (file) csvText = await readFileAsText(file);
+        if (!csvText.trim()) throw new Error('Upload a CSV file or paste your aging report first.');
+        const r = await post(`/api/clinics/${cid()}/ar-audit`, { csvText });
+        state.arAuditReport = r.report;
+        state.arAuditSource = 'upload';
+        state.arAuditErr = null;
+        toast('AR audit ready.');
+      } catch (err) {
+        const box = $('#arAuditErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'add-payer-rule' || kind === 'edit-payer-rule') {
+      const isEdit = kind === 'edit-payer-rule';
+      const cfg = {};
+      if (data.rule_type === 'modifier-required') cfg.modifier = (data.modifier || '').trim();
+      else if (data.rule_type === 'units-max') cfg.maxUnits = Number(data.maxUnits);
+      else if (data.rule_type === 'cpt-allowed') cfg.cptCodes = [...form.querySelectorAll('input[name="cptCodes"]:checked')].map((cb) => cb.value);
+      else if (data.rule_type === 'note') cfg.text = (data.noteText || '').trim();
+      const body = { payer: data.payer, cpt_code: data.cpt_code || null, rule_type: data.rule_type, config: cfg, is_active: !!data.is_active };
+      try {
+        if (isEdit) {
+          await patch(`/api/clinics/${cid()}/payer-rules/${data.rule_id}`, body);
+          state.editRuleId = null;
+          toast('Payer rule updated.');
+        } else {
+          await post(`/api/clinics/${cid()}/payer-rules`, body);
+          toast('Payer rule added.');
+        }
+      } catch (err) {
+        const box = $('#prErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'add-filing-limit') {
+      try {
+        await post(`/api/clinics/${cid()}/filing-limits`, { payer: data.payer, limit_days: Number(data.limit_days) });
+        toast('Filing limit added.');
+      } catch (err) {
+        const box = $('#flErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
     } else if (kind === 'csv-import') {
       const file = form.querySelector('input[type="file"]').files[0];
       const rows = parseCsv(await readFileAsText(file));
@@ -1688,6 +2122,62 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Delete this claim? Any linked session is unlinked and can be billed again.')) return;
       const r = await del(`/api/clinics/${cid()}/claims/${id}`);
       toast('Claim deleted. ' + (r.note || ''));
+    } else if (action === 'edit-fee-schedule') {
+      state.editFeeId = Number(id);
+    } else if (action === 'fee-edit-cancel') {
+      state.editFeeId = null;
+    } else if (action === 'delete-fee-schedule') {
+      if (!confirm('Delete this fee schedule rate? Underpayment checks for this payer + CPT will stop until a rate is added again.')) return;
+      await del(`/api/clinics/${cid()}/fee-schedules/${id}`);
+      toast('Fee schedule deleted.');
+    } else if (action === 'underpay-add-rate') {
+      state.feePrefill = { payer: btn.dataset.payer || '', cpt: btn.dataset.cpt || '97153' };
+      state.tab = 'fee-schedules';
+    } else if (action === 'ar-audit-source') {
+      state.arAuditSource = btn.dataset.source || 'upload';
+    } else if (action === 'ar-audit-live') {
+      try {
+        const r = await get(`/api/clinics/${cid()}/ar-audit/live`);
+        state.arAuditReport = r.report;
+        state.arAuditSource = 'live';
+        state.arAuditErr = null;
+        toast('Live AR audit ready.');
+      } catch (err) {
+        state.arAuditErr = err.message;
+        toast(err.message, true);
+      }
+    } else if (action === 'edit-payer-rule') {
+      state.editRuleId = Number(id);
+    } else if (action === 'rule-edit-cancel') {
+      state.editRuleId = null;
+    } else if (action === 'toggle-payer-rule') {
+      await patch(`/api/clinics/${cid()}/payer-rules/${id}`, { is_active: btn.checked });
+      toast(btn.checked ? 'Payer rule active.' : 'Payer rule paused.');
+    } else if (action === 'delete-payer-rule') {
+      if (!confirm('Delete this payer rule? The scrubber will stop applying it.')) return;
+      await del(`/api/clinics/${cid()}/payer-rules/${id}`);
+      toast('Payer rule deleted.');
+    } else if (action === 'edit-filing-limit') {
+      const days = prompt('Filing limit in days for this payer:', btn.dataset.days || '365');
+      if (days === null) return;
+      const n = Number(days);
+      if (!Number.isInteger(n) || n < 1) { toast('Enter a whole number of days, 1 or more.', true); return; }
+      await patch(`/api/clinics/${cid()}/filing-limits/${id}`, { limit_days: n });
+      toast('Filing limit updated.');
+    } else if (action === 'delete-filing-limit') {
+      if (!confirm('Delete this filing limit? The payer falls back to the 365-day default.')) return;
+      await del(`/api/clinics/${cid()}/filing-limits/${id}`);
+      toast('Filing limit deleted.');
+    } else if (action === 'timely-claim') {
+      state.timelyClaimId = Number(id);
+    } else if (action === 'timely-claim-close') {
+      state.timelyClaimId = null;
+    } else if (action === 'pwa-install') {
+      if (typeof pwaInstall === 'function') { await pwaInstall(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
+    } else if (action === 'pwa-subscribe') {
+      if (typeof pwaSubscribe === 'function') { await pwaSubscribe(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
+    } else if (action === 'pwa-unsubscribe') {
+      if (typeof pwaUnsubscribe === 'function') { await pwaUnsubscribe(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
     } else if (action === 'goto-subscribe') {
       state.tab = 'subscribe';
       renderTab();
@@ -1787,6 +2277,10 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.matches && e.target.matches('select[name="rule_type"]')) {
+    togglePayerRuleConfig(e.target.closest('form'));
+    return;
+  }
   if (e.target.id === 'claimFilter') {
     state.claimFilter = e.target.value;
     renderTab();

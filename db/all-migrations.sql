@@ -1,15 +1,18 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 24 tables, seeds the 5 automation rules + 11 vendor
+-- -> Run. It creates all 30 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
 -- widens the user/audit role checks for the 'clinic' role (Pass 5),
 -- adds email verification (Pass 8: users.email_verified + email_codes)
 -- and the billing fields (Pass 8: paddle_next_billed_at, last4,
 -- cancel-at-period-end).
+-- Pass 12 (branch pass12): fee schedules (017), payer rules + filing
+-- limits + claims.submitted_at (018), push subscriptions (019).
+-- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 016_billing_fields.sql, in order, with exactly FOUR adjustments so this
+-- 020_agent_tasks.sql, in order, with exactly FOUR adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -821,6 +824,161 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   filename TEXT PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- ----------------------------------------------------------------------------
+-- 017_fee_schedules.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 017_fee_schedules.sql — payer fee schedules (Pass 12, catalog #40)
+-- Zenvy Digitals Billing Platform.
+--
+-- Contracted rate per CPT per payer, stored per clinic. Underpayment
+-- detection (catalog #39, src/underpayments.js) compares what a payer
+-- actually paid on a claim against rate * units from this table.
+--
+-- App-layer rules these tables rely on (enforced in code, not DDL):
+--   * payer is free text (the payer name as it appears on patients.payer);
+--     it is trimmed on write, never invented.
+--   * cpt_code must be a valid ABA code (97151-97158) — validated in
+--     src/routes/fee-schedules.js, not here.
+--   * Only ONE active rate per (clinic, payer, cpt_code): the UNIQUE
+--     constraint below enforces it. A renegotiated rate is a PATCH of
+--     the existing row (or deactivate the old row and create a new one
+--     after changing the payer/cpt), never a second live row.
+--   * A claim whose payer/CPT has NO rate on file is never treated as
+--     underpaid — it is reported separately as 'no-rate'.
+
+CREATE TABLE IF NOT EXISTS fee_schedules (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  cpt_code TEXT NOT NULL,
+  rate NUMERIC(12,2) NOT NULL CHECK (rate > 0),
+  effective_from DATE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer, cpt_code)
+);
+CREATE INDEX IF NOT EXISTS idx_fee_schedules_clinic_payer ON fee_schedules(clinic_id, payer);
+CREATE INDEX IF NOT EXISTS idx_fee_schedules_clinic_cpt ON fee_schedules(clinic_id, cpt_code);
+
+-- ----------------------------------------------------------------------------
+-- 018_payer_rules.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 018_payer_rules.sql — Pass 12 (#43 payer-specific scrubbing rules,
+-- #64 timely filing deadline tracker).
+--
+-- PAYER RULES ARE CLINIC-CONFIGURED, NEVER INVENTED: this migration ships
+-- ZERO payer-specific defaults. The tables only hold the RULE TYPES
+-- (modifier-required, units-max, auth-required, cpt-allowed, note) and the
+-- clinic fills in its own per-payer values. A payer rule that was never
+-- configured simply never fires.
+--
+-- payer_rules: one rule per (clinic, payer, CPT-or-all, rule type).
+--   rule_type 'note' is informational only — it never fails a scrub.
+-- payer_filing_limits: one timely-filing limit (days) per (clinic, payer).
+--   A payer with no row here falls back to 365 days (labelled
+--   'default-365' in the tracker output, never presented as a real rule).
+-- claims.submitted_at: stamped when a claim's status becomes 'submitted'
+--   (see the submit route) so the tracker can tell filed-on-time from
+--   filed-late. pg-mem compatible (plain DDL, no plpgsql).
+
+CREATE TABLE IF NOT EXISTS payer_rules (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  cpt_code TEXT,
+  rule_type TEXT NOT NULL
+    CHECK (rule_type IN ('modifier-required', 'units-max', 'auth-required', 'cpt-allowed', 'note')),
+  config JSONB NOT NULL DEFAULT '{}',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer, cpt_code, rule_type)
+);
+CREATE INDEX IF NOT EXISTS idx_payer_rules_clinic_payer ON payer_rules(clinic_id, payer);
+
+CREATE TABLE IF NOT EXISTS payer_filing_limits (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  limit_days INTEGER NOT NULL CHECK (limit_days > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer)
+);
+CREATE INDEX IF NOT EXISTS idx_payer_filing_limits_clinic ON payer_filing_limits(clinic_id);
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+
+-- ----------------------------------------------------------------------------
+-- 019_push_subscriptions.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 019_push_subscriptions.sql — Pass 12 (#54 PWA + push notifications).
+--
+-- One row per browser/device that opted in to push alerts for a clinic.
+-- The browser's push endpoint is globally unique (one device = one
+-- endpoint), and the p256dh/auth keys are the encryption keys the
+-- server needs to send that device a payload — they are opaque
+-- browser material, never a password or credential. Deleting a clinic
+-- removes its subscriptions with it. pg-mem compatible (plain DDL).
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  endpoint TEXT NOT NULL UNIQUE,
+  keys JSONB NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+
+-- ----------------------------------------------------------------------------
+-- 020_agent_tasks.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 020_agent_tasks.sql — Pass 12 (Zenvy Agent task-run model).
+--
+-- DB-backed background tasks: the owner gives the agent a job in plain
+-- words ("appeal this denial", "prepare my weekly report") and the
+-- agent breaks it into steps, works through them, and reports back.
+-- The app runs on serverless, where a function instance can freeze
+-- mid-task — so tasks live in the database, not in memory. Starting a
+-- task returns immediately; the server works the steps asynchronously,
+-- and a later status poll resumes a task whose updated_at went stale
+-- (see src/agent-tasks.js). Steps are quick and idempotent, so a
+-- resumed task never repeats a side effect (e.g. an appeal draft is
+-- reused, never created twice).
+--
+-- Guardrails: a task only ever PREPARES work through the existing
+-- orchestrator (src/agent.js runAction) — no payer submissions, no
+-- payments, no deletes. Every task start + completion is audited
+-- (entity 'agent_task'). pg-mem compatible (plain DDL).
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  input JSONB NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'running', 'waiting-approval', 'done', 'failed')),
+  result JSONB,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_clinic ON agent_tasks(clinic_id);
+
+CREATE TABLE IF NOT EXISTS agent_task_steps (
+  id SERIAL PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'running', 'done', 'failed', 'skipped')),
+  detail JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_task_steps_task ON agent_task_steps(task_id);
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -837,5 +995,9 @@ INSERT INTO schema_migrations (filename) VALUES
   ('013_security.sql'),
   ('014_reconciliation.sql'),
   ('015_email_verification.sql'),
-  ('016_billing_fields.sql')
+  ('016_billing_fields.sql'),
+  ('017_fee_schedules.sql'),
+  ('018_payer_rules.sql'),
+  ('019_push_subscriptions.sql'),
+  ('020_agent_tasks.sql')
 ON CONFLICT (filename) DO NOTHING;

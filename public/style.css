@@ -526,3 +526,35 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   .price-hero .price { font-size: 32px; }
   .who-text { font-size: 12px; }
 }
+
+/* ==================================================================
+   PASS 12 — BLINKING AGENT AVATAR + NEW BAND PILLS
+   The Zenvy Agent avatar is a living character: inline SVG in
+   public/agent.js (agentAvatar) + these keyframes. The eyes blink on
+   a ~4.5s cycle, closed ~120ms (95%–97.7% of the cycle). No video or
+   GIF, works on mobile. prefers-reduced-motion disables the blink.
+   .pill.urgent / .pill.expired are the timely-filing band colours.
+   ================================================================== */
+.agent-avatar { flex: 0 0 auto; display: block; border-radius: 16px; }
+.agent-avatar .agent-eyes ellipse {
+  transform-box: fill-box; transform-origin: center;
+  animation: agent-blink 4.5s infinite;
+}
+@keyframes agent-blink {
+  0%, 93%, 100% { transform: scaleY(1); }
+  95%, 97.7% { transform: scaleY(0.08); }
+}
+.agent-chat-avatar { flex: 0 0 auto; margin-top: 2px; }
+.agent-chat-avatar .agent-avatar { border-radius: 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-avatar .agent-eyes ellipse { animation: none; }
+}
+
+/* Timely-filing band pills (Pass 12 #64). */
+.pill.urgent { background: #fff1e6; color: #c2410c; border-color: #f5c9a8; }
+.pill.expired { background: #7f1d1d; color: #fff; border-color: #7f1d1d; }
+
+/* Underpayment shortfall (Pass 12 #39): red when half or more of the
+   expected amount is missing, amber otherwise. */
+.shortfall-red { color: var(--red); font-weight: 700; }
+.shortfall-amber { color: var(--amber); font-weight: 700; }

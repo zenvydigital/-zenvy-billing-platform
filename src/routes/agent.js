@@ -7,6 +7,19 @@
  *   POST /api/clinics/:clinicId/agent/chat    — Q&A { message }
  *   GET  /api/clinics/:clinicId/agent/watch   — proactive watch list
  *   POST /api/clinics/:clinicId/agent/actions — do a task { action, params }
+ *   POST /api/clinics/:clinicId/agent/tasks   — start a task in plain words { message } → 202
+ *   GET  /api/clinics/:clinicId/agent/tasks   — list tasks, newest first
+ *   GET  /api/clinics/:clinicId/agent/tasks/:id — one task + steps + result
+ *
+ * The task routes (Pass 12) are the task-run model: the owner gives a
+ * job in plain words and the agent does the whole multi-step job
+ * itself, in the background, reporting back in the panel. Starting a
+ * task returns 202 immediately; the steps run asynchronously from
+ * src/agent-tasks.js (DB-backed, so they survive a frozen serverless
+ * instance), and polling the status endpoint resumes a task whose
+ * updated_at went stale. Task starts + completions are audited
+ * (entity 'agent_task'). Starting a task is a write — viewers are
+ * read-only (403), same rule as every other write route.
  *
  * Every route is behind requireAuth + loadClinic, exactly like the
  * rest of the app: a clinic user only ever touches their own clinic
@@ -41,6 +54,13 @@ const {
   WRITE_ACTIONS,
   runAction,
 } = require('../agent');
+const {
+  createAgentTask,
+  listTasks,
+  getTaskWithSteps,
+  runTaskInBackground,
+  maybeResumeTask,
+} = require('../agent-tasks');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -126,6 +146,67 @@ router.post('/actions', async (req, res, next) => {
       action, detail: { needs_owner_approval: done.needsOwnerApproval, result_summary: summarize(action, done.result) },
     });
     res.json({ ok: true, action, result: done.result, needsOwnerApproval: done.needsOwnerApproval, approvalNote: done.approvalNote });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Task-run model (Pass 12) — plain-words jobs, done in the           */
+/* background, reported back in the agent panel.                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Start a task. Body: { message } — plain words, e.g. "appeal this
+ * denial" or "prepare my weekly report". Returns 202 with the task
+ * immediately; the steps run asynchronously (see src/agent-tasks.js).
+ * Viewers are read-only (403) — starting a task can create drafts
+ * and change claim states, so it is a write like any other.
+ */
+router.post('/tasks', async (req, res, next) => {
+  try {
+    if (req.user.role === 'viewer') {
+      throw new ApiError(403, 'Viewer accounts are read-only — ask your clinic owner for a Biller login to make changes.');
+    }
+    const message = req.body && typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    if (!message) throw new ApiError(400, 'Tell Zenvy Agent what to do, in plain words — for example "appeal this denial" or "prepare my weekly report".');
+    if (message.length > 2000) throw new ApiError(400, 'Message is too long — keep it under 2000 characters.');
+    const created = await createAgentTask({ clinic: req.clinic, actor: req.user, message });
+    runTaskInBackground(created.task.id);
+    res.status(202).json({ ok: true, task: created.task });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** List this clinic's tasks, newest first, with step progress. */
+router.get('/tasks', async (req, res, next) => {
+  try {
+    const tasks = await listTasks(req.clinic.id, 20);
+    res.json({ ok: true, tasks });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * One task + its steps + the completion report. Poll this while a
+ * task is running: if the task is 'queued'/'running' and its
+ * updated_at went stale (the instance working it froze), the poll
+ * resumes it from the first step that is not done.
+ */
+router.get('/tasks/:id', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Send a valid task ID.');
+    let task = await getTaskWithSteps(id, req.clinic.id);
+    if (!task) throw new ApiError(404, 'Task not found in this clinic.');
+    if (maybeResumeTask(task)) {
+      // A resume was kicked off — return the current state; the next
+      // poll shows the resumed progress.
+      task = await getTaskWithSteps(id, req.clinic.id);
+    }
+    res.json({ ok: true, task });
   } catch (err) {
     next(err);
   }

@@ -35,6 +35,27 @@
 
 let agentChatLog = [];
 
+/** Blinking Zenvy Agent avatar (Pass 12) — a friendly living character
+ *  in navy + gold, as INLINE SVG + CSS keyframes (see .agent-avatar in
+ *  style.css). Two eyes blink on a ~4.5s cycle (closed ~120ms); a gold
+ *  Z mark and a small smile make it the face, not a logo. Lightweight
+ *  (no video/GIF), works on mobile, and prefers-reduced-motion turns
+ *  the blink off. Reusable: the panel header uses a large one, each
+ *  agent chat message uses a small one. The white Z logo in the header
+ *  stays as the branding — this avatar is the face beside it. */
+function agentAvatar(size) {
+  const s = Number(size) || 48;
+  return `<svg class="agent-avatar" width="${s}" height="${s}" viewBox="0 0 64 64" role="img" aria-label="Zenvy Agent" xmlns="http://www.w3.org/2000/svg">
+    <rect x="2" y="2" width="60" height="60" rx="16" fill="#0b1f3a" stroke="#c9a227" stroke-width="2"/>
+    <g class="agent-eyes" fill="#ffffff">
+      <ellipse cx="24" cy="21" rx="4.2" ry="5"/>
+      <ellipse cx="40" cy="21" rx="4.2" ry="5"/>
+    </g>
+    <path d="M22 33 H42 L24 47 H42" fill="none" stroke="#c9a227" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M25 53 Q32 57.5 39 53" fill="none" stroke="#c9a227" stroke-width="3" stroke-linecap="round"/>
+  </svg>`;
+}
+
 function agentModeBadge(aiConnected, mode) {
   if (aiConnected && mode === 'ai') return '<span class="pill ok">AI connected</span>';
   return '<span class="pill warn">Data-grounded — AI chat not connected yet</span>';
@@ -42,12 +63,15 @@ function agentModeBadge(aiConnected, mode) {
 
 function agentWatchItemHtml(w) {
   const sev = w.severity === 'urgent' ? 'bad' : w.severity === 'high' ? 'warn' : '';
+  // One-tap Run (Pass 12): starts the matching task in plain words —
+  // the agent does the whole job in the background and reports back
+  // in the Tasks card below. Nothing runs on the payer's side.
   const btn = w.action === 'appeal-letter' && w.denialId
-    ? `<button class="btn" data-agent-item-action="appeal-letter" data-denial-id="${w.denialId}">Draft appeal letter</button>`
+    ? `<button class="btn" data-agent-task data-agent-task-message="Appeal denial #${w.denialId}">Run — draft appeal letter</button>`
     : w.action === 'ar-follow-up'
-      ? `<button class="btn" data-agent-item-action="ar-follow-up">Draft follow-up</button>`
+      ? `<button class="btn" data-agent-task data-agent-task-message="Follow up on old AR">Run — draft follow-up</button>`
       : w.action === 'auth-renewals'
-        ? `<button class="btn" data-agent-item-action="auth-renewals">Renewal checklist</button>`
+        ? `<button class="btn" data-agent-task data-agent-task-message="Prepare the authorization renewal checklists">Run — renewal checklist</button>`
         : '';
   return `<div style="padding:12px 0;border-bottom:1px solid var(--line-soft)">
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -97,6 +121,7 @@ async function renderAgent() {
   <div class="card" style="background:var(--navy);border-color:var(--navy);color:#fff">
     <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
       <img src="/logo-light.png" alt="Zenvy Digitals logo" style="height:44px;object-fit:contain">
+      ${agentAvatar(48)}
       <div style="flex:1;min-width:200px">
         <h2 style="color:#fff;margin:0">Zenvy Agent</h2>
         <p style="color:#dbe4ef;margin:4px 0 0">Your clinic's own AI agent — it watches your denials, AR and authorizations, answers from your real data, and does the prep work. Nothing is ever sent to a payer or paid without your approval.</p>
@@ -126,6 +151,18 @@ async function renderAgent() {
   </div>
 
   <div class="card">
+    <h2>Tasks Zenvy Agent is working on</h2>
+    <p class="muted">Give the agent a job in plain words — it breaks it into steps, works through them in the background while you use other tabs, and reports back here. Try “appeal this denial”, “check eligibility for these patients” or “prepare my weekly report”.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input id="agentTaskInput" type="text" placeholder="e.g. Appeal this denial, prepare my weekly report…" autocomplete="off"
+        style="flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:15px">
+      <button class="btn" id="agentTaskStart">Start task</button>
+    </div>
+    <p class="muted" id="agentTaskError" style="margin:8px 0 0"></p>
+    <div id="agentTaskList" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
     <h2>Chat with Zenvy Agent</h2>
     <p class="muted">Ask about denials, AR, authorizations or recoveries — in English or Urdu. Answers come only from your clinic's real numbers; if the data isn't there, the agent says so.</p>
     <div id="agentChatLog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:420px;overflow-y:auto"></div>
@@ -147,10 +184,21 @@ function agentAddChat(role, text, mode) {
   if (!log) return;
   const mine = role === 'me';
   const div = document.createElement('div');
-  div.style.cssText = mine
-    ? 'align-self:flex-end;max-width:85%;background:var(--navy);color:#fff;border-radius:12px 12px 4px 12px;padding:10px 14px;white-space:pre-wrap'
-    : 'align-self:flex-start;max-width:85%;background:var(--navy-50);border:1px solid var(--line-soft);border-radius:12px 12px 12px 4px;padding:10px 14px;white-space:pre-wrap';
-  div.textContent = text;
+  if (mine) {
+    div.style.cssText = 'align-self:flex-end;max-width:85%;background:var(--navy);color:#fff;border-radius:12px 12px 4px 12px;padding:10px 14px;white-space:pre-wrap';
+    div.textContent = text;
+  } else {
+    // Agent messages get the blinking avatar face beside the bubble.
+    div.style.cssText = 'align-self:flex-start;max-width:85%;display:flex;gap:8px;align-items:flex-start';
+    const av = document.createElement('span');
+    av.className = 'agent-chat-avatar';
+    av.innerHTML = agentAvatar(32);
+    const bubble = document.createElement('div');
+    bubble.style.cssText = 'background:var(--navy-50);border:1px solid var(--line-soft);border-radius:12px 12px 12px 4px;padding:10px 14px;white-space:pre-wrap;flex:1;min-width:0';
+    bubble.textContent = text;
+    div.appendChild(av);
+    div.appendChild(bubble);
+  }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
   const modeEl = document.getElementById('agentChatMode');
@@ -210,6 +258,116 @@ function agentActionResultHtml(r) {
   return agentResultHtml('Done — review before you approve', body, r.approvalNote);
 }
 
+/* Task-run view (Pass 12) — the list of background tasks, their
+ * steps and completion reports. Expanded task ids survive list
+ * refreshes; a poll timer runs only while a task is queued/running. */
+let agentTasks = [];
+let agentExpandedTasks = new Set();
+let agentTaskPollTimer = null;
+
+function agentTaskStatusPill(status) {
+  const cls = status === 'done' ? 'ok' : status === 'failed' ? 'bad' : status === 'waiting-approval' ? 'warn' : status === 'running' ? 'warn' : '';
+  const label = status === 'queued' ? 'Queued' : status === 'running' ? 'Working…' : status === 'done' ? 'Done' : status === 'failed' ? 'Failed' : status === 'waiting-approval' ? 'Needs approval' : status;
+  return `<span class="pill ${cls}">${esc(label)}</span>`;
+}
+
+function agentTaskReportHtml(result) {
+  if (!result) return '';
+  const list = (items) => (items && items.length)
+    ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const caps = (result.capabilities || []).length
+    ? `<h3>What I can do</h3><ul>${result.capabilities.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : '';
+  return `<div style="background:var(--navy-50);border:1px solid var(--line-soft);border-radius:8px;padding:12px;margin-top:10px">
+    <p style="margin:0 0 8px"><strong>${esc(result.summary || '')}</strong></p>
+    ${result.checked && result.checked.length ? `<h3 style="margin:8px 0 4px">What I checked</h3>${list(result.checked)}` : ''}
+    ${result.did && result.did.length ? `<h3 style="margin:8px 0 4px">What I did</h3>${list(result.did)}` : ''}
+    ${result.needsOwnerDecision && result.needsOwnerDecision.length ? `<h3 style="margin:8px 0 4px">Needs your decision</h3>${list(result.needsOwnerDecision)}` : ''}
+    ${caps}
+    ${result.approvalNote ? `<p style="background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Needs your approval:</strong> ${esc(result.approvalNote)}</p>` : ''}
+  </div>`;
+}
+
+function agentTaskItemHtml(t) {
+  const open = agentExpandedTasks.has(t.id);
+  const steps = t.steps || [];
+  const stepRows = steps.map((s) => {
+    const mark = s.status === 'done' ? '✓' : s.status === 'failed' ? '✕' : s.status === 'running' ? '…' : '·';
+    return `<li style="margin:2px 0"><span style="display:inline-block;width:18px">${mark}</span>${esc(s.name)} <span class="muted">— ${esc(s.status)}</span></li>`;
+  }).join('');
+  return `<div style="padding:12px 0;border-bottom:1px solid var(--line-soft)">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn" style="padding:4px 10px" data-agent-task-toggle="${t.id}">${open ? '▾' : '▸'}</button>
+      <strong>${esc(t.title)}</strong>
+      ${agentTaskStatusPill(t.status)}
+      <span class="muted">step ${t.stepsDone || 0} of ${t.stepsTotal || steps.length}</span>
+    </div>
+    ${open ? `<ul style="margin:10px 0 0;padding-left:8px;list-style:none">${stepRows}</ul>
+      ${t.status === 'failed' && t.error ? `<p style="color:var(--red);margin:8px 0 0">${esc(t.error)}</p>` : ''}
+      ${t.status === 'done' ? agentTaskReportHtml(t.result) : ''}` : ''}
+  </div>`;
+}
+
+function agentRenderTaskList() {
+  const el = document.getElementById('agentTaskList');
+  if (!el) return;
+  el.innerHTML = agentTasks.length
+    ? agentTasks.map(agentTaskItemHtml).join('')
+    : '<p class="muted">No tasks yet — give Zenvy Agent its first job above, or press Run on an item in “Needs attention”.</p>';
+  el.querySelectorAll('[data-agent-task-toggle]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = Number(btn.dataset.agentTaskToggle);
+      if (agentExpandedTasks.has(id)) agentExpandedTasks.delete(id);
+      else agentExpandedTasks.add(id);
+      // Refresh the expanded task's detail (steps + report) from the server.
+      try {
+        const r = await get(`/api/clinics/${cid()}/agent/tasks/${id}`);
+        const i = agentTasks.findIndex((x) => x.id === id);
+        if (i >= 0 && r.task) agentTasks[i] = r.task;
+      } catch { /* keep the list copy — the toggle still works */ }
+      agentRenderTaskList();
+    });
+  });
+}
+
+async function agentLoadTasks() {
+  try {
+    const r = await get(`/api/clinics/${cid()}/agent/tasks`);
+    agentTasks = r.tasks || [];
+    agentRenderTaskList();
+    const busy = agentTasks.some((t) => t.status === 'queued' || t.status === 'running');
+    if (busy && !agentTaskPollTimer) {
+      agentTaskPollTimer = setInterval(agentLoadTasks, 3000);
+    } else if (!busy && agentTaskPollTimer) {
+      clearInterval(agentTaskPollTimer);
+      agentTaskPollTimer = null;
+    }
+  } catch { /* tasks are a nicety — the panel still loads without them */ }
+}
+
+async function agentStartTask(message) {
+  const errEl = document.getElementById('agentTaskError');
+  if (errEl) errEl.textContent = '';
+  const text = (message || '').trim();
+  if (!text) {
+    if (errEl) errEl.textContent = 'Tell Zenvy Agent what to do, in plain words.';
+    return;
+  }
+  try {
+    const r = await post(`/api/clinics/${cid()}/agent/tasks`, { message: text });
+    if (r.task) {
+      agentTasks.unshift(r.task);
+      agentExpandedTasks.add(r.task.id);
+      agentRenderTaskList();
+      const input = document.getElementById('agentTaskInput');
+      if (input) input.value = '';
+      if (!agentTaskPollTimer) agentTaskPollTimer = setInterval(agentLoadTasks, 3000);
+    }
+  } catch (e) {
+    if (errEl) errEl.textContent = e.message;
+    else toast(e.message, true);
+  }
+}
+
 function wireAgentPanel() {
   const briefBtn = document.getElementById('agentBriefBtn');
   if (briefBtn) {
@@ -262,6 +420,27 @@ function wireAgentPanel() {
       await agentRunAction(action, params);
     });
   });
+
+  // Task-run view (Pass 12): start a task in plain words, load the
+  // task list, and one-tap Run buttons on watch items.
+  const taskStartBtn = document.getElementById('agentTaskStart');
+  const taskInput = document.getElementById('agentTaskInput');
+  if (taskStartBtn) {
+    taskStartBtn.addEventListener('click', async () => {
+      await agentStartTask(taskInput ? taskInput.value : '');
+    });
+  }
+  if (taskInput) {
+    taskInput.addEventListener('keydown', async (e) => {
+      if (e.key === 'Enter') await agentStartTask(taskInput.value);
+    });
+  }
+  document.querySelectorAll('[data-agent-task]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await agentStartTask(btn.dataset.agentTaskMessage || '');
+    });
+  });
+  agentLoadTasks();
 
   const sendBtn = document.getElementById('agentChatSend');
   const input = document.getElementById('agentChatInput');

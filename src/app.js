@@ -106,6 +106,13 @@ app.use('/api/clinics/:clinicId', require('./routes/csv'));
 app.use('/api/clinics/:clinicId', require('./routes/alerts'));
 app.use('/api/clinics/:clinicId', require('./routes/appeals'));
 app.use('/api/clinics/:clinicId/agent', require('./routes/agent'));
+app.use('/api/clinics/:clinicId', require('./routes/fee-schedules'));
+app.use('/api/clinics/:clinicId', require('./routes/underpayments'));
+app.use('/api/clinics/:clinicId/ar-audit', require('./routes/ar-audit'));
+app.use('/api/public/ar-audit', require('./routes/ar-audit').publicRouter);
+app.use('/api/clinics/:clinicId', require('./routes/payer-rules'));
+app.use('/api/clinics/:clinicId', require('./routes/timely-filing'));
+app.use('/api/clinics/:clinicId/push', require('./routes/push'));
 app.use('/api/clinics/:clinicId', require('./routes/integrations').clinic);
 // Pass 7 — advanced features (credentialing, analytics, locations,
 // copay, batch eligibility, branding, self-service vendor connections).
