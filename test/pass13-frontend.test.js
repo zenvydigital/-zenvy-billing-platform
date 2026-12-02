@@ -92,7 +92,7 @@ async function main() {
   for (const cls of ['.dash-head', '.cover-banner', '.statrow', '.chart-card', '.dash-grid-2', '.checklist-2col', '.activity-list', '.preset-grid']) {
     check(`CSS defines ${cls}`, css.includes(cls));
   }
-  check('chart bars use the theme accent', css.includes('.chart .bar') && css.includes('background: var(--accent)'));
+  check('chart bars use the contrast-tuned theme accent (Pass 13.2: --gold-dark, not --accent — brand gold is 2.42:1 on white)', css.includes('.chart .bar') && css.includes('background: var(--gold-dark)'));
 
   // --- dashboard: header, cover, revenue, activity -------------------
   check('dashboard fetches revenue + recent activity', appJs.includes('/analytics/revenue') && appJs.includes('/recent-activity'));

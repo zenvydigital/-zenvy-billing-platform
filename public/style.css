@@ -11,7 +11,7 @@
  * screens the sidebar collapses into a horizontal scrolling nav strip.
  * All ids/classes below are hooks used by public/app.js — do not rename
  * them: #authView #appView #clinicPicker #clinicSelect #whoBox
- * #logoutBtn #tabs #tabContent #simBanner #toast .card .pill .btn
+ * #sideUserChip #userMenu #tabs #tabContent #simBanner #toast .card .pill .btn
  * .btnrow .tab .statgrid .stat .showcase-list .errlist form.grid
  * .muted .hidden .clinicpick .check .big .auth-split .showcase
  */
@@ -34,7 +34,9 @@
   --green-bg: #e6f4ea;
   --red: #d93025;
   --red-bg: #fce8e6;
-  --amber: #e37400;
+  --amber: #b45309; /* Pass 13.2: was #e37400 (3.10:1 on white) — the
+     "Needs review" sub-line and warn pills must read 4.5:1+ on light
+     surfaces. Dark theme overrides --amber below. */
   --amber-bg: #fef7e0;
   --radius: 12px;
   --radius-lg: 16px;
@@ -112,6 +114,9 @@
 /* Dark theme: navy links are unreadable on charcoal, so links and
    summaries go light blue; focus rings go gold. */
 [data-theme="dark"] a { color: #8ab4f8; }
+/* Pass 13.2: the "Simulation mode" pill kept its light-grey fill in
+   Dark, so its grey text sat on grey (faint). Dark fill + light text. */
+[data-theme="dark"] .pill.sim { background: #2a2e35; color: #e8eaed; border-color: #3c4043; }
 [data-theme="dark"] details summary { color: #8ab4f8; }
 [data-theme="dark"] :focus-visible { outline-color: var(--gold); }
 [data-theme="dark"] label input:focus, [data-theme="dark"] label select:focus,
@@ -139,6 +144,12 @@
 [data-theme="custom"] .brand span { color: var(--side-text); }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+/* Boot splash (Pass 13.2, B6): the first paint must be branded, never a
+   blank white page while boot() awaits the session check. Hidden by
+   hideBootSplash() as soon as the first real screen renders. */
+#bootSplash { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: var(--bg); }
+#bootSplash img { width: 64px; height: 64px; }
+#bootSplash p { color: var(--muted); font-size: 14px; margin: 0; }
 body {
   margin: 0;
   font-family: "Google Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -191,8 +202,11 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
   padding: 12px 24px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
 }
 .spacer { flex: 1; }
-/* Signed-in user: navy initial avatar + name/email stacked right. */
-.who { display: flex; align-items: center; gap: 10px; }
+/* Signed-in user: navy initial avatar + name/email stacked right.
+   The whoBox is a <button> (Pass 13.2) — it opens the account menu
+   ("Edit profile" / "Settings" / "Sign out"). */
+.who { display: flex; align-items: center; gap: 10px; background: none; border: none; font: inherit; cursor: pointer; padding: 4px 6px; border-radius: 10px; text-align: left; }
+.who:hover { background: var(--hover); }
 .who-avatar {
   flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%;
   background: var(--navy); color: #fff; font-size: 15px; font-weight: 600;
@@ -203,6 +217,37 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
 /* Top-bar photo (Pass 13.1): the owner's uploaded picture crops to
    the same 36px circle as the initial-letter avatar. */
 .who-avatar.photo { object-fit: cover; }
+
+/* ---------- Account menu (Pass 13.2: "Edit profile" / "Settings" / "Sign out") ---------- */
+/* One fixed menu, positioned next to the trigger (top-bar whoBox below,
+   sidebar chip above) by toggleUserMenu() in public/app.js. */
+.user-menu {
+  position: fixed; z-index: 60; min-width: 220px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow-lg); padding: 6px;
+}
+.user-menu button {
+  display: flex; width: 100%; text-align: left; align-items: center;
+  background: none; border: none; padding: 10px 12px; border-radius: 8px;
+  font: inherit; font-size: 14px; color: var(--ink); cursor: pointer;
+}
+.user-menu button:hover { background: var(--hover); }
+.user-menu .menu-sep { height: 1px; background: var(--line-soft); margin: 6px 4px; }
+
+/* ---------- Sidebar-bottom user chip (Pass 13.2, Design 4) ---------- */
+/* The signed-in person again at the bottom of the sidebar — avatar +
+   name — opening the same account menu as the top bar. */
+.side-user-chip {
+  margin-top: auto; display: flex; align-items: center; gap: 10px; width: 100%;
+  background: var(--side-hover-bg); border: 1px solid var(--side-border); border-radius: 10px;
+  padding: 10px 12px; cursor: pointer; color: var(--side-text); font: inherit; text-align: left;
+}
+.side-user-chip:hover { background: var(--side-active-bg); }
+.side-user-chip .who-avatar { flex: 0 0 32px; width: 32px; height: 32px; font-size: 13px; }
+.side-user-chip .chip-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.side-user-chip .chip-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-user-chip .chip-sub { font-size: 11px; color: var(--side-muted); }
+.side-user-chip .chip-caret { font-size: 11px; color: var(--side-muted); flex: 0 0 auto; }
 
 /* ---------- Your profile card (Settings, Pass 13.1) ---------- */
 .profile-row { display: flex; align-items: center; gap: 14px; margin: 12px 0; }
@@ -239,6 +284,13 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 }
 #simBanner .pill { flex: 0 0 auto; margin-top: 1px; }
 #simBanner .muted { font-size: 13px; line-height: 1.5; }
+/* Short one-line banner text (Pass 13.2): shown only on ≤480px phones,
+   where the full text eats ~6 lines. Hidden on desktop. */
+#simBanner .sim-short { display: none; }
+@media (max-width: 480px) {
+  #simBanner .muted { display: none; }
+  #simBanner .sim-short { display: inline; color: var(--muted); font-size: 13px; line-height: 1.5; }
+}
 
 /* ---------- Pills ---------- */
 .pill {
@@ -327,10 +379,18 @@ select.clinicpick:focus { outline: none; border-color: var(--navy); box-shadow: 
 .stat {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 18px; transition: box-shadow .15s ease;
+  border-left: 3px solid var(--gold-dark); /* Pass 13.2: Design 4 left accent bar.
+    --gold-dark (not --accent): the brand gold #c9a227 is 2.42:1 on white — the
+    bar/icon must clear 3:1 on light surfaces in every theme. */
 }
 .stat:hover { box-shadow: var(--shadow); }
 .stat .n { font-size: 28px; font-weight: 700; color: var(--ink); letter-spacing: -.01em; line-height: 1.2; }
-.stat .l { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+.stat .l { font-size: 13px; color: var(--muted); margin: 2px 0; line-height: 1.45; }
+/* Stat sub-line (Pass 13.2, Design 4): the real figure under the
+   number — "3 claims paid", "Needs review" / "All clear". */
+.stat .s { font-size: 13px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+.stat .s.warn { color: var(--amber); font-weight: 500; }
+.stat .s.ok { color: var(--green); font-weight: 500; }
 
 .errlist { background: var(--red-bg); border: 1px solid #f5c6c2; border-radius: 8px; padding: 10px 14px; margin: 10px 0; color: var(--red); font-size: 13px; }
 .errlist li { margin: 3px 0; }
@@ -535,6 +595,9 @@ select.clinicpick { flex: 1 1 auto; }
 .btn.gold:hover { background: var(--gold-dark); border-color: var(--gold-dark); color: var(--navy); }
 
 /* ---------- Dashboard: Quick-Start checklist ---------- */
+.check-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.check-head h2 { margin: 0; }
+.check-head .pill { flex: 0 0 auto; margin-top: 2px; }
 .card ul.checklist { list-style: none; margin: 14px 0 4px; padding-left: 0; }
 .card ul.checklist li {
   position: relative; padding: 7px 0 7px 32px; margin: 0;
@@ -548,22 +611,43 @@ select.clinicpick { flex: 1 1 auto; }
 }
 .card ul.checklist li.done { color: var(--ink); }
 .card ul.checklist li.done::before {
-  content: "✓"; border-color: var(--green); background: var(--green); color: #fff;
+  content: "✓"; border-color: var(--green); background: var(--green); color: var(--surface);
   font-size: 12px; font-weight: 700; line-height: 17px; text-align: center;
 }
+/* Pass 13.2: the glyph uses the surface colour, not white — white on
+   the Dark theme's light green #81c995 was 1.96:1 (invisible); the
+   surface colour reads on the green circle in every theme. */
+/* Checklist sub-description (Pass 13.2, Design 4): the real figure
+   under each step title — "Signed", "3 patients", "No payments yet". */
+.card ul.checklist li .ck-title { display: block; font-weight: 500; }
+.card ul.checklist li .ck-sub { display: block; font-size: 13px; color: var(--muted); margin-top: 1px; }
 
-/* ---------- Dashboard: "Needs attention" alert rows (no emoji) ---------- */
+/* ---------- Dashboard: "Needs attention" alert rows (no emoji) ----------
+   Pass 13.2: at 390px the auth rows spilled past the card's right edge
+   (scrollWidth 333 vs clientWidth 324 — the auth number broke
+   mid-word). Items wrap inside the card now: long tokens may break,
+   and the "ends in N days — M units left" tail drops to its own line
+   on narrow screens. */
 .alert-item {
-  display: flex; gap: 12px; align-items: flex-start;
+  display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap;
   padding: 12px 14px; margin: 10px 0; border-radius: 10px;
   border: 1px solid var(--line); border-left: 3px solid var(--amber);
   background: var(--amber-bg); color: var(--ink-soft); font-size: 14px; line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.alert-item .alert-main { min-width: 0; }
+.alert-item .alert-tail { min-width: 0; }
+@media (max-width: 640px) {
+  .alert-item .alert-tail { flex-basis: 100%; }
 }
 .alert-item::before {
   content: "!"; flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%;
-  background: var(--amber); color: #fff; font-size: 13px; font-weight: 700;
+  background: var(--amber); color: var(--surface); font-size: 13px; font-weight: 700;
   line-height: 22px; text-align: center; margin-top: 1px;
 }
+/* Pass 13.2: the "!" uses the surface colour, not white — white on the
+   Dark theme's light amber #fbbc04 was ~1.8:1; the surface colour reads
+   on the amber/red circles in every theme. */
 .alert-item.bad { border-left-color: var(--red); background: var(--red-bg); }
 .alert-item.bad::before { background: var(--red); }
 .alert-item strong { color: var(--ink); }
@@ -572,8 +656,9 @@ select.clinicpick { flex: 1 1 auto; }
 .clinic-summary .clinic-meta { font-size: 13px; }
 .clinic-summary .clinic-meta strong { color: var(--ink); }
 .clinic-summary .statgrid { margin-top: 18px; }
-.stat.hero { border-top: 3px solid var(--gold); }
-.stat.hero .n { color: var(--navy); }
+/* Pass 13.2: the hero number used var(--navy) — 1.02:1 on the Dark
+   surface, invisible. Theme ink reads in every theme, including Dark. */
+.stat.hero .n { color: var(--ink); }
 
 /* ---------- Auth screens: stacked form card, full-width primary ---------- */
 .auth-form { padding: 28px; }
@@ -672,11 +757,18 @@ input::placeholder, textarea::placeholder { color: #80868b; }
    inline Custom values) — nothing here hard-codes a theme colour.
    ================================================================== */
 
-/* ---------- Dashboard header bar (logo + big clinic name) ---------- */
+/* ---------- Dashboard header bar (logo + big clinic name) ----------
+   Pass 13.2 (Design 4): a full-width white header bar at the very top
+   of the dashboard — round logo/initial + BIG clinic name + location
+   line + slim meta line on the left. Not a card any more. The
+   Simulation banner sits directly below it (moved there by renderTab
+   in public/app.js). */
 .dash-head {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-  padding: 20px 24px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  padding: 20px 24px; margin-bottom: 16px; box-shadow: var(--shadow);
 }
+.dash-head-text { min-width: 0; flex: 1; }
 .dash-head .clinic-logo {
   flex: 0 0 64px; width: 64px; height: 64px; border-radius: 50%;
   object-fit: cover; background: #fff; border: 2px solid var(--line);
@@ -693,21 +785,41 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 .dash-head .clinic-tag { color: var(--muted); font-size: 14px; margin-top: 2px; }
 .dash-head .clinic-meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
 
-/* ---------- Cover banner ---------- */
+/* ---------- Cover banner ----------
+   Pass 13.2: a square/logo image must NEVER look stretched or
+   cropped-ugly (a square logo used to fill the banner as a giant
+   cropped Z). The cover renders with object-fit: contain, centred,
+   on a themed gradient band — never stretched, never cropped. The
+   overlay (name • location + real BAA pill) is app-rendered text, so
+   it never clips on mobile. */
 .cover-banner {
   border-radius: var(--radius-lg); overflow: hidden; margin-bottom: 16px;
   height: 180px; position: relative; box-shadow: var(--shadow);
   border: 1px solid var(--line);
+  background: linear-gradient(115deg, var(--navy) 0%, #1d3a5f 55%, #2b4a73 100%);
 }
-.cover-banner img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover-banner img { width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; }
 .cover-banner.fallback {
   background: linear-gradient(115deg, var(--navy) 0%, #1d3a5f 55%, #2b4a73 100%);
-  display: flex; align-items: flex-end; padding: 16px 20px;
 }
+.cover-overlay {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+  padding: 14px 18px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .55));
+}
+.cover-banner .cover-overlay .cover-title { color: #ffffff; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; text-shadow: 0 1px 2px rgba(0, 0, 0, .4); }
+.cover-baa { flex: 0 0 auto; background: rgba(255, 255, 255, .95); color: #202124; border-color: transparent; }
+.cover-add-btn { position: absolute; top: 12px; right: 12px; }
 /* Pass 13.1: fully opaque white — the old rgba(255,255,255,.85) was
    the one sub-1 opacity on text in the file, and it sat on the navy
    fallback banner. */
 .cover-banner.fallback span { color: #ffffff; font-size: 13px; font-weight: 500; }
+/* The fallback-span rule above also matches the BAA pill — but the
+   pill sits on a near-white background, so white text on it is
+   invisible (caught in Dark, where the fallback banner is the only
+   banner most clinics see). The pill keeps its own dark text. */
+.cover-banner.fallback span.cover-baa { color: #202124; }
 
 /* ---------- Stat row: 4 stats + revenue chart ---------- */
 .statrow {
@@ -716,7 +828,7 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 }
 .statrow .stat { margin: 0; }
 .stat .ic { display: block; margin-bottom: 6px; }
-.stat .ic svg { width: 20px; height: 20px; stroke: var(--accent); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.stat .ic svg { width: 20px; height: 20px; stroke: var(--gold-dark); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .chart-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 18px; box-shadow: var(--shadow);
@@ -728,7 +840,7 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 .chart .bar-val { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .chart .bar {
   width: 100%; max-width: 34px; border-radius: 5px 5px 0 0;
-  background: var(--accent); min-height: 4px;
+  background: var(--gold-dark); min-height: 4px; /* Pass 13.2: --gold-dark, not --accent (see .stat) */
 }
 .chart .bar.zero { background: var(--line); }
 .chart .bar-lab { font-size: 11px; color: var(--muted); }
@@ -747,7 +859,7 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   font-size: 14px; color: var(--ink-soft); line-height: 1.5;
 }
 .activity-list li:last-child { border-bottom: none; }
-.activity-list .dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-top: 7px; }
+.activity-list .dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--gold-dark); margin-top: 7px; }
 .activity-list .when { margin-left: auto; flex: 0 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
 /* ---------- Appearance & branding (Settings) ---------- */
@@ -765,7 +877,10 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 .preset-card .prev .mini-lines i { display: block; height: 6px; border-radius: 3px; background: rgba(127, 127, 127, .35); margin: 5px 0; }
 .preset-card .pname { display: block; font-size: 13px; font-weight: 600; color: var(--ink); padding: 8px 12px 0; }
 .preset-card .pnote { display: block; font-size: 11px; color: var(--muted); padding: 2px 12px 0; }
-.cover-preview { max-width: 100%; max-height: 140px; border-radius: 10px; border: 1px solid var(--line); display: block; margin: 8px 0; object-fit: cover; }
+/* Settings cover preview (Pass 13.2): same rule as the dashboard
+   banner — contain, centred, on the themed gradient band, so a square
+   logo never renders as a giant cropped image here either. */
+.cover-preview { width: 100%; height: 140px; border-radius: 10px; border: 1px solid var(--line); display: block; margin: 8px 0; object-fit: contain; object-position: center; background: linear-gradient(115deg, var(--navy) 0%, #1d3a5f 55%, #2b4a73 100%); }
 
 /* ---------- Pass 13 responsive ---------- */
 @media (max-width: 1100px) {
@@ -779,6 +894,9 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   .tab svg { flex-basis: 16px; width: 16px; height: 16px; }
   .tab { gap: 7px; padding: 8px 10px; }
   .tab-group { display: none; }
+  /* The sidebar chip lives at the bottom of the desktop sidebar; on
+     mobile the top-bar whoBox menu is the way in, so the chip hides. */
+  .side-user-chip { display: none; }
   .cover-banner { height: 132px; }
   .dash-head .clinic-name { font-size: 21px; }
   .dash-head .clinic-logo { flex-basis: 52px; width: 52px; height: 52px; font-size: 21px; }
@@ -787,4 +905,38 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   .statrow { grid-template-columns: 1fr; }
   .cover-banner { height: 110px; }
   .dash-head { padding: 16px; gap: 12px; }
+}
+
+/* ---------- Pass 13.2: Zenvy Agent — rich chat + floating panel ---------- */
+.agent-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.chip { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+.chip:hover { border-color: var(--gold-dark); }
+.agent-table { width: 100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 13px; }
+.agent-table caption { text-align: left; font-weight: 700; padding: 4px 0; }
+.agent-table th, .agent-table td { border-bottom: 1px solid var(--line-soft); padding: 6px 8px; text-align: left; }
+.agent-table th { color: var(--muted); font-weight: 600; }
+.agent-table td:last-child, .agent-table th:last-child { text-align: right; }
+.typing-dots { display: inline-flex; gap: 4px; background: var(--navy-50); border: 1px solid var(--line-soft); border-radius: 12px; padding: 12px 14px; }
+.typing-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: typing-bounce 1.2s infinite; }
+.typing-dots i:nth-child(2) { animation-delay: .15s; }
+.typing-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-4px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .typing-dots i { animation: none; } }
+#agentChatMic.listening, #agentFloatMic.listening { background: #fee2e2; border-color: var(--red); }
+.task-progress { height: 6px; background: var(--line-soft); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+.task-progress i { display: block; height: 100%; background: var(--gold-dark); }
+/* Floating agent button + panel (follow-up 5): on every screen once
+   signed in; small collapsible button, panel slides up over content
+   with a clear close button, never blocking content on mobile. */
+.agent-fab { position: fixed; right: 18px; bottom: 18px; z-index: 60; width: 56px; height: 56px; border-radius: 50%; border: 2px solid var(--gold); background: var(--navy); padding: 0; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.agent-fab img { width: 100%; height: 100%; border-radius: 50%; display: block; }
+.agent-fab:hover { transform: translateY(-2px); }
+.agent-float { position: fixed; right: 16px; bottom: 86px; z-index: 60; width: min(380px, calc(100vw - 32px)); max-height: min(70vh, 640px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.28); overflow: hidden; }
+.agent-float-head { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line-soft); }
+.agent-float-log { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; overflow-y: auto; min-height: 120px; }
+.agent-float-input { display: flex; gap: 8px; padding: 0 14px 8px; }
+.agent-float-input input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; }
+@media (max-width: 480px) {
+  .agent-fab { right: 12px; bottom: 12px; width: 52px; height: 52px; }
+  .agent-float { right: 12px; bottom: 74px; max-height: 72vh; }
 }

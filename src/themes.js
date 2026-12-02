@@ -20,8 +20,10 @@
  *     grey.
  *
  * Presets:
- *   zenvy  "Zenvy Navy + Gold" (DEFAULT) — follows the Zenvy logo (navy + gold).
- *   purple "Purple"
+ *   purple "Purple" (DEFAULT — Design 4, Rza's pick).
+ *   zenvy  "Zenvy Navy + Gold" — follows the Zenvy logo (navy + gold);
+ *     still a one-tap preset, and the logo mark stays in the sidebar
+ *     in every theme.
  *   teal   "Teal Light"
  *   dark   "Dark"
  *   custom "Custom (manual)" — sidebar / accent / mode come from the stored
@@ -32,7 +34,7 @@
  *     rest follows the mode (light values as zenvy, dark as dark).
  *
  * resolveTheme never throws for missing / partial input: unknown or
- * missing preset ids resolve as 'zenvy', and missing custom values fall
+ * missing preset ids resolve as 'purple', and missing custom values fall
  * back to the zenvy defaults.
  */
 
@@ -71,8 +73,8 @@ const LIGHT_SIDEBAR_NAV = {
 };
 
 const THEME_PRESETS = [
-  { id: 'zenvy', name: 'Zenvy Navy + Gold', sidebar: '#0b1f3a', accent: '#c9a227', mode: 'light' },
   { id: 'purple', name: 'Purple', sidebar: 'linear-gradient(180deg,#4c1d95,#6d28d9)', accent: '#7c3aed', mode: 'light' },
+  { id: 'zenvy', name: 'Zenvy Navy + Gold', sidebar: '#0b1f3a', accent: '#c9a227', mode: 'light' },
   { id: 'teal', name: 'Teal Light', sidebar: '#ffffff', accent: '#0d9488', mode: 'light' },
   { id: 'dark', name: 'Dark', sidebar: '#0f1113', accent: '#c9a227', mode: 'dark' },
   { id: 'custom', name: 'Custom (manual)', sidebar: '#0b1f3a', accent: '#c9a227', mode: 'light' },
@@ -170,7 +172,7 @@ function resolveTheme(input) {
   const preset = typeof src.preset === 'string'
     && (src.preset === 'custom' || Object.prototype.hasOwnProperty.call(PRESET_THEMES, src.preset))
     ? src.preset
-    : 'zenvy';
+    : 'purple';
   if (preset !== 'custom') {
     return { ...PRESET_THEMES[preset] };
   }

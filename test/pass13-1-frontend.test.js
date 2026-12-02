@@ -161,7 +161,7 @@ async function main() {
     appJs.indexOf('${profileCardHtml()}') !== -1 &&
     appJs.indexOf('${profileCardHtml()}') < appJs.indexOf('${brandingSection}'));
   check('profile card shows photo or initial + name + email',
-    appJs.includes('id="profileCard"') && appJs.includes('class="profile-photo"') &&
+    appJs.includes('id="profile"') && appJs.includes('class="profile-photo"') &&
     appJs.includes('Your profile') && appJs.includes('esc(u.name') && appJs.includes('esc(u.email'));
   check('profile card explains the photo is separate from the clinic logo',
     /changing it never changes the clinic logo/i.test(appJs));

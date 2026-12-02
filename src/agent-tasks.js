@@ -51,7 +51,7 @@
 
 const { query } = require('./db');
 const { audit } = require('./audit');
-const { runAction, gatherClinicFacts, buildBrief } = require('./agent');
+const { runAction, gatherClinicFacts, buildBrief, buildCallScript } = require('./agent');
 
 /** A 'running'/'queued' task untouched for longer than this is treated as stuck and resumed on the next poll. */
 const STALE_MS = 30 * 1000;
@@ -71,6 +71,8 @@ const CAPABILITIES = [
   'Follow up AR — "follow up on old AR"',
   'Authorization renewals — "which authorizations are expiring"',
   'Daily brief — "how are we doing" or "give me a brief"',
+  // Prepare a call is a SCRIPT only — the agent never dials anyone.
+  'Prepare a call — "prepare a call about the oldest denial" (a phone script from your real data; you make the call)',
 ];
 
 function parseIntent(message) {
@@ -96,6 +98,19 @@ function parseIntent(message) {
     capabilities,
   });
 
+  // Prepare a call FIRST: "prepare a call about the oldest AR" also
+  // contains 'ar' and "about the oldest denial" contains 'denial' —
+  // the call intent must win over the AR/appeal intents below.
+  if (m.includes('prepare a call') || m.includes('call script') || m.includes('phone script')
+    || (m.includes('call') && m.includes('payer'))) {
+    return {
+      kind: 'prepare-call',
+      action: 'prepare-call',
+      params: {},
+      title: 'Prepare a payer call script',
+      unknown: false,
+    };
+  }
   if (/\bappeal\b/.test(m)) {
     const denialId = numAfter(/denial\s*#?\s*(\d+)/);
     return {
@@ -180,6 +195,7 @@ const STEP_PLANS = {
   'scrub-claims': ['Find draft and ready claims', 'Scrub each claim', 'Prepare the completion report'],
   'ar-follow-up': ['Gather open AR', 'Draft the follow-up', 'Prepare the completion report'],
   'auth-renewals': ['Find expiring authorizations', 'Prepare the completion report'],
+  'prepare-call': ['Find what to call about', 'Write the phone script', 'Prepare the completion report'],
   brief: ['Gather the clinic’s numbers', 'Write the brief'],
   unknown: ['Understand the request'],
 };
@@ -542,6 +558,48 @@ async function runStep(ctx, stepName) {
       return { oldestFirst: oldest.claimId, draftReady: Boolean(ctx.ar.result.draft) };
     }
     if (stepName === 'Prepare the completion report') {
+      return { summary: ctx.result.summary };
+    }
+  }
+
+  // --- prepare-call ---------------------------------------------------------
+  // A phone SCRIPT only — the agent never dials. "Nothing to call
+  // about" is a successful completion, not a failure.
+  if (kind === 'prepare-call') {
+    if (stepName === 'Find what to call about') {
+      const facts = await gatherClinicFacts(ctx.clinic.id);
+      ctx.callFacts = facts;
+      const s = buildCallScript(facts, 'en');
+      return { available: s.available, kind: s.kind || null, claimId: s.claimId || null };
+    }
+    if (stepName === 'Write the phone script') {
+      const made = await runAction('prepare-call', {}, ctx.clinic, ctx.actor);
+      ctx.call = made;
+      ctx.approvalNote = made.approvalNote;
+      return { available: made.result.script.available, kind: made.result.script.kind || null };
+    }
+    if (stepName === 'Prepare the completion report') {
+      const s = ctx.call.result.script;
+      ctx.result = s.available
+        ? {
+          summary: `Call script ready: ${s.title}. ${s.phoneNote}`,
+          checked: [
+            s.kind === 'denial' ? `Denial ${s.denialCode || ''} on claim #${s.claimId} — ${money(s.amount)} held` : s.kind === 'ar' ? `Oldest AR: claim #${s.claimId} — ${money(s.amount)} outstanding` : `Authorization ${s.title}`,
+            'No payer phone number is stored in the clinic — the script says to use the number on the member’s card or the payer portal.',
+          ],
+          did: ['Wrote the phone script — what to ask for, exactly what to say, and what to write down'],
+          needsOwnerDecision: ['You make the call yourself — the agent cannot phone anyone.', ...(s.checklist || []).slice(0, 2)],
+          approvalNote: ctx.approvalNote,
+          data: { script: s },
+        }
+        : {
+          summary: 'There is nothing to call about right now — no open denials, no unpaid claims, and no authorizations expiring soon.',
+          checked: ['No open denials', 'No unpaid claims', 'No authorizations expiring soon'],
+          did: ['Checked denials, AR and authorizations for something to call about'],
+          needsOwnerDecision: [],
+          approvalNote: ctx.approvalNote,
+          data: { script: s },
+        };
       return { summary: ctx.result.summary };
     }
   }

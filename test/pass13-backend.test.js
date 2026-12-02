@@ -13,8 +13,8 @@
  *   - src/themes.js resolveTheme: the exact 17-field resolved shape for
  *     every preset, custom derivation by relative luminance (dark sidebar
  *     -> white rgba overlays, light sidebar -> dark rgba overlays),
- *     invalid preset -> zenvy, missing input -> zenvy defaults;
- *   - branding GET defaults (themePreset 'zenvy', resolved zenvy theme,
+ *     invalid preset -> purple, missing input -> purple defaults;
+ *   - branding GET defaults (themePreset 'purple', resolved purple theme,
  *     hasCover false, themes picker list of 5);
  *   - PATCH each preset -> GET shows it with matching resolved values;
  *     custom values are STORED while a preset is active and restored
@@ -146,9 +146,9 @@ async function main() {
 
   // --- themes helper (unit) ---------------------------------------------
   const { THEME_PRESETS, resolveTheme } = require('../src/themes');
-  check('THEME_PRESETS has 5 entries (zenvy, purple, teal, dark, custom)',
+  check('THEME_PRESETS has 5 entries (purple, zenvy, teal, dark, custom) — Purple first, it is the default',
     THEME_PRESETS.length === 5
-    && THEME_PRESETS.map((p) => p.id).join(',') === 'zenvy,purple,teal,dark,custom'
+    && THEME_PRESETS.map((p) => p.id).join(',') === 'purple,zenvy,teal,dark,custom'
     && THEME_PRESETS.every((p) => ['id', 'name', 'sidebar', 'accent', 'mode'].every((k) => k in p)));
   check('purple picker entry keeps the gradient sidebar',
     THEME_PRESETS.find((p) => p.id === 'purple').sidebar === 'linear-gradient(180deg,#4c1d95,#6d28d9)');
@@ -194,9 +194,13 @@ async function main() {
     resolveTheme({ preset: 'custom' }).sidebar === '#0b1f3a'
     && resolveTheme({ preset: 'custom' }).accent === '#c9a227'
     && resolveTheme({ preset: 'custom' }).mode === 'light');
-  check('invalid preset resolves as zenvy, missing input resolves as zenvy',
-    resolveTheme({ preset: 'neon' }).preset === 'zenvy'
-    && resolveTheme(null).preset === 'zenvy' && resolveTheme({}).preset === 'zenvy');
+  check('invalid preset resolves as purple, missing input resolves as purple (Purple is the default)',
+    resolveTheme({ preset: 'neon' }).preset === 'purple'
+    && resolveTheme(null).preset === 'purple' && resolveTheme({}).preset === 'purple');
+  check('zenvy still resolves explicitly (navy + gold) when a clinic picks it',
+    resolveTheme({ preset: 'zenvy' }).preset === 'zenvy'
+    && resolveTheme({ preset: 'zenvy' }).sidebar === '#0b1f3a'
+    && resolveTheme({ preset: 'zenvy' }).accent === '#c9a227');
 
   // --- test images ------------------------------------------------------
   // Real 1x1 transparent PNG (magic bytes 89 50 4E 47).
@@ -239,16 +243,16 @@ async function main() {
 
   // --- GET: theme defaults ----------------------------------------------
   r = await req('GET', `/api/clinics/${clinicA}/branding`, undefined, ownerCookie);
-  check('GET defaults: themePreset zenvy, zenvy theme, hasCover false, 5 themes',
-    r.status === 200 && r.json.branding.themePreset === 'zenvy'
+  check('GET defaults: themePreset purple, purple theme, hasCover false, 5 themes (Purple first)',
+    r.status === 200 && r.json.branding.themePreset === 'purple'
     && r.json.branding.themeSidebar === null && r.json.branding.themeAccent === null
     && r.json.branding.themeMode === null
     && r.json.branding.hasCover === false && r.json.branding.coverDataUrl === null
-    && r.json.branding.theme.sidebar === '#0b1f3a' && r.json.branding.theme.accent === '#c9a227'
+    && r.json.branding.theme.sidebar === 'linear-gradient(180deg,#4c1d95,#6d28d9)' && r.json.branding.theme.accent === '#7c3aed'
     && r.json.branding.theme.mode === 'light'
     && JSON.stringify(Object.keys(r.json.branding.theme).sort()) === JSON.stringify(THEME_KEYS)
     && Array.isArray(r.json.branding.themes) && r.json.branding.themes.length === 5
-    && r.json.branding.themes.map((t) => t.id).join(',') === 'zenvy,purple,teal,dark,custom');
+    && r.json.branding.themes.map((t) => t.id).join(',') === 'purple,zenvy,teal,dark,custom');
   check('GET defaults keep the old branding fields',
     r.json.branding.name === 'Clinic A' && r.json.branding.tagline === null
     && r.json.branding.accentColor === null && r.json.branding.hasLogo === false);

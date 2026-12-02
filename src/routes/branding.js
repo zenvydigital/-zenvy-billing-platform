@@ -200,7 +200,7 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
     if (themePreset !== undefined) {
       sets.push(`theme_preset = $${i}`);
       // theme_preset is NOT NULL: a null clears back to the default preset.
-      params.push(themePreset === null ? 'zenvy' : themePreset);
+      params.push(themePreset === null ? 'purple' : themePreset);
       i += 1;
     }
     if (themeSidebar !== undefined) {

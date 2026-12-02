@@ -456,6 +456,15 @@ function activityText(row) {
     'baa-signed': 'BAA signed',
     'password-change': 'Password changed',
     'password-reset': 'Password reset',
+    // Zenvy Agent actions (Pass 13.2): the old fallback composed
+    // "Watch Agent" / "Brief Agent" / "Chat Agent" from the raw
+    // action + entity words — a clinic owner cannot tell what those
+    // mean. Plain words describing what actually happened instead.
+    // The watch checks the clinic for new denials, authorizations
+    // about to expire and old unpaid claims.
+    watch: 'Checked for new denials, expiring authorizations and unpaid claims',
+    brief: 'Opened the daily billing brief',
+    chat: 'Asked Zenvy Agent a question',
   };
   if (Object.prototype.hasOwnProperty.call(fixed, action)) return fixed[action];
   const verbs = { create: 'created', update: 'updated', delete: 'deleted', submit: 'submitted' };

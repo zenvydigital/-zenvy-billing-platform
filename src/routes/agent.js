@@ -102,7 +102,7 @@ router.post('/chat', async (req, res, next) => {
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'chat', detail: { lang: turn.lang, mode: turn.mode, message_preview: message.slice(0, 200) },
     });
-    res.json({ ok: true, answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, note: turn.note || null });
+    res.json({ ok: true, answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, note: turn.note || null, tables: turn.tables || [], followUps: turn.followUps || [] });
   } catch (err) {
     next(err);
   }
@@ -231,6 +231,13 @@ function summarize(action, result) {
         week_claims_created: result.report && result.report.week ? result.report.week.claimsCreated : null,
         week_recovered: result.report && result.report.week ? result.report.week.recovered : null,
         digest_items: (result.digestItems || []).length,
+      };
+    case 'prepare-call':
+      return {
+        script_available: !!(result.script && result.script.available),
+        script_kind: result.script ? result.script.kind : null,
+        claim_id: result.script ? result.script.claimId : null,
+        denial_code: result.script ? result.script.denialCode : null,
       };
     default:
       return {};

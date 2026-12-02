@@ -33,8 +33,12 @@ function credDaysLabel(c) {
 }
 
 async function renderCredentialing() {
-  const { credentials } = await get(`/api/clinics/${cid()}/credentials`);
-  const exp = await get(`/api/clinics/${cid()}/credentials/expiring`);
+  // Parallel (B6): the two reads are independent — awaiting them one
+  // after another doubled this tab's skeleton time.
+  const [{ credentials }, exp] = await Promise.all([
+    get(`/api/clinics/${cid()}/credentials`),
+    get(`/api/clinics/${cid()}/credentials/expiring`),
+  ]);
   const lapsed = credentials.filter((c) => c.status === 'lapsed');
   const expiring = credentials.filter((c) => c.status === 'expiring');
 

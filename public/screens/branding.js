@@ -33,13 +33,20 @@ const BRAND_MAX_LOGO_BYTES = 500 * 1024; // 500KB decoded — must match the ser
 const BRAND_MAX_COVER_BYTES = 1024 * 1024; // 1MB decoded — cover photo cap (Pass 13)
 const BRAND_DEFAULT_ACCENT = '#1a73e8';
 
+// Theme-switch generation (B6 race): two preset clicks in quick
+// succession each run an async PATCH + applyBranding + renderTab. The
+// FIRST click's server round-trip can resolve AFTER the second click's
+// optimistic set and put the OLD theme back. Only the newest click may
+// apply its server result; a superseded click stops silently.
+let brandThemeSeq = 0;
+
 /** Appearance & theme card (Pass 13): theme presets + manual custom
  *  colours + cover photo upload. Rendered inside Settings next to the
  *  branding card. Only the clinic owner can change it; other roles
  *  see which theme is active. */
 function appearanceHtml(branding, canEdit) {
   const themes = Array.isArray(branding.themes) ? branding.themes : [];
-  const preset = branding.themePreset || 'zenvy';
+  const preset = branding.themePreset || 'purple';
   const customSide = branding.themeSidebar || '#0b1f3a';
   const customAccent = branding.themeAccent || '#c9a227';
   const customMode = branding.themeMode || 'light';
@@ -51,11 +58,11 @@ function appearanceHtml(branding, canEdit) {
           <span class="mini-side" style="background:${esc(t.accent)}"></span>
           <span class="mini-lines"><i></i><i></i><i></i></span>
         </span>
-        <span class="pname">${esc(t.name)}${preset === t.id ? ' ✓' : ''}</span>
+        <span class="pname">${esc(t.name)}${t.id === 'purple' ? ' (Default)' : ''}${preset === t.id ? ' ✓' : ''}</span>
         <span class="pnote">${t.id === 'custom' ? 'Pick your own colours' : (t.mode === 'dark' ? 'Dark mode' : 'Light mode')}</span>
       </button>`).join('')}</div>`;
   return `
-  <div class="card">
+  <div class="card" id="appearance">
     <h2>Appearance &amp; theme</h2>
     <p>Choose how the app looks for your clinic. The theme applies to everyone in your clinic and stays until you change it. Your clinic logo and cover photo appear at the top of the dashboard.</p>
     ${presetCards}
@@ -93,6 +100,7 @@ function appearanceHtml(branding, canEdit) {
     <label>Upload a cover photo (PNG or JPEG, max 1MB)
       <input type="file" data-input="brand-cover-file" accept="image/png,image/jpeg">
     </label>
+    <p class="muted">A wide banner photo works best (about 1600 × 400). A square logo sits centred on a gradient band — it is never cropped, but it will look small.</p>
     <p class="muted">The cover photo is stored in the database (not as a file), so it survives app updates and deploys.</p>` : '<p>Only the clinic owner can change the appearance.</p>'}
   </div>`;
 }
@@ -231,8 +239,8 @@ function wireBranding(root) {
         fr.readAsDataURL(file);
       });
       await post(`/api/clinics/${cid()}/branding/logo`, { logoDataUrl: dataUrl });
+      await renderTab();
       toast('Logo uploaded.');
-      renderTab();
     } catch (err) {
       toast(err.message, true);
     }
@@ -263,10 +271,29 @@ function wireBranding(root) {
         fr.onerror = () => reject(new Error('Could not read that file.'));
         fr.readAsDataURL(file);
       });
+      // Warn (never block) when the image is square or small: it will
+      // sit centred on a gradient band, never cropped — but a wide
+      // banner photo looks much better. (Follow-up 4, defect 1.)
+      try {
+        const dims = await new Promise((resolve) => {
+          const img = new Image();
+          img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+          img.onerror = () => resolve(null);
+          img.src = dataUrl;
+        });
+        if (dims) {
+          const ratio = dims.w / dims.h;
+          if (ratio > 0.7 && ratio < 1.4) {
+            toast('That image is square — it will sit centred on a gradient band, not fill the banner. A wide banner photo (about 1600 × 400) looks best.');
+          } else if (dims.w < 800) {
+            toast('That image is small — it will sit centred on a gradient band. A wide banner photo (about 1600 × 400) looks best.');
+          }
+        }
+      } catch { /* dimension check is advisory only — upload anyway */ }
       await post(`/api/clinics/${cid()}/branding/cover`, { coverDataUrl: dataUrl });
-      toast('Cover photo uploaded.');
       await applyBranding();
-      renderTab();
+      await renderTab();
+      toast('Cover photo uploaded.');
     } catch (err) {
       toast(err.message, true);
     }
@@ -281,20 +308,39 @@ function wireBranding(root) {
       if (action === 'brand-remove-logo') {
         if (!confirm('Remove the clinic logo?')) return;
         await del(`/api/clinics/${cid()}/branding/logo`);
+        await renderTab();
         toast('Logo removed.');
-        renderTab();
       } else if (action === 'brand-clear-accent') {
         const form = root.querySelector('form[data-form="branding"]');
         const name = form ? form.elements.name.value : '';
         await patch(`/api/clinics/${cid()}/branding`, { name, accentColor: null });
+        await renderTab();
         toast('Accent colour cleared.');
-        renderTab();
       } else if (action === 'brand-theme-preset') {
         const preset = btn.dataset.preset;
         const name = (state.branding && state.branding.name) || '';
-        await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset });
+        const mySeq = ++brandThemeSeq;
+        // Optimistic (B6): the theme PATCH + re-render took ~8s on the
+        // live preview with no confirmation. Show the new theme
+        // instantly (the preset CSS blocks need only data-theme), toast
+        // at once, and let the PATCH + applyBranding() below confirm it
+        // from the server. Custom keeps its stored colours until the
+        // server round-trip resolves them.
+        document.documentElement.dataset.theme = preset;
+        if (preset !== 'custom') clearCustomThemeVars();
         toast('Theme updated.');
+        try {
+          await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset });
+        } catch (err) {
+          if (mySeq !== brandThemeSeq) return; // superseded — leave the newer theme alone
+          toast(err.message, true);
+          await applyBranding(); // back to the server-saved theme
+          renderTab();
+          return;
+        }
+        if (mySeq !== brandThemeSeq) return; // a newer preset click supersedes this one
         await applyBranding();
+        if (mySeq !== brandThemeSeq) return;
         renderTab();
       } else if (action === 'brand-remove-cover') {
         if (!confirm('Remove the cover photo?')) return;

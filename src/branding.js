@@ -16,7 +16,7 @@
  *         hasCover, coverDataUrl, theme, themes }
  *     tagline / accentColor / logoDataUrl / coverDataUrl are null when
  *     unset; hasLogo / hasCover are false when nothing is stored.
- *     themePreset defaults to 'zenvy'; themeSidebar / themeAccent /
+ *     themePreset defaults to 'purple'; themeSidebar / themeAccent /
  *     themeMode are null until the clinic sets a custom theme. theme
  *     is the fully resolved theme (see src/themes.js) and themes is
  *     the picker list. The logo / cover data URLs are only ever handed
@@ -47,13 +47,13 @@ function brandingFor(clinicRow) {
   if (!clinicRow) {
     return {
       name: '', tagline: null, accentColor: null, hasLogo: false, logoDataUrl: null,
-      themePreset: 'zenvy', themeSidebar: null, themeAccent: null, themeMode: null,
+      themePreset: 'purple', themeSidebar: null, themeAccent: null, themeMode: null,
       hasCover: false, coverDataUrl: null, theme: resolveTheme({}), themes: THEME_PRESETS,
     };
   }
   const logoDataUrl = clinicRow.logo_data || null;
   const coverDataUrl = clinicRow.cover_data || null;
-  const themePreset = clinicRow.theme_preset || 'zenvy';
+  const themePreset = clinicRow.theme_preset || 'purple';
   const themeSidebar = clinicRow.theme_sidebar || null;
   const themeAccent = clinicRow.theme_accent || null;
   const themeMode = clinicRow.theme_mode || null;

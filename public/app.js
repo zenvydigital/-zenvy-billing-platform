@@ -63,6 +63,13 @@ function iconFor(key) {
 }
 const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform' };
 
+/* ABA CPT codes (B1 fix, Pass 13.2): the Sessions, Claims, Fee
+   Schedules and Payer Rules screens all build CPT dropdowns from
+   this list — it was referenced but never defined, so those four tabs
+   crashed with "CPTS is not defined" and showed "Could not load this
+   page". Same 8 codes as ABA_CPTS in src/util.js (97151–97158). */
+const CPTS = ['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158'];
+
 function esc(v) {
   return String(v === null || v === undefined ? '' : v)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -173,6 +180,7 @@ async function boot() {
     if (!s.usersExist) return showSetup();
     return showLogin();
   } catch (e) {
+    hideBootSplash();
     $('#authView').innerHTML = `<div class="card"><h2>Server not reachable</h2><p>${esc(e.message)}</p></div>`;
   }
 }
@@ -184,7 +192,16 @@ window.addEventListener('hashchange', () => {
   else showLogin();
 });
 
+/** Hide the branded boot splash (B6) — called by every show* screen
+ *  as soon as it starts rendering, so the splash covers only the
+ *  session check, never the app itself. */
+function hideBootSplash() {
+  const s = document.getElementById('bootSplash');
+  if (s) s.classList.add('hidden');
+}
+
 function showSetup() {
+  hideBootSplash();
   $('#authView').innerHTML = `
     <div class="card auth-form">
       <span class="pill">First run</span>
@@ -201,6 +218,10 @@ function showSetup() {
 }
 
 function showLogin() {
+  hideBootSplash();
+  // The floating agent button is for signed-in users only.
+  document.getElementById('agentFab').classList.add('hidden');
+  document.getElementById('agentFloat').classList.add('hidden');
   // Logged-out screens keep the Zenvy brand: reset any clinic theme.
   document.documentElement.dataset.theme = 'zenvy';
   clearCustomThemeVars();
@@ -237,6 +258,7 @@ function showLogin() {
 
 /** Public paid signup — no login required. Linked from the website's Subscribe button. */
 function showSubscribe(notice) {
+  hideBootSplash();
   $('#authView').innerHTML = `
     <div class="auth-split">
       <div class="card showcase">
@@ -272,6 +294,7 @@ function showSubscribe(notice) {
  *  reports the account is unverified. The 6-digit code expires in 30
  *  minutes; "resend code" issues a fresh one (max 5 per hour). */
 function showVerifyCode(email, opts) {
+  hideBootSplash();
   const o = opts || {};
   $('#authView').innerHTML = `
     <div class="auth-split">
@@ -299,6 +322,7 @@ function showVerifyCode(email, opts) {
 /** Forgot password — step 1: the email. The server answers the same way
  *  whether the email has an account or not (no account enumeration). */
 function showForgot() {
+  hideBootSplash();
   $('#authView').innerHTML = `
     <div class="auth-split">
       <div class="card showcase">
@@ -319,6 +343,7 @@ function showForgot() {
 
 /** Forgot password — step 2: code + new password. */
 function showReset(email) {
+  hideBootSplash();
   $('#authView').innerHTML = `
     <div class="auth-split">
       <div class="card showcase">
@@ -354,15 +379,102 @@ function renderWhoBox() {
   box.innerHTML = `${avatar}<span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
 }
 
+/** Sidebar-bottom user chip (Design 4): the same person as the top
+ *  bar — avatar + name — opening the same account menu. It is the
+ *  second, always-visible way to reach "My profile". */
+function renderUserChip() {
+  const chip = document.getElementById('sideUserChip');
+  if (!chip || !state.user) return;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  const avatar = state.user.avatarDataUrl
+    ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
+    : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
+  chip.innerHTML = `${avatar}<span class="chip-text"><span class="chip-name">${esc(state.user.name)}</span><span class="chip-sub">${esc(state.user.role)}</span></span><span class="chip-caret" aria-hidden="true">▾</span>`;
+}
+
+/** Account menu (top-bar whoBox + sidebar chip share it): "Edit
+ *  profile", "Settings", "Sign out". One menu element, positioned
+ *  next to whichever trigger opened it. Closes on outside-click,
+ *  Escape, or when an item is picked. */
+function toggleUserMenu(trigger) {
+  const menu = document.getElementById('userMenu');
+  if (!menu || !trigger) return;
+  const wasOpen = !menu.classList.contains('hidden');
+  closeUserMenu();
+  if (wasOpen) return;
+  const r = trigger.getBoundingClientRect();
+  menu.style.top = '';
+  menu.style.bottom = '';
+  menu.style.left = '';
+  menu.style.right = '';
+  if (trigger.id === 'sideUserChip') {
+    // Sidebar chip: open upwards, aligned with the chip's left edge.
+    menu.style.bottom = `${Math.max(8, window.innerHeight - r.top + 8)}px`;
+    menu.style.left = `${Math.max(8, r.left)}px`;
+  } else {
+    // Top bar: open downwards, right-aligned with the whoBox.
+    menu.style.top = `${r.bottom + 8}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  }
+  menu.classList.remove('hidden');
+  for (const id of ['whoBox', 'sideUserChip']) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-expanded', 'true');
+  }
+}
+
+function closeUserMenu() {
+  const menu = document.getElementById('userMenu');
+  if (menu) menu.classList.add('hidden');
+  for (const id of ['whoBox', 'sideUserChip']) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-expanded', 'false');
+  }
+}
+
+// Outside-click / Escape closes the account menu (registered once;
+// the whoBox/chip clicks themselves are ignored here because they
+// are the triggers, not outside clicks).
+document.addEventListener('click', (e) => {
+  const menu = document.getElementById('userMenu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  if (e.target.closest('#userMenu, #whoBox, #sideUserChip')) return;
+  closeUserMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeUserMenu();
+});
+
+/** Sign out (from the account menu): ends this session, clears local
+ *  state and returns to the sign-in screen. */
+async function doLogout() {
+  try { await post('/api/auth/logout', {}); } catch { /* already out — still clear local state */ }
+  state.user = null;
+  state.clinics = [];
+  state.clinicId = null;
+  closeUserMenu();
+  history.replaceState(null, '', location.pathname);
+  $('#appView').classList.add('hidden');
+  $('#whoBox').classList.add('hidden');
+  const chip = document.getElementById('sideUserChip');
+  if (chip) chip.classList.add('hidden');
+  $('#clinicPicker').classList.add('hidden');
+  showLogin();
+}
+
 async function showApp() {
+  hideBootSplash();
   $('#authView').innerHTML = '';
   $('#appView').classList.remove('hidden');
   $('#whoBox').classList.remove('hidden');
-  $('#logoutBtn').classList.remove('hidden');
-  $('#clinicPicker').classList.remove('hidden');
   renderWhoBox();
+  renderUserChip();
+  document.getElementById('sideUserChip').classList.remove('hidden');
   const { clinics } = await get('/api/clinics');
   state.clinics = clinics;
+  // The clinic switcher is only useful when the user can see more
+  // than one clinic — a single-clinic user does not need it.
+  $('#clinicPicker').classList.toggle('hidden', clinics.length <= 1);
   const sel = $('#clinicSelect');
   sel.innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
   state.clinicId = state.user.clinic_id || (clinics[0] && clinics[0].id);
@@ -390,6 +502,12 @@ async function showApp() {
     pwaRefreshStatus().then(() => { if (typeof renderPwaCard === 'function') renderPwaCard(); }).catch(() => {});
   }
   if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
+  // Floating agent (Pass 13.2, follow-up 5): the button lives on
+  // every screen once the user is signed in; the panel shares one
+  // conversation with the Agent tab. agent.js is a separate
+  // fragment — guard so the app still works without it.
+  document.getElementById('agentFab').classList.remove('hidden');
+  if (typeof initAgentFloat === 'function') initAgentFloat();
 }
 
 /** Load this clinic's branding (name, logo, tagline, accent colour,
@@ -410,20 +528,24 @@ async function applyBranding() {
 /** Apply a resolved theme (from GET /branding) to the page. Presets
  *  are pure CSS ([data-theme] on <html>); the Custom theme sets the
  *  same variables inline from the clinic's own colours. */
-const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--accent', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
+const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--accent', '--gold-dark', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
 function clearCustomThemeVars() {
   for (const v of THEME_VARS) document.documentElement.style.removeProperty(v);
 }
 function applyTheme(branding) {
   const root = document.documentElement;
   const t = (branding && branding.theme) || null;
-  if (!t) { root.dataset.theme = 'zenvy'; clearCustomThemeVars(); return; }
-  root.dataset.theme = t.preset || 'zenvy';
+  if (!t) { root.dataset.theme = 'purple'; clearCustomThemeVars(); return; }
+  root.dataset.theme = t.preset || 'purple';
   if (t.preset === 'custom') {
     const map = {
       '--side-bg': t.sidebar, '--side-text': t.sidebarText, '--side-muted': t.sidebarMuted,
       '--side-hover-bg': t.sidebarHover, '--side-active-bg': t.sidebarActive, '--side-active-text': t.sidebarText,
       '--side-active-bar': t.accent, '--side-border': t.sidebarBorder, '--accent': t.accent,
+      // Custom themes pick their own accent, so the contrast-tuned
+      // graphics colour (--gold-dark) is the accent itself — presets
+      // get their tuned variant from the CSS theme blocks instead.
+      '--gold-dark': t.accent,
       '--bg': t.bg, '--surface': t.surface, '--topbar-bg': t.surface,
       '--ink': t.ink, '--ink-soft': t.inkSoft, '--muted': t.muted, '--line': t.line, '--line-soft': t.lineSoft, '--hover': t.hover,
     };
@@ -455,6 +577,12 @@ function visibleTabs() {
     if (k === 'costs') return isZenvyOwner();
     if (k === 'subscribe') return isClinicOwner();
     if (k === 'portal') return state.user.clinic_id !== null;
+    // Automation is platform-level: the API (src/routes/automation.js,
+    // requireZenvyOwner) refuses clinic users with 403, so the tab must
+    // not be offered to them at all. (The clinic-facing automation
+    // status view in renderAutomation is unreachable while this gate
+    // stands — the tab is the only way in.)
+    if (k === 'automation') return isZenvyOwner();
     return true;
   });
 }
@@ -464,7 +592,16 @@ function renderTabs() {
     `${TAB_GROUPS[k] ? `<div class="tab-group">${TAB_GROUPS[k]}</div>` : ''}<button class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${iconFor(k)}<span>${label}</span></button>`).join('');
 }
 
+/** Render generation (B8a): tab clicks are fire-and-forget, so a
+ *  slow first render (boot's dashboard) could finish AFTER a tab
+ *  click's render and overwrite the content while the sidebar
+ *  already showed the new tab — "first click only highlighted,
+ *  never navigated". Every renderTab() takes a generation number;
+ *  after each await, a stale render discards its result instead of
+ *  writing over the newer tab's content. */
+let renderSeq = 0;
 async function renderTab() {
+  const seq = ++renderSeq;
   renderTabs();
   const el = $('#tabContent');
   if (!state.clinicId) {
@@ -475,8 +612,11 @@ async function renderTab() {
       el.innerHTML = skeletonHtml();
       try {
         const fn = TAB_RENDER[state.tab];
-        el.innerHTML = await fn();
+        const html = await fn();
+        if (seq !== renderSeq) return; // stale — a newer tab click started
+        el.innerHTML = html;
       } catch (e) {
+        if (seq !== renderSeq) return;
         el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
       }
       return;
@@ -491,7 +631,21 @@ async function renderTab() {
   el.innerHTML = skeletonHtml();
   try {
     const fn = TAB_RENDER[state.tab] || renderDashboard;
-    el.innerHTML = await fn();
+    const html = await fn();
+    if (seq !== renderSeq) return; // a newer tab click started — stale, do not write
+    el.innerHTML = html;
+    // Design 4 order (Pass 13.2): on the dashboard the header bar sits
+    // at the very top and the honest Simulation banner directly below
+    // it. The banner is a single shared element in the shell (above
+    // #tabContent); move it under .dash-head on the dashboard and back
+    // above the tab content on every other tab — never duplicated, and
+    // its wording is untouched.
+    const sim = document.getElementById('simBanner');
+    if (sim) {
+      const head = el.querySelector('.dash-head');
+      if (head) head.after(sim);
+      else el.before(sim);
+    }
     // Fill any PWA card slot on this tab (dashboard / settings).
     if (typeof renderPwaCard === 'function') renderPwaCard();
   } catch (e) {
@@ -502,6 +656,7 @@ async function renderTab() {
       state.tab = 'subscribe';
       return renderTab();
     }
+    if (seq !== renderSeq) return; // stale — do not overwrite the newer tab
     el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
   }
 }
@@ -563,26 +718,31 @@ async function renderDashboard() {
   const c = clinic();
   const b = state.branding;
   const steps = [
-    { label: 'Sign the BAA — real patient data stays blocked until then', done: !!c.baa_signed },
-    { label: 'Add your first patient (initials only)', done: d.activePatients > 0 },
-    { label: 'Add an authorization with its units', done: d.totalAuths > 0 },
-    { label: 'Create your first claim — the scrubber checks it before submit', done: d.totalClaims > 0 },
-    { label: 'See money recovered on this dashboard', done: d.recoveredThisMonth > 0 },
+    { label: 'Sign the BAA — real patient data stays blocked until then', done: !!c.baa_signed, sub: c.baa_signed ? 'Signed' : 'Not signed yet' },
+    { label: 'Add your first patient (initials only)', done: d.activePatients > 0, sub: `${d.activePatients} patient${d.activePatients === 1 ? '' : 's'}` },
+    { label: 'Add an authorization with its units', done: d.totalAuths > 0, sub: `${d.totalAuths} authorization${d.totalAuths === 1 ? '' : 's'}` },
+    { label: 'Create your first claim — the scrubber checks it before submit', done: d.totalClaims > 0, sub: `${d.totalClaims} claim${d.totalClaims === 1 ? '' : 's'}` },
+    { label: 'See money recovered on this dashboard', done: d.recoveredThisMonth > 0, sub: d.recoveredThisMonth > 0 ? money(d.recoveredThisMonth) : 'No payments yet' },
   ];
-  const showChecklist = steps.some((s) => !s.done);
+  const doneCount = steps.filter((s) => s.done).length;
   const initial = (c.name || '?').trim().charAt(0).toUpperCase();
   // Location comes only from the clinic's saved city/state (Settings) —
   // never invented, never a placeholder. City-only or state-only shows
   // just that part; neither saved shows no location line at all.
   const location = [c.city, c.state].filter(Boolean).join(', ');
+  // Cover overlay title: "Clinic name • City, State", name alone when
+  // no location is saved. The BAA pill is the clinic's REAL BAA status
+  // — never "Licensed" or "Active", which the app does not know.
+  const coverTitle = location ? `${c.name} • ${location}` : c.name;
+  const baaPill = c.baa_signed ? 'BAA signed' : 'BAA not signed';
   const chartHtml = revenueChartHtml(revenue);
   const activityHtml = recentActivityHtml(activity);
   return `
-  <div class="card dash-head">
+  <div class="dash-head">
     ${b && b.hasLogo
       ? `<img class="clinic-logo" src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo">`
       : `<span class="clinic-logo fallback" aria-hidden="true">${esc(initial)}</span>`}
-    <div>
+    <div class="dash-head-text">
       <div class="clinic-name">${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</div>
       ${location ? `<div class="clinic-location">${esc(location)}</div>` : ''}
       ${b && b.tagline ? `<div class="clinic-tag">${esc(b.tagline)}</div>` : ''}
@@ -590,13 +750,13 @@ async function renderDashboard() {
     </div>
   </div>
   ${b && b.hasCover
-    ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"></div>`
-    : `<div class="cover-banner fallback">${isClinicOwner() ? '<span>Upload a cover photo in Settings → Appearance &amp; branding</span>' : ''}</div>`}
+    ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div></div>`
+    : `<div class="cover-banner fallback"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div>${isClinicOwner() ? `<button class="btn small ghost cover-add-btn" type="button" data-action="goto-appearance">Add a cover photo</button>` : ''}</div>`}
   <div class="statrow">
-    <div class="stat hero"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></svg></span><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
-    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'})</div></div>
-    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></span><div class="n">${money(d.draftBalance || 0)}</div><div class="l">Draft claims awaiting submission (${d.draftClaims || 0} claim${(d.draftClaims || 0) === 1 ? '' : 's'})</div></div>
-    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/></svg></span><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
+    <div class="stat hero"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></svg></span><div class="l">Recovered this month</div><div class="n">${money(d.recoveredThisMonth)}</div><div class="s">${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span><div class="l">Open AR</div><div class="n">${money(d.openAr)}</div><div class="s">${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'} open</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></span><div class="l">Draft claims</div><div class="n">${money(d.draftBalance || 0)}</div><div class="s">${d.draftClaims || 0} draft${(d.draftClaims || 0) === 1 ? '' : 's'} ready</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/></svg></span><div class="l">Open denials</div><div class="n">${d.openDenials}</div><div class="s ${d.openDenials > 0 ? 'warn' : 'ok'}">${d.openDenials > 0 ? 'Needs review' : 'All clear'}</div></div>
     <div class="chart-card">
       <h3>Revenue (last 6 months)</h3>
       <div class="sub">Recovered amounts from paid claims — your clinic's own figures.</div>
@@ -604,12 +764,11 @@ async function renderDashboard() {
     </div>
   </div>
   <div class="dash-grid-2">
-    ${showChecklist ? `
     <div class="card">
-      <h2>Quick-Start checklist</h2>
+      <div class="check-head"><h2>Quick-Start checklist</h2><span class="pill">${doneCount}/5 completed</span></div>
       <p>Five steps from an empty clinic to money recovered. ${d.hasSampleData ? 'Sample data is loaded — it is marked SAMPLE everywhere and never mixes with real patients.' : 'Not sure where to start? Load sample data below and click around first.'}</p>
       <ul class="checklist checklist-2col">
-        ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}">${esc(s.label)}</li>`).join('')}
+        ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}"><span class="ck-title">${esc(s.label)}</span><span class="ck-sub">${esc(s.sub)}</span></li>`).join('')}
       </ul>
       ${isClinicOwner() ? `<div class="btnrow">
         ${d.hasSampleData
@@ -617,7 +776,7 @@ async function renderDashboard() {
           : `<button class="btn ghost" data-action="demo-load-own">Load sample data</button>`}
         ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
       </div>` : ''}
-    </div>` : ''}
+    </div>
     <div class="card">
       <h2>Recent activity</h2>
       ${activityHtml}
@@ -632,8 +791,8 @@ async function renderDashboard() {
     ${alerts.alerts.authExpiries.length === 0 && alerts.alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
-      ${alerts.alerts.authExpiries.map((a) => `<div class="alert-item warn">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)}) ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</div>`).join('')}
-      ${alerts.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}
+      ${alerts.alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
+      ${alerts.alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
       ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
       ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
   </div>`;
@@ -1060,6 +1219,34 @@ async function renderImport() {
 
 // ------------------------------------------------------------------- audit
 
+/** Audit Log DETAIL (B7c): plain words, never raw JSON. Known shapes
+ *  get a sentence; anything else gets readable "key: value" pairs
+ *  (underscores become spaces, arrays join with ", "). */
+function auditDetailText(a) {
+  const d = (a && a.detail && typeof a.detail === 'object') ? a.detail : {};
+  const val = (v) => Array.isArray(v) ? v.join(', ') : (v && typeof v === 'object' ? JSON.stringify(v) : String(v));
+  if (a.entity === 'demo') {
+    if (a.action === 'remove') {
+      if (d.clinics_removed !== undefined) return `${d.clinics_removed} demo clinic(s) removed`;
+      return `Sample data removed — ${d.claims || 0} claim(s), ${d.patients || 0} patient(s)`;
+    }
+    if (a.action === 'load') return 'Sample data loaded';
+  }
+  if (a.entity === 'agent') {
+    if (a.action === 'chat') return `Asked a question (${d.mode || 'grounded'}${d.lang ? `, ${d.lang}` : ''})`;
+    if (a.action === 'watch') return `Checked for new denials, expiring authorizations and unpaid claims — ${d.items || 0} item(s), ${d.urgent || 0} urgent`;
+    if (a.action === 'brief') return `Daily brief — ${d.open_denials || 0} open denial(s), ${d.open_ar !== undefined ? money(d.open_ar) : '—'} open AR`;
+  }
+  if (a.entity === 'agent_action') {
+    return `Ran ${a.action}${d.draft_id ? ` — draft #${d.draft_id}` : ''}${d.oldest_first_claim ? ` — oldest claim #${d.oldest_first_claim}` : ''}${d.created !== undefined ? ` — ${d.created} created` : ''}${d.checked !== undefined ? ` — ${d.checked} checked` : ''}`;
+  }
+  if (a.entity === 'agent_task') return `Task ${a.action}${d.kind ? ` (${d.kind})` : ''}`;
+  if (a.entity === 'appeal_draft' && a.action === 'create') return `Draft created${d.template ? ` — ${d.template}` : ''}`;
+  const keys = Object.keys(d);
+  if (!keys.length) return '—';
+  return keys.map((k) => `${k.replace(/_/g, ' ')}: ${val(d[k])}`).join(', ');
+}
+
 async function renderAudit() {
   const { audit: rows } = await get(`/api/clinics/${cid()}/audit?limit=200`);
   return `
@@ -1070,7 +1257,7 @@ async function renderAudit() {
       <td>${esc((a.created_at || '').slice(0, 19).replace('T', ' '))}</td>
       <td>${esc(a.actor_name)}</td><td>${esc(a.actor_role)}</td>
       <td>${esc(a.action)} ${esc(a.entity)}${a.entity_id ? ' #' + a.entity_id : ''}</td>
-      <td class="muted">${esc(JSON.stringify(a.detail || {}))}</td>
+      <td class="muted">${esc(auditDetailText(a))}</td>
     </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No audit entries yet.</td></tr>'}</tbody></table>
   </div>`;
 }
@@ -1091,7 +1278,7 @@ function profileCardHtml() {
     ? `<img class="profile-photo" src="${esc(u.avatarDataUrl)}" alt="Your profile photo">`
     : `<span class="profile-photo fallback" aria-hidden="true">${esc(initial)}</span>`;
   return `
-  <div class="card" id="profileCard">
+  <div class="card" id="profile">
     <h2>Your profile</h2>
     <p>Your photo appears in the top bar next to your name. It is your own picture — changing it never changes the clinic logo.</p>
     <div class="profile-row">
@@ -1107,9 +1294,15 @@ function profileCardHtml() {
 
 async function renderSettings() {
   const c = clinic();
-  const users = isClinicOwner() ? (await get(`/api/clinics/${cid()}/users`)).users : [];
-  const digests = isClinicOwner() ? (await get(`/api/clinics/${cid()}/alert-digests?limit=10`)).digests : [];
-  const brandingSection = await renderBranding();
+  // Parallel (B6): the three fetches are independent — awaiting them
+  // one by one tripled the Settings skeleton time on slow networks.
+  const [usersRes, digestsRes, brandingSection] = await Promise.all([
+    isClinicOwner() ? get(`/api/clinics/${cid()}/users`) : Promise.resolve({ users: [] }),
+    isClinicOwner() ? get(`/api/clinics/${cid()}/alert-digests?limit=10`) : Promise.resolve({ digests: [] }),
+    renderBranding(),
+  ]);
+  const users = usersRes.users;
+  const digests = digestsRes.digests;
   return `
   <div class="card">
     <h2>Clinic settings</h2>
@@ -1431,9 +1624,9 @@ async function renderIntegrations() {
     <p>${esc(note)}</p>
     <p><strong>What syncs where:</strong> sessions, attendance, authorizations and the client roster flow in from your EHR; claim status, payments, denials and AR flow back out. For clearinghouses the flows are the EDI transactions (837 claims out; 276/277 status and 835 ERA in).</p>
     <p>${esc(split)}</p>
-    <p><strong>Until a live connection exists, the working path is file upload:</strong> ${esc(bridge)} <a href="#" data-action="goto-tab" data-tab="import">Import / Export</a> handles ERA files, aging reports and CSVs.</p>
+    <p>${esc(bridge)} <a href="#" data-action="goto-tab" data-tab="import">Import / Export</a> handles ERA files, aging reports and CSVs.</p>
     <p>Connect your own systems yourself on the <a href="#" data-action="goto-tab" data-tab="connections">My Connections</a> page — no waiting on Zenvy, about 5 minutes per system.</p>
-    <table><thead><tr><th>Vendor</th><th>What it does</th><th>EDI</th><th>Syncs in →</th><th>Syncs out ←</th><th>Mode</th><th>Authorization steps (clinic must complete)</th><th></th></tr></thead>
+    <table><thead><tr><th>Vendor</th><th>What it does</th><th>EDI</th><th>Syncs in →</th><th>Syncs out ←</th><th>Mode</th><th>Authorization steps (clinic must complete)</th><th style="min-width:160px">Zenvy owner</th></tr></thead>
     <tbody>${integrations.map((v) => `<tr>
       <td><strong>${esc(v.label)}</strong><br><span class="muted">${esc(v.kind)}</span></td>
       <td>${esc(v.what)}</td><td>${esc(v.edi)}</td>
@@ -1697,6 +1890,7 @@ async function renderArAudit() {
       <button class="btn ${source === 'upload' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="upload">Upload aging report</button>
       <button class="btn ${source === 'live' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="live">Use my live data</button>
     </div>
+    <p class="muted" id="arAuditProgress" style="display:none" role="status">Running your AR audit — checking every row…</p>
     ${err ? `<p class="err-text">${esc(err)}</p>` : ''}
     ${source === 'upload' ? `
     <form class="grid" data-form="ar-audit-upload">
@@ -1876,7 +2070,11 @@ async function renderTimelyFiling() {
  *  [data-pwa-card] slot on the current tab (dashboard + settings).
  *  pwa.js calls this on install-prompt / install events when present.
  *  Reads the global pwaStatus that pwa.js maintains; safe to call
- *  before pwa.js has refreshed it (shows the not-set-up states). */
+ *  before pwa.js has refreshed it (shows the not-set-up states).
+ *  Pass 13.2: while VAPID is not configured on the server, the card
+ *  says NOTHING about push alerts — it must not announce a missing
+ *  feature on every dashboard. The in-app watch alerts (which work
+ *  today with no server push) and the install prompt still show. */
 function pwaCardHtml() {
   if (typeof pwaStatus === 'undefined' || !pwaStatus) {
     return '<p class="muted">Phone app &amp; alerts are loading…</p>';
@@ -1887,7 +2085,7 @@ function pwaCardHtml() {
   else if (s.installable) install = '<p>Install Zenvy on this phone for one-tap access.</p><div class="btnrow"><button class="btn" data-action="pwa-install">Install app</button></div>';
   let alerts = '';
   if (!s.supported) alerts = '<p>Push alerts aren\'t supported in this browser.</p>';
-  else if (!s.vapidConfigured) alerts = '<p>Push alerts aren\'t set up on the server yet.</p>';
+  else if (!s.vapidConfigured) alerts = ''; // VAPID not set up yet — no line at all (Pass 13.2)
   else if (!s.subscribed) alerts = '<p>Get denial and auth-expiry alerts on this phone, even when the app is closed.</p><div class="btnrow"><button class="btn" data-action="pwa-subscribe">Turn on phone alerts</button></div>';
   else alerts = '<p><strong>Alerts on for this phone</strong></p><div class="btnrow"><button class="btn ghost" data-action="pwa-unsubscribe">Turn off</button></div>';
   const inApp = s.supported ? '<p class="muted">While the app is open, new urgent denials and authorizations expiring within 7 days also alert here.</p>' : '';
@@ -1895,7 +2093,18 @@ function pwaCardHtml() {
 }
 
 function renderPwaCard() {
-  document.querySelectorAll('[data-pwa-card]').forEach((slot) => { slot.innerHTML = pwaCardHtml(); });
+  document.querySelectorAll('[data-pwa-card]').forEach((slot) => {
+    slot.innerHTML = pwaCardHtml();
+    // Hide the whole card only when nothing remains in it (Pass 13.2):
+    // a dashboard card with an empty slot and no other content goes
+    // away entirely; the Settings card keeps its explainer paragraph
+    // above the slot, so it stays.
+    const card = slot.closest('.card');
+    if (card) {
+      const hasOther = [...card.children].some((el) => el !== slot && el.tagName !== 'H2' && el.textContent.trim() !== '');
+      card.classList.toggle('hidden', slot.innerHTML.trim() === '' && !hasOther);
+    }
+  });
 }
 
 // ------------------------------------------------------------ form handling
@@ -2123,16 +2332,24 @@ document.addEventListener('submit', async (e) => {
     } else if (kind === 'ar-audit-upload') {
       const file = form.querySelector('input[type="file"]').files[0];
       const ta = form.querySelector('textarea[name="csvText"]');
+      const prog = document.getElementById('arAuditProgress');
+      const submitBtn = form.querySelector('button[type="submit"]');
       try {
         let csvText = ta ? ta.value : '';
         if (file) csvText = await readFileAsText(file);
         if (!csvText.trim()) throw new Error('Upload a CSV file or paste your aging report first.');
+        // Progress (B8c): the audit takes >8 s on live data with no
+        // feedback. Show progress and disable the button while it runs.
+        if (prog) prog.style.display = 'block';
+        if (submitBtn) submitBtn.disabled = true;
         const r = await post(`/api/clinics/${cid()}/ar-audit`, { csvText });
         state.arAuditReport = r.report;
         state.arAuditSource = 'upload';
         state.arAuditErr = null;
         toast('AR audit ready.');
       } catch (err) {
+        if (prog) prog.style.display = 'none';
+        if (submitBtn) submitBtn.disabled = false;
         const box = $('#arAuditErr');
         if (box) { box.textContent = err.message; box.style.display = 'block'; }
         else toast(err.message, true);
@@ -2204,6 +2421,34 @@ document.addEventListener('submit', async (e) => {
 
 // ------------------------------------------------------------ click actions
 
+/** Two-step destructive buttons (Pass 13.2, B2): a single stray click
+ *  must never wipe data. window.confirm() alone is not enough — a
+ *  headless browser auto-accepts it, so one accidental click on
+ *  "Remove sample data" deleted the test clinic's sample rows
+ *  mid-test (audit "remove demo", 02:01 PKT). First click only ARMS
+ *  the button (label changes, 6-second window); only a second,
+ *  deliberate click on the same button runs the action. The button is
+ *  re-created on every render, so no armed state ever survives a
+ *  re-render. */
+const ARM_MS = 6000;
+function armButton(btn, armLabel) {
+  if (btn.dataset.armed === '1') {
+    btn.dataset.armed = '';
+    btn.textContent = btn.dataset.origLabel || 'Remove';
+    clearTimeout(btn._armTimer);
+    return true; // second click — proceed
+  }
+  btn.dataset.origLabel = btn.textContent;
+  btn.dataset.armed = '1';
+  btn.textContent = armLabel;
+  clearTimeout(btn._armTimer);
+  btn._armTimer = setTimeout(() => {
+    btn.dataset.armed = '';
+    btn.textContent = btn.dataset.origLabel || 'Remove';
+  }, ARM_MS);
+  return false; // first click — armed only
+}
+
 document.addEventListener('click', async (e) => {
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) {
@@ -2246,10 +2491,12 @@ document.addEventListener('click', async (e) => {
       state.user = null;
       state.clinics = [];
       state.clinicId = null;
+      closeUserMenu();
       history.replaceState(null, '', location.pathname);
       $('#appView').classList.add('hidden');
       $('#whoBox').classList.add('hidden');
-      $('#logoutBtn').classList.add('hidden');
+      const chip = document.getElementById('sideUserChip');
+      if (chip) chip.classList.add('hidden');
       $('#clinicPicker').classList.add('hidden');
       showLogin();
       return;
@@ -2346,6 +2593,9 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'ar-audit-source') {
       state.arAuditSource = btn.dataset.source || 'upload';
     } else if (action === 'ar-audit-live') {
+      const prog = document.getElementById('arAuditProgress');
+      if (prog) prog.style.display = 'block';
+      btn.disabled = true;
       try {
         const r = await get(`/api/clinics/${cid()}/ar-audit/live`);
         state.arAuditReport = r.report;
@@ -2355,6 +2605,9 @@ document.addEventListener('click', async (e) => {
       } catch (err) {
         state.arAuditErr = err.message;
         toast(err.message, true);
+      } finally {
+        if (prog) prog.style.display = 'none';
+        btn.disabled = false;
       }
     } else if (action === 'edit-payer-rule') {
       state.editRuleId = Number(id);
@@ -2392,8 +2645,30 @@ document.addEventListener('click', async (e) => {
       state.tab = 'subscribe';
       renderTab();
     } else if (action === 'goto-settings') {
+      closeUserMenu();
       state.tab = 'settings';
       renderTab();
+    } else if (action === 'goto-profile') {
+      // Account menu → "Edit profile": Settings, scrolled straight to
+      // the "Your profile" card (id="profile").
+      closeUserMenu();
+      state.tab = 'settings';
+      state.cache = {};
+      await renderTab();
+      const el = document.getElementById('profile');
+      if (el) el.scrollIntoView({ block: 'start' });
+    } else if (action === 'goto-appearance') {
+      // Cover "Add a cover photo" button: Settings, scrolled to the
+      // Appearance & theme card where the cover upload lives.
+      closeUserMenu();
+      state.tab = 'settings';
+      state.cache = {};
+      await renderTab();
+      const el = document.getElementById('appearance');
+      if (el) el.scrollIntoView({ block: 'start' });
+    } else if (action === 'user-sign-out') {
+      closeUserMenu();
+      await doLogout();
     } else if (action === 'profile-remove-photo') {
       // Owner's own profile photo (Settings → Your profile). Separate
       // from the clinic logo — removing it never touches branding.
@@ -2427,6 +2702,8 @@ document.addEventListener('click', async (e) => {
       await post(`/api/clinics/${cid()}/demo/load`, {});
       toast('Sample data loaded — look around, it is all marked SAMPLE.');
     } else if (action === 'demo-remove-own') {
+      // Two-step (B2): arm on first click, remove only on the second.
+      if (!armButton(btn, 'Click again to remove sample data')) return;
       if (!confirm('Remove all sample data from this clinic? Your real data stays.')) return;
       await post(`/api/clinics/${cid()}/demo/remove`, {});
       toast('Sample data removed.');
@@ -2483,6 +2760,8 @@ document.addEventListener('click', async (e) => {
       state.clinics.push({ id: r.demo.clinicId, name: r.demo.name, is_demo: true });
       $('#clinicSelect').innerHTML = state.clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
     } else if (action === 'demo-remove') {
+      // Two-step (B2): arm on first click, remove only on the second.
+      if (!armButton(btn, 'Click again to remove ALL demo data')) return;
       if (!confirm('Remove ALL demo data?')) return;
       const r = await post('/api/demo/remove', {});
       toast(`Demo data removed (${r.removed} clinic(s)).`);
@@ -2525,8 +2804,8 @@ document.addEventListener('change', async (e) => {
       const r = await post('/api/auth/me/avatar', { dataUrl });
       if (state.user) { state.user.hasAvatar = true; state.user.avatarDataUrl = r.avatarDataUrl || dataUrl; }
       renderWhoBox();
+      await renderTab();
       toast('Profile photo updated.');
-      renderTab();
     } catch (err) {
       toast(err.message, true);
     }
@@ -2563,17 +2842,8 @@ document.addEventListener('change', async (e) => {
   }
 });
 
-$('#logoutBtn').addEventListener('click', async () => {
-  await post('/api/auth/logout', {});
-  state.user = null;
-  state.clinics = [];
-  state.clinicId = null;
-  history.replaceState(null, '', location.pathname);
-  $('#appView').classList.add('hidden');
-  $('#whoBox').classList.add('hidden');
-  $('#logoutBtn').classList.add('hidden');
-  $('#clinicPicker').classList.add('hidden');
-  showLogin();
-});
+$('#whoBox').addEventListener('click', (e) => toggleUserMenu(e.currentTarget));
+const sideChip = document.getElementById('sideUserChip');
+if (sideChip) sideChip.addEventListener('click', (e) => toggleUserMenu(e.currentTarget));
 
 boot();
