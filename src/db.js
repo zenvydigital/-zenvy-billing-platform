@@ -17,26 +17,28 @@ let pool = null;
 
 /**
  * Pool sizing for Vercel serverless + the Supabase SESSION pooler
- * (pool_size 15) — Pass 13.2 pool fix.
+ * (pool_size 15) — Pass 13.3 pool fix (was max 2 / idle 10s in 13.2).
  *
  * A serverless function lives only for one request, but Vercel keeps
  * containers warm: EVERY concurrent container holds its own module-level
- * pool. The old max: 5 meant a handful of concurrent containers (a
- * dashboard load fires 5+ API calls in parallel) could hold 5 clients
- * each — past the pooler's 15 — and one request died with 500
- * "(EMAXCONNSESSION) max clients reached in session mode".
+ * pool. Even max 2 was too many: one tab load fires ~6 boot calls plus
+ * 5 dashboard calls in parallel, so a handful of concurrent containers
+ * held 2 clients each — past the pooler's 15 — and new connections
+ * queued up to 5s (connectionTimeoutMillis) behind them. Every tab
+ * then sat on an 8–10s skeleton.
  *
- * So the per-container pool is tiny on purpose: max 2 (one request's
- * sequential queries need just one client at a time; 2 leaves room for
- * a handler that runs two queries in parallel), idle clients are
- * released after 10s so warm containers do not sit on pooler slots,
- * and a queued query waits at most 5s. Override with PG_POOL_MAX only
- * on a long-lived host (Render) where one process serves everything.
+ * So the per-container pool is ONE client: a handler's queries run
+ * sequentially through it (a handler that needs two queries in
+ * parallel must await them in turn, or combine them into one call),
+ * idle clients are released after 5s so warm containers do not sit
+ * on pooler slots, and a queued query waits at most 5s. Override
+ * with PG_POOL_MAX only on a long-lived host (Render) where one
+ * process serves everything.
  * poolConfig is exported so tests can assert the cap.
  */
 const poolConfig = {
-  max: Number(process.env.PG_POOL_MAX || 2),
-  idleTimeoutMillis: 10000,
+  max: Number(process.env.PG_POOL_MAX || 1),
+  idleTimeoutMillis: 5000,
   connectionTimeoutMillis: 5000,
 };
 

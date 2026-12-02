@@ -496,12 +496,18 @@ async function showApp() {
   renderTabs();
   renderTab();
   // PWA (Pass 12 #54): refresh install/push status now that the clinic
-  // is known, and start the in-app watch polling once. pwa.js is a
-  // separate fragment — guard so the app still works without it.
-  if (typeof pwaRefreshStatus === 'function') {
-    pwaRefreshStatus().then(() => { if (typeof renderPwaCard === 'function') renderPwaCard(); }).catch(() => {});
-  }
-  if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
+  // is known, and start the in-app watch polling once. Pass 13.3: both
+  // are deferred ~1.5s so they never compete with the first tab's
+  // render — boot used to fire /vapid-key + /subscriptions + /watch
+  // alongside the dashboard's own calls. They still run, just after
+  // first paint. pwa.js is a separate fragment — guard so the app
+  // still works without it.
+  setTimeout(() => {
+    if (typeof pwaRefreshStatus === 'function') {
+      pwaRefreshStatus().then(() => { if (typeof renderPwaCard === 'function') renderPwaCard(); }).catch(() => {});
+    }
+    if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
+  }, 1500);
   // Floating agent (Pass 13.2, follow-up 5): the button lives on
   // every screen once the user is signed in; the panel shares one
   // conversation with the Agent tab. agent.js is a separate
@@ -510,10 +516,35 @@ async function showApp() {
   if (typeof initAgentFloat === 'function') initAgentFloat();
 }
 
+/* Theme-save gate (Pass 13.3, issue 2): a theme preset click PATCHes
+ * /branding, and that PATCH takes seconds on live. While it is in
+ * flight the server still reports the OLD theme, so any render that
+ * reads branding mid-save (applyBranding, or a tab render that fetches
+ * /branding such as Settings) would paint the old theme back over the
+ * optimistic new one — the theme visibly reverted. The preset handler
+ * (screens/branding.js) registers its PATCH here; applyBranding() and
+ * renderTab() both await it first, so no render can read stale
+ * branding mid-save. */
+let themeSavePromise = null;
+function trackThemeSave(promise) {
+  themeSavePromise = promise;
+  const clear = () => { if (themeSavePromise === promise) themeSavePromise = null; };
+  promise.then(clear, clear);
+  return promise;
+}
+async function awaitThemeSave() {
+  if (themeSavePromise) {
+    try { await themeSavePromise; } catch { /* the save's owner reports the failure */ }
+  }
+}
+
 /** Load this clinic's branding (name, logo, tagline, accent colour,
  *  theme) and apply the accent + theme. Cosmetic only — a failed
  *  fetch never blocks the app. */
 async function applyBranding() {
+  // Wait out an in-flight theme save first: reading branding now
+  // would return the pre-save theme and revert the optimistic paint.
+  await awaitThemeSave();
   state.branding = null;
   if (!state.clinicId) return;
   try {
@@ -601,6 +632,10 @@ function renderTabs() {
  *  writing over the newer tab's content. */
 let renderSeq = 0;
 async function renderTab() {
+  // Wait out an in-flight theme save first (see the theme-save gate
+  // above): a tab render that fetches /branding mid-save would read
+  // the pre-save theme and paint it back over the optimistic new one.
+  await awaitThemeSave();
   const seq = ++renderSeq;
   renderTabs();
   const el = $('#tabContent');
@@ -684,14 +719,23 @@ function skeletonHtml() {
 function clinic() { return state.clinics.find((c) => c.id === state.clinicId); }
 function cid() { return state.clinicId; }
 
-async function loadCache() {
-  if (state.cache.patients) return state.cache;
-  const [patients, auths, claims] = await Promise.all([
-    get(`/api/clinics/${cid()}/patients`),
-    get(`/api/clinics/${cid()}/authorizations`),
-    get(`/api/clinics/${cid()}/claims`),
-  ]);
-  state.cache = { patients: patients.patients, auths: auths.authorizations, claims: claims.claims };
+/* Pass 13.3: load only the cache lists a tab actually needs.
+ * loadCache() with no args keeps the old behaviour (all three lists,
+ * 3 parallel calls). Tabs that only need one list pass it —
+ * e.g. loadCache(['claims']) for Denials — so a tab never fires 3
+ * parallel calls for lists it never reads. Only MISSING lists are
+ * fetched; already-cached lists are never re-fetched, and the cache
+ * is merged, never replaced, so a later tab can still fill the rest. */
+const CACHE_ENDPOINTS = { patients: 'patients', auths: 'authorizations', claims: 'claims' };
+async function loadCache(only) {
+  const want = only || ['patients', 'auths', 'claims'];
+  const missing = want.filter((k) => !state.cache[k]);
+  if (missing.length === 0) return state.cache;
+  const fetched = await Promise.all(missing.map(async (k) => {
+    const r = await get(`/api/clinics/${cid()}/${CACHE_ENDPOINTS[k]}`);
+    return [k, r[CACHE_ENDPOINTS[k]]];
+  }));
+  for (const [k, v] of fetched) state.cache[k] = v;
   return state.cache;
 }
 
@@ -707,14 +751,19 @@ function claimOptions(selected) {
 // --------------------------------------------------------------- dashboard
 
 async function renderDashboard() {
-  const [dash, alerts, creds, revenue, activity] = await Promise.all([
-    get(`/api/clinics/${cid()}/dashboard`),
-    get(`/api/clinics/${cid()}/alerts`),
-    get(`/api/clinics/${cid()}/credentials/expiring`).catch(() => null),
-    get(`/api/clinics/${cid()}/analytics/revenue`).catch(() => null),
-    get(`/api/clinics/${cid()}/recent-activity`).catch(() => null),
-  ]);
+  // Pass 13.3: ONE call. The dashboard used to fire 5 parallel calls
+  // (dashboard + alerts + credentials/expiring + analytics/revenue +
+  // recent-activity) — 5 serverless invocations, each holding a pooler
+  // client. GET /dashboard now returns all five sections in one
+  // response. Each section is read defensively: a missing section
+  // renders without it (empty alerts, "unavailable" chart/activity,
+  // no credential warnings) — never a crash.
+  const dash = await get(`/api/clinics/${cid()}/dashboard`);
   const d = dash.dashboard;
+  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [] };
+  const creds = dash.credentialsExpiring || null;
+  const revenue = dash.revenue ? { revenue: dash.revenue } : null;
+  const activity = dash.activity ? { activity: dash.activity } : null;
   const c = clinic();
   const b = state.branding;
   const steps = [
@@ -788,11 +837,11 @@ async function renderDashboard() {
   </div>
   <div class="card">
     <h2>Needs attention</h2>
-    ${alerts.alerts.authExpiries.length === 0 && alerts.alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
+    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
-      ${alerts.alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
-      ${alerts.alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
+      ${alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
+      ${alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
       ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
       ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
   </div>`;
@@ -905,7 +954,7 @@ async function renderReferrals() {
 // ----------------------------------------------------------- verifications
 
 async function renderVerifications() {
-  await loadCache();
+  await loadCache(['patients']); // only patientOptions() is used here
   const { verifications } = await get(`/api/clinics/${cid()}/verifications`);
   return `
   <div class="card">
@@ -932,7 +981,7 @@ async function renderVerifications() {
 // ---------------------------------------------------------- authorizations
 
 async function renderAuthorizations() {
-  await loadCache();
+  await loadCache(['patients']); // only patientOptions() is used here
   const { authorizations } = await get(`/api/clinics/${cid()}/authorizations`);
   return `
   <div class="card">
@@ -968,7 +1017,7 @@ async function renderAuthorizations() {
 // ---------------------------------------------------------------- sessions
 
 async function renderSessions() {
-  await loadCache();
+  await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const { sessions } = await get(`/api/clinics/${cid()}/sessions`);
   return `
   <div class="card">
@@ -1000,7 +1049,7 @@ async function renderSessions() {
 // ------------------------------------------------------------------ claims
 
 async function renderClaims() {
-  await loadCache();
+  await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const filter = state.claimFilter || '';
   const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
   return `
@@ -1056,7 +1105,7 @@ async function renderClaims() {
 // ----------------------------------------------------------------- denials
 
 async function renderDenials() {
-  await loadCache();
+  await loadCache(['claims']); // only claimOptions() is used here
   const { denials } = await get(`/api/clinics/${cid()}/denials`);
   return `
   <div class="card">
@@ -1086,7 +1135,6 @@ async function renderDenials() {
 // ---------------------------------------------------------------- appeals
 
 async function renderAppeals() {
-  await loadCache();
   const [drafts, denials] = await Promise.all([
     get(`/api/clinics/${cid()}/appeal-drafts`),
     get(`/api/clinics/${cid()}/denials`),
@@ -1613,7 +1661,7 @@ async function renderCosts() {
 // ----------------------------------------------------------- integrations
 
 async function renderIntegrations() {
-  await loadCache();
+  await loadCache(['claims']); // only claimOptions() is used here
   const [{ integrations, simulation, note, split, bridge }, batches] = await Promise.all([
     get('/api/integrations'),
     get(`/api/clinics/${cid()}/edi/batches`),

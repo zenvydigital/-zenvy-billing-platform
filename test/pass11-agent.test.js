@@ -316,8 +316,9 @@ async function main() {
     && r.json.brief.actions[0].action === 'appeal-letter' && r.json.brief.actions[0].denialId === denial2.id
     && r.json.brief.actions[1].action === 'ar-follow-up' && r.json.brief.actions[1].claimId === claim1.id
     && r.json.brief.actions[2].action === 'auth-renewals');
-  check('brief says AI chat is not connected yet (no key)',
-    r.json.aiConnected === false && /not connected yet/.test(r.json.note || ''));
+  check('brief makes no claim about the chat LLM — neutral note, no aiConnected field',
+    r.json.mode === 'grounded' && r.json.aiConnected === undefined
+    && r.json.note === 'This brief is built from your clinic’s real data.');
   r = await req('POST', `/api/clinics/${clinicC}/agent/brief`, {}, ownerCookie);
   check('brief for an empty clinic says so plainly, with no invented numbers',
     r.status === 200 && /no data yet/i.test(r.json.brief.headline) && r.json.brief.moneyAtStake === 0);

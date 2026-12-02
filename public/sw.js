@@ -1,17 +1,42 @@
 'use strict';
-/* Zenvy Billing Platform — service worker (Pass 12, catalog #54).
+/* Zenvy Billing Platform — service worker (Pass 13.3, catalog #54).
  *
- * - Caches the app shell on install so the app opens offline.
- * - Network-first for /api/* (fresh data when online, last good
- *   response when the network drops); cache-first for the shell.
+ * Pass 13.3 fixed the stale-first-load bug: CACHE_NAME was
+ * 'zenvy-shell-v1' and the shell handler was CACHE-FIRST, so the
+ * first load after a deploy served the OLD build and only a reload
+ * showed the new one. Now:
+ *   - CACHE_NAME is 'zenvy-shell-v2' (bumped on every strategy or
+ *     shell change); activate() still deletes every older cache.
+ *   - App code (/, /index.html, /app.js, /style.css, /agent.js,
+ *     /pwa.js, /screens/*) is NETWORK-FIRST with cache fallback
+ *     only when offline — a deploy is live on the next load.
+ *   - Cache-first ONLY for truly static assets (logo, icons,
+ *     manifest, avatar) that never change without a new filename.
+ *   - /api/* is NETWORK-ONLY — API responses are never cached;
+ *     offline the request fails with the offlineJson() 503.
  * - `push` shows a notification from the server payload (title /
  *   body / tag / url) — the server sends these through web-push
  *   (see src/routes/push.js). `notificationclick` opens or focuses
  *   the app at the payload URL (default: the dashboard).
  */
 
-const CACHE_NAME = 'zenvy-shell-v1';
+const CACHE_NAME = 'zenvy-shell-v2';
 const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/logo.png', '/logo-light.png'];
+
+/** App code — must always be fresh; a stale copy is a stale build. */
+function isAppCode(pathname) {
+  if (pathname === '/' || pathname === '/index.html') return true;
+  if (pathname === '/app.js' || pathname === '/style.css' || pathname === '/agent.js' || pathname === '/pwa.js') return true;
+  return pathname.startsWith('/screens/');
+}
+
+/** Truly static assets — safe to serve from cache first. */
+function isStaticAsset(pathname) {
+  if (pathname === '/logo.png' || pathname === '/logo-light.png' || pathname === '/agent-avatar.png') return true;
+  if (pathname === '/manifest.webmanifest') return true;
+  if (/^\/icon-\d+\.png$/.test(pathname)) return true;
+  return /\.(png|jpg|jpeg|gif|svg|webp|ico|woff|woff2|ttf)$/.test(pathname);
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -32,7 +57,15 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/')) {
-    // API: network first, fall back to the last cached response.
+    // API: NETWORK-ONLY. Never cache an API response — a cached
+    // denial / AR figure is worse than an honest offline error.
+    event.respondWith(fetch(event.request).catch(() => offlineJson()));
+    return;
+  }
+
+  if (isAppCode(url.pathname)) {
+    // App code: NETWORK-FIRST. Fresh build on every load when
+    // online; the cache is only a fallback when offline.
     event.respondWith(
       fetch(event.request)
         .then((res) => {
@@ -42,23 +75,42 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(event.request).then((cached) => cached || offlineJson()))
+        .catch(() => caches.match(event.request).then((cached) => cached || offlinePage()))
     );
     return;
   }
 
-  // App shell + assets: cache first, network fills the cache.
+  if (isStaticAsset(url.pathname)) {
+    // Static assets: CACHE-FIRST. Served from the cache when present
+    // (no network request at all); the network only runs on a miss
+    // and fills the cache for next time.
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return res;
+        }).catch(() => offlinePage());
+      })
+    );
+    return;
+  }
+
+  // Anything else same-origin (terms.html, privacy.html, refund.html):
+  // network-first like app code — they are content, not assets.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const network = fetch(event.request).then((res) => {
+    fetch(event.request)
+      .then((res) => {
         if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }
         return res;
-      });
-      return cached || network.catch(() => offlinePage());
-    })
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached || offlinePage()))
   );
 });
 

@@ -72,7 +72,14 @@ async function pwaRegisterServiceWorker() {
     return false; // service workers need a secure context
   }
   try {
-    await navigator.serviceWorker.register('/sw.js');
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    // Pass 13.3: check for a newer worker on every load, so a deploy
+    // is picked up without waiting for the browser's own (up to 24h)
+    // update check — the worker itself is network-first for app code
+    // too, but an old worker would still serve the old shell.
+    if (reg && typeof reg.update === 'function') {
+      try { await reg.update(); } catch { /* update failure is not fatal — the old worker still runs */ }
+    }
     pwaStatus.serviceWorker = true;
     return true;
   } catch {

@@ -69,7 +69,20 @@ app.use(securityHeaders);
 app.use('/api/paddle/webhook', express.raw({ type: 'application/json', limit: '2mb' }), require('./routes/paddle-webhook'));
 
 app.use(express.json({ limit: '2mb' }));
-app.use(express.static(path.join(__dirname, '..', 'public')));
+// Pass 13.3 (defense in depth for long-lived hosts): app code must
+// never be served stale from an HTTP cache. The service worker is
+// network-first for these files too; this header is the second line
+// of defence. (Vercel serves static via its own CDN, so this mainly
+// bites on self-hosted / Docker deploys.)
+app.use(express.static(path.join(__dirname, '..', 'public'), {
+  setHeaders(res, filePath) {
+    const base = path.basename(filePath);
+    if (filePath.endsWith('.html') || base === 'app.js' || base === 'agent.js'
+      || base === 'pwa.js' || base === 'sw.js') {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
 
 app.get('/health', async (req, res) => {
   const db = await ping();

@@ -29,8 +29,8 @@
  *     to a payer or paid; the result always names what the owner
  *     must still approve
  *   - Chat (POST /agent/chat) — English + Urdu, grounded in the
- *     clinic's real data; the mode badge says honestly whether the
- *     AI chat is connected or the answer is data-grounded
+ *     clinic's real data; one shared status state says honestly
+ *     whether the last answer came from the AI or from the data
  *
  * Pass 13.2 (item 13 + follow-up 5): rich answers — real numbers in
  * small tables + suggested follow-up chips after each answer;
@@ -41,12 +41,50 @@
  * state (same chat history, same task-runs) with the Agent tab;
  * FREE voice only — browser-native SpeechRecognition mic +
  * speechSynthesis read-aloud, both feature-detected (the controls
- * simply do not appear where unsupported, never a dead button).
+ * simply do not appear where unsupported, never a dead button, and a
+ * plain note says so in both chat surfaces — Pass 13.3, issue 5).
  * The agent NEVER phones anyone: no "Call now", no dial button, no
  * "calling…" state, no fake call log, no invented phone number.
  */
 
 let agentChatLog = [];
+
+/* Shared agent status (Pass 13.3, issue 5) — ONE state, ONE paint.
+ * The floating panel header, the sidebar chat footer and the brief
+ * badge used to disagree: the float said "AI connected" from the last
+ * chat answer while the sidebar brief badge said "AI chat is not
+ * connected right now" from a /brief response that never checked the
+ * chat LLM. Now every agent response (chat + brief) updates this one
+ * state, and agentPaintStatus() paints all three places from it.
+ * "AI connected" appears ONLY when the last chat answer actually had
+ * mode 'ai' AND aiConnected true — Gemini is still blocked on the
+ * owner's Google account verification, so a grounded answer must
+ * never claim otherwise. Grounded wording says what the last answer
+ * was, never "not connected" as a blanket fact. */
+let agentStatus = { mode: 'grounded', aiConnected: false, source: 'none' };
+function agentSetStatus(patch) {
+  agentStatus = {
+    mode: (patch && patch.mode) || 'grounded',
+    aiConnected: !!(patch && patch.aiConnected === true),
+    source: (patch && patch.source) || 'chat',
+  };
+  agentPaintStatus();
+}
+function agentPaintStatus() {
+  const ai = agentStatus.mode === 'ai' && agentStatus.aiConnected === true;
+  const floatMode = document.getElementById('agentFloatMode');
+  if (floatMode) floatMode.textContent = ai ? 'AI connected' : 'Data-grounded';
+  const modeEl = document.getElementById('agentChatMode');
+  if (modeEl) {
+    modeEl.textContent = ai
+      ? 'Answered by AI, grounded in your clinic’s data.'
+      : 'Answered from your clinic’s data.';
+  }
+  // The daily brief is always built from real data — its badge is a
+  // plain "Data-grounded" pill, never a claim about the chat LLM.
+  const briefBadge = document.getElementById('agentBriefBadge');
+  if (briefBadge) briefBadge.textContent = 'Data-grounded';
+}
 
 /** Zenvy Agent avatar (Pass 12) — the exact character Rza gave us:
  *  the original Muse-style plush figure (white hooded onesie, gold
@@ -60,11 +98,6 @@ let agentChatLog = [];
 function agentAvatar(size) {
   const s = Number(size) || 48;
   return `<img class="agent-avatar" src="/agent-avatar.png" width="${s}" height="${s}" alt="Zenvy Agent" />`;
-}
-
-function agentModeBadge(aiConnected, mode) {
-  if (aiConnected && mode === 'ai') return '<span class="pill ok">AI connected</span>';
-  return '<span class="pill warn">Data-grounded — AI chat not connected yet</span>';
 }
 
 function agentWatchItemHtml(w) {
@@ -202,6 +235,7 @@ async function renderAgent() {
       <button class="btn ghost small hidden" id="agentChatReadAloud" type="button" title="Read answers aloud">🔇 Read aloud: off</button>
       <p class="muted" id="agentChatMode" style="margin:0"></p>
     </div>
+    <p class="muted hidden" id="agentChatVoiceNote" style="margin:8px 0 0"></p>
   </div>`;
 
   setTimeout(() => wireAgentPanel(), 0);
@@ -276,30 +310,23 @@ function agentReplayChatLog() {
     }
     log.scrollTop = log.scrollHeight;
   }
-  const modeEl = document.getElementById('agentChatMode');
-  const last = [...agentChatLog].reverse().find((m) => m.role === 'agent');
-  if (modeEl && last) {
-    modeEl.innerHTML = last.mode === 'ai'
-      ? 'Answered by AI, grounded in your clinic’s data.'
-      : 'Answered from your clinic’s data (AI chat not connected yet).';
-  }
+  // The shared status (not the log) is the source of truth — the last
+  // answer may have been a brief, not a chat turn. Just paint the
+  // current status into the freshly rendered footer.
+  agentPaintStatus();
 }
 
-function agentAddChat(role, text, mode, extras) {
-  agentChatLog.push({ role, text, mode, extras: extras || null });
+function agentAddChat(role, text, mode, extras, aiConnected) {
+  agentChatLog.push({ role, text, mode, extras: extras || null, aiConnected: aiConnected === true });
   for (const log of agentLogEls()) {
     log.appendChild(agentChatBubble(role, text, mode, extras));
     log.scrollTop = log.scrollHeight;
   }
-  const modeEl = document.getElementById('agentChatMode');
-  if (modeEl && role !== 'me') {
-    modeEl.innerHTML = mode === 'ai'
-      ? 'Answered by AI, grounded in your clinic’s data.'
-      : 'Answered from your clinic’s data (AI chat not connected yet).';
-  }
-  const floatMode = document.getElementById('agentFloatMode');
-  if (floatMode && role !== 'me') {
-    floatMode.textContent = mode === 'ai' ? 'AI connected' : 'Data-grounded';
+  // One shared status (Pass 13.3, issue 5): the float header and the
+  // sidebar footer are painted from the same state, so they can never
+  // disagree. "AI connected" only when this answer really was AI.
+  if (role !== 'me') {
+    agentSetStatus({ mode: mode || 'grounded', aiConnected: aiConnected === true, source: 'chat' });
   }
 }
 
@@ -322,9 +349,28 @@ function agentHideTyping() {
 /* ------------------------------------------------------------------ */
 /* Voice — FREE browser-native only, feature-detected.                 */
 /* Mic: SpeechRecognition / webkitSpeechRecognition. Read-aloud:      */
-/* speechSynthesis. Where unsupported the controls simply do not      */
-/* appear — never a dead button, never an error.                      */
+/* speechSynthesis. Where unsupported the controls stay hidden —      */
+/* never a dead button — AND a plain note says so in BOTH the sidebar */
+/* chat and the floating panel (Pass 13.3, issue 5): the old code hid  */
+/* the controls silently, so the owner could not tell whether voice   */
+/* was broken or simply unavailable in that browser.                  */
 /* ------------------------------------------------------------------ */
+
+/** Honest voice note, painted in both chat surfaces whenever either
+ *  voice API is missing. Called from wireAgentPanel (every Agent tab
+ *  render) and initAgentFloat (the panel is wired once at sign-in). */
+function agentPaintVoiceNotes() {
+  const parts = [];
+  if (!agentMicSupported()) parts.push("Voice input isn't available in this browser — type your question.");
+  if (!agentSpeechSupported()) parts.push("Read-aloud isn't available in this browser.");
+  const text = parts.join(' ');
+  for (const id of ['agentChatVoiceNote', 'agentFloatVoiceNote']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.textContent = text;
+    el.classList.toggle('hidden', !text);
+  }
+}
 
 const agentVoice = {
   readAloud: (typeof localStorage !== 'undefined' && localStorage.getItem('zenvy-agent-readaloud') === '1'),
@@ -419,7 +465,7 @@ async function agentSendChat(text) {
   try {
     const r = await post(`/api/clinics/${cid()}/agent/chat`, { message: clean });
     agentHideTyping();
-    agentAddChat('agent', (r.note ? r.note + '\n\n' : '') + r.answer, r.mode, { tables: r.tables || [], followUps: r.followUps || [] });
+    agentAddChat('agent', (r.note ? r.note + '\n\n' : '') + r.answer, r.mode, { tables: r.tables || [], followUps: r.followUps || [] }, r.aiConnected);
     agentSpeak(r.answer);
     if (typeof window !== 'undefined' && window.__agentChatMs !== undefined) {
       window.__agentChatMs = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
@@ -546,6 +592,7 @@ function agentTaskItemHtml(t) {
     <div class="task-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Task progress"><i style="width:${pct}%"></i></div>
     ${open ? `<ul style="margin:10px 0 0;padding-left:8px;list-style:none">${stepRows}</ul>
       ${t.status === 'failed' && t.error ? `<p style="color:var(--red);margin:8px 0 0">${esc(t.error)}</p>` : ''}
+      ${t.draftMissing ? `<p style="background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Draft removed:</strong> ${esc(t.draftMissingNote || 'The draft this task made was removed with the sample data — run the task again.')}</p>` : ''}
       ${t.status === 'done' ? agentTaskReportHtml(t.result) : ''}` : ''}
   </div>`;
 }
@@ -632,11 +679,19 @@ function wireAgentPanel() {
         const actions = (b.actions || []).map((a) =>
           `<li>${esc(a.text)} <button class="btn" data-agent-item-action="${esc(a.action)}" ${a.denialId ? `data-denial-id="${a.denialId}"` : ''}>Do it</button></li>`).join('');
         if (out) {
-          out.innerHTML = `${agentModeBadge(r.aiConnected, r.mode)}
+          // Pass 13.3 (issue 5): the brief is always data-grounded —
+          // a plain pill, never a claim about the chat LLM. The old
+          // agentModeBadge() said "AI chat is not connected" from a
+          // response that never checked the chat at all.
+          out.innerHTML = `<span class="pill" id="agentBriefBadge">Data-grounded</span>
             <p style="margin:10px 0"><strong>${esc(b.headline || '')}</strong></p>
             ${b.moneyAtStake ? `<p class="muted">Money at stake: <strong>${money(b.moneyAtStake)}</strong></p>` : ''}
             ${actions ? `<h3>Top actions</h3><ul>${actions}</ul>` : ''}`;
         }
+        // Every agent response updates the one shared status — the
+        // brief is grounded, so the float header + chat footer say so
+        // until the next chat answer.
+        agentSetStatus({ mode: 'grounded', aiConnected: false, source: 'brief' });
       } catch (e) {
         if (out) out.innerHTML = `<p style="color:var(--red)">${esc(e.message)}</p>`;
       }
@@ -710,6 +765,7 @@ function wireAgentPanel() {
   if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
   agentWireMic(document.getElementById('agentChatMic'), input);
   agentWireReadAloud(document.getElementById('agentChatReadAloud'));
+  agentPaintVoiceNotes();
   agentReplayChatLog();
 }
 
@@ -777,6 +833,7 @@ function initAgentFloat() {
   if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendFloat(); });
   agentWireMic(document.getElementById('agentFloatMic'), input);
   agentWireReadAloud(document.getElementById('agentFloatReadAloud'));
+  agentPaintVoiceNotes();
   const closeBtn = document.getElementById('agentFloatClose');
   function toggle(open) {
     const show = open !== undefined ? open : panel.classList.contains('hidden');

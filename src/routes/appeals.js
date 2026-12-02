@@ -44,6 +44,30 @@ router.post('/denials/:denialId/appeal-draft', requireWrite, async (req, res, ne
 
 router.get('/appeal-drafts', async (req, res, next) => {
   try {
+    // Pass 13.3, issue 4 — these stay INNER JOINs, deliberately. An
+    // orphan draft (denial / claim / patient gone, draft left) cannot
+    // occur, checked against every delete path in the app:
+    //   - appeal_drafts.denial_id and .claim_id are REFERENCES ...
+    //     ON DELETE RESTRICT, and claims.patient_id is too
+    //     (db/migrations/002_billing.sql) — Postgres itself refuses
+    //     to delete a denial, claim or patient a draft points at.
+    //   - The single-row deletes check first and refuse with 409:
+    //     DELETE /claims/:id blocks while denials exist (a draft
+    //     always implies a denial), DELETE /patients/:id blocks
+    //     while claims or denials exist (src/routes/billing.js,
+    //     src/routes/patients.js).
+    //   - All three bulk deletes (platform demo remove, clinic demo
+    //     remove, clinic delete) delete appeal_drafts BEFORE
+    //     denials / claims / patients (src/routes/demo.js,
+    //     src/routes/clinics.js).
+    //   - No other DELETE FROM denials / claims / patients exists.
+    // A LEFT JOIN would not help anyway: drafts carry no clinic_id
+    // of their own, so an orphan could not be attributed to a clinic
+    // for scoping (the WHERE below keys off the claim). If a future
+    // delete path ever breaks the invariant above, the draft would
+    // disappear from this list rather than leak across clinics —
+    // the safe failure. See test/pass13-3-appeals.test.js, which
+    // pins the 409 guards and the full draft lifecycle.
     const { rows } = await query(
       `SELECT ad.*, d.denial_code, d.status AS denial_status, d.appeal_deadline,
               c.date_of_service, c.cpt_code, p.initials AS patient_initials

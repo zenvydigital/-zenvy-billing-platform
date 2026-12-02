@@ -21,7 +21,7 @@ const COPAY_METHODS = ['phone', 'cash', 'card', 'check'];
 
 /** Per-patient copay balances + record-payment form + payment history. */
 async function renderCopay() {
-  await loadCache();
+  await loadCache(['patients', 'claims']); // patientOptions() + claimOptions() only — no auths
   const [{ due }, { payments }] = await Promise.all([
     get(`/api/clinics/${cid()}/copay/due`),
     get(`/api/clinics/${cid()}/copay/payments`),

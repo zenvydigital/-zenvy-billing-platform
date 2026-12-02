@@ -127,6 +127,7 @@ router.delete('/:clinicId', loadClinic, requirePlatformOwner, async (req, res, n
     // No real billing data: purge any sample rows (dependency order), then its
     // users and the clinic itself.
     for (const sql of [
+      `DELETE FROM agent_tasks WHERE clinic_id = $1`,
       `DELETE FROM payer_calls WHERE clinic_id = $1`,
       `DELETE FROM payer_call_queue WHERE clinic_id = $1`,
       `DELETE FROM appeal_drafts WHERE claim_id IN (SELECT id FROM claims WHERE clinic_id = $1)`,
@@ -223,27 +224,136 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AS sample_patients`,
       [cid]
     );
-    res.json({
-      ok: true,
-      dashboard: {
-        recoveredThisMonth: toMoney(recovered[0].total),
-        paidClaimsThisMonth: recovered[0].n,
-        openAr: toMoney(openAr[0].total),
-        openArClaims: openAr[0].n,
-        draftBalance: toMoney(draft[0].total),
-        draftClaims: draft[0].n,
-        openDenials: openDenials[0].n,
-        authsExpiring30d: expiring[0].n,
-        totalClaims: Number(counts[0].claims),
-        activePatients: Number(counts[0].patients),
-        completedSessions: Number(counts[0].sessions),
-        totalAuths: Number(counts[0].auths),
-        // Number() guards the counts: pg-mem returns multi-subquery
-        // counts as [n] arrays in tests; real Postgres returns plain
-        // ints. Either way the API answers with a number.
-        hasSampleData: Number(counts[0].sample_patients) > 0,
-      },
-    });
+    const dashboard = {
+      recoveredThisMonth: toMoney(recovered[0].total),
+      paidClaimsThisMonth: recovered[0].n,
+      openAr: toMoney(openAr[0].total),
+      openArClaims: openAr[0].n,
+      draftBalance: toMoney(draft[0].total),
+      draftClaims: draft[0].n,
+      openDenials: openDenials[0].n,
+      authsExpiring30d: expiring[0].n,
+      totalClaims: Number(counts[0].claims),
+      activePatients: Number(counts[0].patients),
+      completedSessions: Number(counts[0].sessions),
+      totalAuths: Number(counts[0].auths),
+      // Number() guards the counts: pg-mem returns multi-subquery
+      // counts as [n] arrays in tests; real Postgres returns plain
+      // ints. Either way the API answers with a number.
+      hasSampleData: Number(counts[0].sample_patients) > 0,
+    };
+    // Pass 13.3 — combined dashboard: the sections below used to be
+    // 4 extra parallel calls from renderDashboard (alerts +
+    // credentials/expiring + analytics/revenue + recent-activity).
+    // Each call is a serverless invocation holding a pooler client,
+    // so they now ride along in this ONE response. Each section is
+    // computed independently with an empty fallback, so one failing
+    // section never kills the dashboard — the frontend renders
+    // without it. The old separate endpoints are untouched and keep
+    // working.
+    const safe = async (fn, fallback) => {
+      try { return await fn(); } catch (e) { console.error('[dashboard] section failed:', e.message); return fallback; }
+    };
+    const date30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const date14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+    const alerts = await safe(async () => {
+      const auths = await query(
+        `SELECT a.*, p.initials AS patient_initials FROM authorizations a
+          JOIN patients p ON p.id = a.patient_id
+         WHERE a.clinic_id = $1 AND a.status IN ('active', 'expiring')
+           AND a.end_date <= $2
+         ORDER BY a.end_date ASC`,
+        [cid, date30]
+      );
+      const denials = await query(
+        `SELECT d.*, c.date_of_service FROM denials d
+          JOIN claims c ON c.id = d.claim_id
+         WHERE d.clinic_id = $1 AND d.status = 'open'
+           AND d.appeal_deadline <= $2
+         ORDER BY d.appeal_deadline ASC`,
+        [cid, date14]
+      );
+      return {
+        authExpiries: auths.rows.map((a) => cleanRow({
+          ...a,
+          days_left: daysUntil(a.end_date),
+          units_remaining: (a.total_units || 0) - (a.units_used || 0),
+        }, [], ['start_date', 'end_date'])),
+        appealDeadlines: denials.rows.map((d) => cleanRow({
+          ...d, days_left: daysUntil(d.appeal_deadline),
+        }, [], ['appeal_deadline', 'date_of_service'])),
+      };
+    }, { authExpiries: [], appealDeadlines: [] });
+    const credentialsExpiring = await safe(async () => {
+      // Same bands as GET /credentials/expiring (credentialing.js):
+      // status is computed from expiry_date, never stored.
+      const { rows } = await query(
+        'SELECT * FROM providers WHERE clinic_id = $1 ORDER BY expiry_date ASC, id ASC',
+        [cid]
+      );
+      const all = rows.map((p) => {
+        const daysLeft = daysUntil(p.expiry_date);
+        return { ...cleanRow(p, [], ['expiry_date']), days_left: daysLeft, status: daysLeft < 0 ? 'lapsed' : daysLeft <= 90 ? 'expiring' : 'valid' };
+      });
+      const bands = {
+        lapsed: all.filter((p) => p.status === 'lapsed'),
+        within_30: all.filter((p) => p.days_left >= 0 && p.days_left <= 30),
+        within_60: all.filter((p) => p.days_left >= 0 && p.days_left <= 60),
+        within_90: all.filter((p) => p.days_left >= 0 && p.days_left <= 90),
+      };
+      return {
+        summary: {
+          lapsed: bands.lapsed.length,
+          within_30: bands.within_30.length,
+          within_60: bands.within_60.length,
+          within_90: bands.within_90.length,
+          total: all.length,
+        },
+        bands,
+      };
+    }, { summary: { lapsed: 0, within_30: 0, within_60: 0, within_90: 0, total: 0 }, bands: { lapsed: [], within_30: [], within_60: [], within_90: [] } });
+    const revenue = await safe(async () => {
+      // Same shape as GET /analytics/revenue: recovered revenue by
+      // month, last 6 calendar months including this one (UTC), paid +
+      // partial claims only, months with no payments are 0.
+      const { rows } = await query(
+        `SELECT updated_at, paid_amount FROM claims
+          WHERE clinic_id = $1 AND status IN ('paid', 'partial')`,
+        [cid]
+      );
+      const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const months = [];
+      for (let i = 5; i >= 0; i -= 1) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        months.push({ month: key, label: MONTH_LABELS[d.getUTCMonth()], total: 0 });
+      }
+      const byMonth = new Map(months.map((m) => [m.month, m]));
+      for (const r of rows) {
+        const d = new Date(r.updated_at);
+        if (Number.isNaN(d.getTime())) continue;
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        const bucket = byMonth.get(key);
+        if (bucket) bucket.total += Number(r.paid_amount) || 0;
+      }
+      for (const m of months) m.total = Math.round(m.total * 100) / 100;
+      return { months, total: Math.round(months.reduce((sum, m) => sum + m.total, 0) * 100) / 100 };
+    }, { months: [], total: 0 });
+    const activity = await safe(async () => {
+      // Same rows + text as GET /:clinicId/recent-activity below.
+      const { rows } = await query(
+        `SELECT id, action, entity, entity_id, created_at FROM audit_log
+          WHERE clinic_id = $1
+          ORDER BY created_at DESC, id DESC LIMIT 5`,
+        [cid]
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        text: activityText(r),
+        at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+      }));
+    }, []);
+    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity });
   } catch (err) {
     next(err);
   }

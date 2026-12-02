@@ -56,6 +56,15 @@ const { runAction, gatherClinicFacts, buildBrief, buildCallScript } = require('.
 /** A 'running'/'queued' task untouched for longer than this is treated as stuck and resumed on the next poll. */
 const STALE_MS = 30 * 1000;
 
+/**
+ * Pass 13.3, issue 4: the note shown when a Done appeal task's draft
+ * no longer exists (the 2 Dec demo wipe deleted the draft but left
+ * the task, so the panel showed a stale Done). The task is NOT
+ * deleted or failed — the work did happen — but the UI must never
+ * present it as if the draft still exists.
+ */
+const DRAFT_MISSING_NOTE = 'The draft this task made was removed with the sample data — run the task again.';
+
 /** Task ids currently executing in this process — stops double-runs. */
 const runningTasks = new Set();
 
@@ -297,7 +306,7 @@ async function listTasks(clinicId, limit = 20) {
   );
   const out = [];
   for (const row of rows) {
-    out.push(publicTask(row, await loadSteps(row.id)));
+    out.push(await withDraftCheck(publicTask(row, await loadSteps(row.id)), row));
   }
   return out;
 }
@@ -305,7 +314,28 @@ async function listTasks(clinicId, limit = 20) {
 async function getTaskWithSteps(taskId, clinicId) {
   const task = await loadTask(taskId);
   if (!task || task.clinic_id !== clinicId) return null;
-  return publicTask(task, await loadSteps(taskId));
+  return withDraftCheck(publicTask(task, await loadSteps(taskId)), task);
+}
+
+/**
+ * Pass 13.3, issue 4 — stale-Done guard. A Done appeal task whose
+ * draft is gone (deleted with the sample data, or deleted on its own
+ * from Appeals) is flagged draftMissing with a plain note, on both
+ * the list and the detail read, so the panel can say so instead of
+ * presenting a Done as if the draft exists. Only Done appeal tasks
+ * that actually recorded a draftId are checked — one cheap lookup
+ * each; every other kind is returned untouched.
+ */
+async function withDraftCheck(pub, row) {
+  if (!pub || row.status !== 'done' || row.kind !== 'appeal-letter') return pub;
+  const draftId = pub.result && pub.result.data && pub.result.data.draftId;
+  if (!draftId) return pub;
+  const { rows } = await query('SELECT id FROM appeal_drafts WHERE id = $1', [draftId]);
+  if (rows.length === 0) {
+    pub.draftMissing = true;
+    pub.draftMissingNote = DRAFT_MISSING_NOTE;
+  }
+  return pub;
 }
 
 /* ------------------------------------------------------------------ */
@@ -766,6 +796,7 @@ function maybeResumeTask(task) {
 
 module.exports = {
   STALE_MS,
+  DRAFT_MISSING_NOTE,
   CAPABILITIES,
   STEP_PLANS,
   parseIntent,

@@ -10,7 +10,7 @@
  *     missing/unknown preset while an explicit 'zenvy' still resolves.
  *   - migration 023 is idempotent (re-running it changes nothing and
  *     leaves the schema_migrations row in place).
- *   - pool config cap (max <= 2) — asserted here against the live
+ *   - pool config cap (max 1, Pass 13.3) — asserted here against the live
  *     poolConfig export, not just the source text.
  *   - B2: demo data is reloadable — load -> remove -> load returns
  *     the same sample set (patients, claims, amounts); the remove
@@ -86,9 +86,11 @@ async function main() {
   const q = async (sql, params) => (await memPool.query(sql, params)).rows;
   try {
     // --- pool cap (live export) --------------------------------------
+    // Pass 13.3: ONE client per serverless container (was max 2) —
+    // concurrent containers x 2 clients saturated the 15-slot pooler.
     const { poolConfig } = require('../src/db');
-    check('pool max is capped well below the Supabase pool_size of 15', poolConfig.max <= 2);
-    check('pool idle timeout is short (connections are released)', poolConfig.idleTimeoutMillis <= 10000);
+    check('pool max is exactly 1 (one client per serverless container)', poolConfig.max === 1);
+    check('pool idle timeout is short (connections are released)', poolConfig.idleTimeoutMillis <= 5000);
     check('pool connection timeout is short', poolConfig.connectionTimeoutMillis <= 5000);
 
     // --- migration 023: default + idempotency -------------------------

@@ -192,7 +192,11 @@ function wireBranding(root) {
       for (const el of new FormData(form).entries()) data[el[0]] = el[1];
       try {
         const name = (state.branding && state.branding.name) || '';
-        await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode });
+        // Registered with the shared theme-save gate (app.js) so a
+        // navigation mid-save waits for the PATCH instead of reading
+        // the stale server theme. The toast still waits for the PATCH,
+        // exactly as before.
+        await trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode }));
         toast('Custom theme saved.');
         await applyBranding();
         renderTab();
@@ -320,17 +324,27 @@ function wireBranding(root) {
         const preset = btn.dataset.preset;
         const name = (state.branding && state.branding.name) || '';
         const mySeq = ++brandThemeSeq;
-        // Optimistic (B6): the theme PATCH + re-render took ~8s on the
-        // live preview with no confirmation. Show the new theme
-        // instantly (the preset CSS blocks need only data-theme), toast
-        // at once, and let the PATCH + applyBranding() below confirm it
-        // from the server. Custom keeps its stored colours until the
-        // server round-trip resolves them.
+        // Pass 13.3 (issue 2): the old code toasted "Theme updated."
+        // at once and PATCHed in the background. The PATCH takes
+        // seconds on live, so a quick navigation re-read the still-old
+        // server theme and the new theme visibly reverted. Save first,
+        // toast only after the server confirms it. The preset buttons
+        // stay disabled with a "Saving…" state while the save is in
+        // flight, and a failed save rolls the optimistic theme back —
+        // never a success toast for an unsaved theme.
+        const presetBtns = [...root.querySelectorAll('[data-action="brand-theme-preset"]')];
+        presetBtns.forEach((b) => { b.disabled = true; });
+        const nameEl = btn.querySelector('.pname');
+        if (nameEl) nameEl.textContent = 'Saving…';
+        // Optimistic paint only — the server is still the source of truth.
         document.documentElement.dataset.theme = preset;
         if (preset !== 'custom') clearCustomThemeVars();
-        toast('Theme updated.');
+        // Register the in-flight PATCH with the shared gate (app.js):
+        // applyBranding() and renderTab() wait for it before reading
+        // branding, so no render can see the stale server theme mid-save.
+        const save = trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset }));
         try {
-          await patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset });
+          await save;
         } catch (err) {
           if (mySeq !== brandThemeSeq) return; // superseded — leave the newer theme alone
           toast(err.message, true);
@@ -339,6 +353,7 @@ function wireBranding(root) {
           return;
         }
         if (mySeq !== brandThemeSeq) return; // a newer preset click supersedes this one
+        toast('Theme updated.');
         await applyBranding();
         if (mySeq !== brandThemeSeq) return;
         renderTab();

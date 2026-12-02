@@ -45,7 +45,6 @@ const { ApiError } = require('../util');
 const { requireAuth, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const {
-  geminiConfigured,
   gatherClinicFacts,
   buildWatch,
   buildBrief,
@@ -80,10 +79,13 @@ router.post('/brief', async (req, res, next) => {
       brief,
       watch: buildWatch(facts),
       mode: 'grounded',
-      aiConnected: geminiConfigured(),
-      note: geminiConfigured()
-        ? 'AI chat is not connected right now — this brief is built from your clinic’s real data.'
-        : 'AI chat is not connected yet — this brief is built from your clinic’s real data.',
+      // Pass 13.3 (issue 5): the brief never checks the chat LLM, so
+      // it must not claim anything about the chat connection — no
+      // aiConnected field, and a neutral note that only describes the
+      // brief itself. The old note ("AI chat is not connected right
+      // now/yet") contradicted the floating panel whenever the chat
+      // LLM did answer.
+      note: 'This brief is built from your clinic’s real data.',
     });
   } catch (err) {
     next(err);
