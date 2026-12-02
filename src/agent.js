@@ -69,9 +69,12 @@ const { createBatchVerifications } = require('./routes/batch-eligibility');
 const { getWeeklyReport } = require('./routes/clinics');
 const { composeDigest, renderDigestEmail } = require('./digest');
 
-const GEMINI_MODEL = 'gemini-2.0-flash';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_MODELS = ['gemini-2.0-flash-001', 'gemini-1.5-flash', 'gemini-2.5-flash'];
 const GEMINI_TIMEOUT_MS = 20000;
+
+function geminiUrl(model) {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
 
 /** Arabic-script characters (Urdu) — a message containing them is Urdu. */
 const URDU_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
@@ -532,9 +535,15 @@ function geminiConfigured() {
  * message, and instructs the model to use only those facts, to say
  * "I don't have that" when the facts don't cover the question, and to
  * answer in the user's language. Returns the model's text, or null
- * when the key is missing or the call fails — the caller then falls
+ * when the key is missing or every call fails — the caller then falls
  * back to the data-grounded answer. No API call is ever made without
  * a key, and tests stub global fetch.
+ *
+ * Model fallback: the unversioned alias `gemini-2.0-flash` returns
+ * 404 ("model not found") for some API keys/projects under v1beta,
+ * even with a valid key and the API enabled — so we try the versioned
+ * model names in order and use the first one that answers. One shared
+ * 20s timeout covers all attempts.
  */
 async function geminiChat({ message, facts, lang }) {
   const key = process.env.GEMINI_API_KEY;
@@ -545,22 +554,30 @@ async function geminiChat({ message, facts, lang }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   try {
-    const res = await fetch(`${GEMINI_URL}?key=${encodeURIComponent(key)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: `Clinic facts (JSON):\n${JSON.stringify(facts)}\n\nOwner's question: ${message}` }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 600 },
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const text = data && data.candidates && data.candidates[0]
-      && data.candidates[0].content && data.candidates[0].content.parts
-      && data.candidates[0].content.parts.map((p) => p.text || '').join('').trim();
-    return text || null;
+    for (const model of GEMINI_MODELS) {
+      try {
+        const res = await fetch(`${geminiUrl(model)}?key=${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: system }] },
+            contents: [{ role: 'user', parts: [{ text: `Clinic facts (JSON):\n${JSON.stringify(facts)}\n\nOwner's question: ${message}` }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 600 },
+          }),
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const text = data && data.candidates && data.candidates[0]
+          && data.candidates[0].content && data.candidates[0].content.parts
+          && data.candidates[0].content.parts.map((p) => p.text || '').join('').trim();
+        if (text) return text;
+      } catch (err) {
+        if (err && err.name === 'AbortError') throw err;
+        continue;
+      }
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -811,7 +828,7 @@ async function runAction(action, params, clinic, actor) {
 }
 
 module.exports = {
-  GEMINI_MODEL,
+  GEMINI_MODELS,
   isUrdu,
   detectLang,
   geminiConfigured,

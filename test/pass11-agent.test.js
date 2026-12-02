@@ -89,13 +89,16 @@ async function main() {
 
   // --- stub fetch: Gemini mocked + recorded, localhost real -----------
   const geminiCalls = [];
-  let geminiMode = 'ok'; // 'ok' | 'fail'
+  let geminiMode = 'ok'; // 'ok' | 'fail' | 'fail-first'
   global.fetch = async (url, opts) => {
     const u = String(url);
     if (u.startsWith('https://generativelanguage.googleapis.com/')) {
       geminiCalls.push({ url: u, body: opts && opts.body ? JSON.parse(opts.body) : undefined });
       if (geminiMode === 'fail') {
         return { ok: false, status: 500, json: async () => ({ error: { message: 'mock Gemini failure' } }) };
+      }
+      if (geminiMode === 'fail-first' && u.includes('gemini-2.0-flash-001')) {
+        return { ok: false, status: 404, json: async () => ({ error: { message: 'mock model not found' } }) };
       }
       return {
         ok: true, status: 200,
@@ -362,6 +365,18 @@ async function main() {
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
   check('Gemini failing falls back to grounded mode with a real answer',
     r.status === 200 && r.json.mode === 'grounded' && /2 open denial/.test(r.json.answer));
+  // First model 404s (the unversioned-alias failure seen live) → the
+  // agent falls through to the next model and still answers with AI.
+  geminiMode = 'fail-first';
+  const geminiBeforeFirst = geminiCalls.length;
+  r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
+  check('first model 404 falls through to the next model, still mode ai',
+    r.status === 200 && r.json.mode === 'ai' && r.json.aiConnected === true
+    && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.');
+  check('model fallback tried the first model then the next one',
+    geminiCalls.length === geminiBeforeFirst + 2
+    && geminiCalls[geminiBeforeFirst].url.includes('gemini-2.0-flash-001')
+    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-1.5-flash'));
   geminiMode = 'ok';
   delete process.env.GEMINI_API_KEY;
 
