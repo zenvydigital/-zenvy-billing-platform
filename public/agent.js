@@ -35,32 +35,18 @@
 
 let agentChatLog = [];
 
-/** Blinking Zenvy Agent avatar (Pass 12) — a friendly living character
- *  shaped like Muse's own avatar: a soft white/cream plush figure with
- *  a smooth face, black eyes that blink, a small smile and pink cheeks
- *  — and the Zenvy logo (navy Z + gold arrow) on its BELLY, nothing
- *  else. INLINE SVG + CSS keyframes (see .agent-avatar in style.css).
- *  Two eyes blink on a ~4.5s cycle (closed ~120ms). Lightweight
- *  (no video/GIF), works on mobile, and prefers-reduced-motion turns
- *  the blink off. Reusable: the panel header uses a large one, each
- *  agent chat message uses a small one. The white Z logo in the header
- *  stays as the branding — this avatar is the face beside it. */
+/** Zenvy Agent avatar (Pass 12) — the exact character Rza gave us:
+ *  the original Muse-style plush figure (white hooded onesie, gold
+ *  trim, little gold crown, blue Z logo on its belly), as a circular
+ *  badge image (public/agent-avatar.png, transparent outside the
+ *  circle). It bobs very gently so it still feels alive (see
+ *  .agent-avatar in style.css); prefers-reduced-motion turns the bob
+ *  off. Reusable: the panel header uses a large one, each agent chat
+ *  message uses a small one. The white Z logo in the header stays as
+ *  the branding — this avatar is the face beside it. */
 function agentAvatar(size) {
   const s = Number(size) || 48;
-  return `<svg class="agent-avatar" width="${s}" height="${s}" viewBox="0 0 64 64" role="img" aria-label="Zenvy Agent" xmlns="http://www.w3.org/2000/svg">
-    <rect x="11" y="3" width="42" height="58" rx="21" fill="#f7f1e2" stroke="#e6dcc2" stroke-width="1.5"/>
-    <ellipse cx="32" cy="23" rx="15.5" ry="13" fill="#fdf9ec"/>
-    <g class="agent-eyes" fill="#202124">
-      <ellipse cx="25.5" cy="21" rx="3.1" ry="4.2"/>
-      <ellipse cx="38.5" cy="21" rx="3.1" ry="4.2"/>
-    </g>
-    <ellipse cx="19" cy="27.5" rx="2.6" ry="1.9" fill="#f3c1c1" opacity="0.75"/>
-    <ellipse cx="45" cy="27.5" rx="2.6" ry="1.9" fill="#f3c1c1" opacity="0.75"/>
-    <path d="M28.5 29.5 Q32 32.5 35.5 29.5" fill="none" stroke="#202124" stroke-width="1.8" stroke-linecap="round"/>
-    <path d="M26 44 H38 L28 52 H38" fill="none" stroke="#0b1f3a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M36.5 45.5 L40 42" fill="none" stroke="#c9a227" stroke-width="2.2" stroke-linecap="round"/>
-    <path d="M40 42 l-2.6 0.4 M40 42 l-0.4 2.6" fill="none" stroke="#c9a227" stroke-width="1.6" stroke-linecap="round"/>
-  </svg>`;
+  return `<img class="agent-avatar" src="/agent-avatar.png" width="${s}" height="${s}" alt="Zenvy Agent" />`;
 }
 
 function agentModeBadge(aiConnected, mode) {

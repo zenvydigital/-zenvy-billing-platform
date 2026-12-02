@@ -528,26 +528,22 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 }
 
 /* ==================================================================
-   PASS 12 — BLINKING AGENT AVATAR + NEW BAND PILLS
-   The Zenvy Agent avatar is a living character: inline SVG in
-   public/agent.js (agentAvatar) + these keyframes. The eyes blink on
-   a ~4.5s cycle, closed ~120ms (95%–97.7% of the cycle). No video or
-   GIF, works on mobile. prefers-reduced-motion disables the blink.
+   PASS 12 — AGENT AVATAR + NEW BAND PILLS
+   The Zenvy Agent avatar is the exact character Rza gave us (the
+   original Muse-style plush figure, public/agent-avatar.png) as a
+   circular badge. It bobs very gently so it feels alive. No video or
+   GIF, works on mobile. prefers-reduced-motion disables the bob.
    .pill.urgent / .pill.expired are the timely-filing band colours.
    ================================================================== */
-.agent-avatar { flex: 0 0 auto; display: block; border-radius: 16px; }
-.agent-avatar .agent-eyes ellipse {
-  transform-box: fill-box; transform-origin: center;
-  animation: agent-blink 4.5s infinite;
-}
-@keyframes agent-blink {
-  0%, 93%, 100% { transform: scaleY(1); }
-  95%, 97.7% { transform: scaleY(0.08); }
+.agent-avatar { flex: 0 0 auto; display: block; border-radius: 50%; animation: agent-bob 3s ease-in-out infinite; }
+@keyframes agent-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
 }
 .agent-chat-avatar { flex: 0 0 auto; margin-top: 2px; }
-.agent-chat-avatar .agent-avatar { border-radius: 10px; }
+.agent-chat-avatar .agent-avatar { border-radius: 50%; }
 @media (prefers-reduced-motion: reduce) {
-  .agent-avatar .agent-eyes ellipse { animation: none; }
+  .agent-avatar { animation: none; }
 }
 
 /* Timely-filing band pills (Pass 12 #64). */
