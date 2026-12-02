@@ -11,9 +11,10 @@
 -- limits + claims.submitted_at (018), push subscriptions (019).
 -- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
 -- Pass 13 (branch pass12): themes + cover photo (021).
+-- Pass 13.1 (branch pass12): owner profile picture, separate from the clinic logo (022).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 021_themes.sql, in order, with exactly FIVE adjustments so this
+-- 022_avatar.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -29,7 +30,7 @@
 -- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS, and the
 -- DROP-then-ADD constraint pairs in 006/011) was already idempotent.
 -- 016 needs no adjustment (IF NOT EXISTS + idempotent UPDATE). The footer
--- records all 21 files in schema_migrations, so a later `npm run migrate`
+-- records all 22 files in schema_migrations, so a later `npm run migrate`
 -- (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
@@ -1014,6 +1015,26 @@ ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_accent TEXT;
 ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_mode TEXT;
 ALTER TABLE clinics ADD COLUMN IF NOT EXISTS cover_data TEXT;
 
+-- ----------------------------------------------------------------------------
+-- 022_avatar.sql (Pass 13.1)
+-- ----------------------------------------------------------------------------
+-- 022_avatar.sql — Pass 13.1 (owner profile picture, separate from clinic logo)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- The clinic owner's PROFILE picture is separate from the clinic LOGO
+-- (branding, clinics.logo_data): the avatar belongs to the signed-in
+-- user, not the clinic, so it lives on users.avatar_data. A clinic
+-- owner changing their own photo must never change the clinic logo,
+-- and a logo change must never touch the avatar.
+-- Stored as a data URL (TEXT) like the logo/cover — the app runs on
+-- Vercel serverless where the filesystem is ephemeral, so a file upload
+-- would vanish on the next deploy. Avatars are capped at 500KB decoded
+-- (PNG or JPEG only) — enforced in the API, see src/routes/auth.js.
+-- No disk storage, no paid service.
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT;
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1035,5 +1056,6 @@ INSERT INTO schema_migrations (filename) VALUES
   ('018_payer_rules.sql'),
   ('019_push_subscriptions.sql'),
   ('020_agent_tasks.sql'),
-  ('021_themes.sql')
+  ('021_themes.sql'),
+  ('022_avatar.sql')
 ON CONFLICT (filename) DO NOTHING;

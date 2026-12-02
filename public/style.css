@@ -65,7 +65,7 @@
   --ink: #1e1b2e; --ink-soft: #3c3a4d; --muted: #6b6880;
   --line: #ddd6fe; --line-soft: #ede9fe; --hover: #ede9fe;
   --side-bg: linear-gradient(180deg, #4c1d95, #6d28d9);
-  --side-text: #ffffff; --side-muted: #d8b4fe;
+  --side-text: #ffffff; --side-muted: #e9d5ff;
   --side-hover-bg: rgba(255, 255, 255, .10);
   --side-active-bg: rgba(255, 255, 255, .16);
   --side-active-text: #ffffff; --side-active-bar: #c4b5fd;
@@ -118,6 +118,25 @@
 [data-theme="dark"] label textarea:focus, [data-theme="dark"] select.clinicpick:focus {
   border-color: var(--gold); box-shadow: 0 0 0 3px rgba(201, 162, 39, .25);
 }
+/* Pass 13.1 — theme clarity audit (measured WCAG contrast ratios):
+ * the Zenvy brand word ("DIGITALS") uses --gold, which is unreadable
+ * in two themes, so each gets an explicit readable colour:
+ *   Purple: gold #7c3aed on the purple sidebar was 1.25–1.92:1 —
+ *     light lavender #e9d5ff reads 5.22:1 even on the lightest end
+ *     of the gradient (8.05:1 at the top, where the brand sits).
+ *     --side-muted is the same lavender so the nav group labels
+ *     (4.02:1 before) pass 4.5:1 everywhere on the gradient too.
+ *   Teal: gold #0d9488 on the white sidebar was 3.74:1 — teal-700
+ *     #0f766e reads 5.47:1. (Default navy 6.83:1 and dark 7.82:1
+ *     already pass, so they keep the gold word.)
+ *   Custom: the accent is owner-chosen, so the brand word falls back
+ *     to --side-text, which the server derives from the sidebar
+ *     colour by luminance (white on dark, dark ink on light).
+ * No blur / backdrop-filter exists anywhere in this file, and no
+ * logo/text element carries opacity below 1. */
+[data-theme="purple"] .brand span { color: #e9d5ff; }
+[data-theme="teal"] .brand span { color: #0f766e; }
+[data-theme="custom"] .brand span { color: var(--side-text); }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -181,6 +200,18 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
 }
 .who-text { font-size: 13px; color: var(--muted); text-align: right; line-height: 1.45; }
 .who-text::first-line { font-weight: 600; color: var(--ink); }
+/* Top-bar photo (Pass 13.1): the owner's uploaded picture crops to
+   the same 36px circle as the initial-letter avatar. */
+.who-avatar.photo { object-fit: cover; }
+
+/* ---------- Your profile card (Settings, Pass 13.1) ---------- */
+.profile-row { display: flex; align-items: center; gap: 14px; margin: 12px 0; }
+.profile-photo {
+  flex: 0 0 64px; width: 64px; height: 64px; border-radius: 50%;
+  object-fit: cover; background: var(--navy); color: #fff;
+  font-size: 26px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  border: 2px solid var(--line);
+}
 
 main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 100%; }
 
@@ -655,20 +686,12 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   background: var(--navy); color: #fff; font-size: 26px; font-weight: 700;
 }
 .dash-head .clinic-name { font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
+/* Location under the clinic name (Pass 13.1): "City, State" from the
+   clinic's saved city/state only — rendered only when at least one
+   is saved, so it is never a placeholder. */
+.dash-head .clinic-location { font-size: 14px; color: var(--ink-soft); font-weight: 600; margin-top: 2px; }
 .dash-head .clinic-tag { color: var(--muted); font-size: 14px; margin-top: 2px; }
 .dash-head .clinic-meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
-.dash-head .head-spacer { flex: 1; }
-
-/* ---------- Theme picker (top bar + dashboard header) ---------- */
-.theme-picker { display: flex; align-items: center; gap: 8px; }
-.theme-picker .tp-label { font-size: 13px; color: var(--muted); font-weight: 500; }
-.swatch {
-  width: 26px; height: 26px; border-radius: 50%; cursor: pointer;
-  border: 2px solid var(--line); padding: 0; flex: 0 0 26px;
-  transition: transform .12s ease, box-shadow .12s ease;
-}
-.swatch:hover { transform: scale(1.12); }
-.swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 
 /* ---------- Cover banner ---------- */
 .cover-banner {
@@ -681,7 +704,10 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   background: linear-gradient(115deg, var(--navy) 0%, #1d3a5f 55%, #2b4a73 100%);
   display: flex; align-items: flex-end; padding: 16px 20px;
 }
-.cover-banner.fallback span { color: rgba(255, 255, 255, .85); font-size: 13px; font-weight: 500; }
+/* Pass 13.1: fully opaque white — the old rgba(255,255,255,.85) was
+   the one sub-1 opacity on text in the file, and it sat on the navy
+   fallback banner. */
+.cover-banner.fallback span { color: #ffffff; font-size: 13px; font-weight: 500; }
 
 /* ---------- Stat row: 4 stats + revenue chart ---------- */
 .statrow {
@@ -760,6 +786,5 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 @media (max-width: 390px) {
   .statrow { grid-template-columns: 1fr; }
   .cover-banner { height: 110px; }
-  .theme-picker .tp-label { display: none; }
   .dash-head { padding: 16px; gap: 12px; }
 }

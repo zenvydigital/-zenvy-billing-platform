@@ -18,7 +18,58 @@ const { audit } = require('../audit');
 const router = express.Router();
 
 function publicUser(u) {
-  return cleanRow({ id: u.id, clinic_id: u.clinic_id, name: u.name, email: u.email, role: u.role });
+  // avatar_data may be absent on rows selected before migration 022
+  // (e.g. the login/register RETURNING lists) — treat missing as no photo.
+  const avatarDataUrl = u.avatar_data || null;
+  return cleanRow({
+    id: u.id, clinic_id: u.clinic_id, name: u.name, email: u.email, role: u.role,
+    hasAvatar: avatarDataUrl !== null, avatarDataUrl,
+  });
+}
+
+const AVATAR_IMAGE_PREFIX = /^data:image\/(png|jpeg);base64,/;
+const MAX_AVATAR_BYTES = 500 * 1024; // 500KB decoded
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
+const JPEG_MAGIC = [0xff, 0xd8, 0xff];
+
+function magicMatches(buf, magic) {
+  if (buf.length < magic.length) return false;
+  return magic.every((b, i) => buf[i] === b);
+}
+
+/**
+ * Validate a profile-picture data URL. Returns the decoded Buffer on
+ * success; throws a plain 400 ApiError otherwise. Same checks as the
+ * clinic logo/cover uploads (src/routes/branding.js): the prefix names
+ * PNG or JPEG, the base64 payload decodes, the decoded size is at most
+ * 500KB, and the magic bytes match the declared type — so a renamed
+ * file or a fake prefix is rejected.
+ */
+function decodeAvatar(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl) {
+    throw new ApiError(400, 'A profile picture image is required — upload a PNG or JPEG file.');
+  }
+  const m = AVATAR_IMAGE_PREFIX.exec(dataUrl);
+  if (!m) {
+    throw new ApiError(400, 'Profile picture must be a PNG or JPEG image (data URL).');
+  }
+  const type = m[1]; // 'png' | 'jpeg'
+  const b64 = dataUrl.slice(m[0].length);
+  if (!b64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    throw new ApiError(400, 'Profile picture image data is not valid base64.');
+  }
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length === 0) {
+    throw new ApiError(400, 'Profile picture image is empty.');
+  }
+  if (buf.length > MAX_AVATAR_BYTES) {
+    throw new ApiError(400, 'Profile picture must be 500KB or smaller — please use a smaller image.');
+  }
+  const magic = type === 'png' ? PNG_MAGIC : JPEG_MAGIC;
+  if (!magicMatches(buf, magic)) {
+    throw new ApiError(400, 'Profile picture file does not look like a real PNG or JPEG image — please upload a real image file.');
+  }
+  return buf;
 }
 
 router.get('/status', async (req, res, next) => {
@@ -204,8 +255,76 @@ router.post('/change-password', requireAuth, async (req, res, next) => {
   }
 });
 
-router.get('/me', requireAuth, (req, res) => {
-  res.json({ ok: true, user: publicUser(req.user) });
+/**
+ * Who is signed in. req.user comes from the session (middleware loads
+ * it from the users table but without avatar_data), so the avatar is
+ * read from the DB here — the photo is never stuffed into the JWT.
+ * Returned under both `me` (the Pass 13.1 contract) and `user`
+ * (the key the current frontend reads).
+ */
+router.get('/me', requireAuth, async (req, res, next) => {
+  try {
+    // The avatar read is best-effort: on a database where migration 022
+    // has not run yet the column does not exist, and "who am I" must
+    // still answer (no photo) instead of failing the whole call.
+    let avatarData = null;
+    try {
+      const { rows } = await query('SELECT avatar_data FROM users WHERE id = $1', [req.user.id]);
+      avatarData = rows.length ? rows[0].avatar_data : null;
+    } catch {
+      avatarData = null;
+    }
+    const me = publicUser({ ...req.user, avatar_data: avatarData });
+    res.json({ ok: true, me, user: me });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Upload your own profile picture — PNG or JPEG data URL, max 500KB
+ * decoded. /me-scoped: a user can only ever set their OWN avatar, there
+ * is no user-id parameter to abuse. The avatar lives on users.avatar_data
+ * and is separate from the clinic logo (clinics.logo_data) — changing
+ * one never touches the other.
+ */
+router.post('/me/avatar', requireAuth, async (req, res, next) => {
+  try {
+    const dataUrl = (req.body || {}).dataUrl;
+    const avatarBuf = decodeAvatar(dataUrl); // throws a plain 400 on anything invalid
+    const { rows } = await query(
+      'UPDATE users SET avatar_data = $2 WHERE id = $1 RETURNING id, clinic_id, name, email, role, avatar_data',
+      [req.user.id, dataUrl]
+    );
+    if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
+    await audit(query, {
+      actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
+      entityId: req.user.id, action: 'avatar-upload', detail: { bytes: avatarBuf.length },
+    });
+    const me = publicUser(rows[0]);
+    res.json({ ok: true, hasAvatar: me.hasAvatar, avatarDataUrl: me.avatarDataUrl });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Remove your own profile picture. */
+router.delete('/me/avatar', requireAuth, async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      'UPDATE users SET avatar_data = NULL WHERE id = $1 RETURNING id, clinic_id, name, email, role, avatar_data',
+      [req.user.id]
+    );
+    if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
+    await audit(query, {
+      actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
+      entityId: req.user.id, action: 'avatar-delete', detail: {},
+    });
+    const me = publicUser(rows[0]);
+    res.json({ ok: true, hasAvatar: me.hasAvatar, avatarDataUrl: me.avatarDataUrl });
+  } catch (err) {
+    next(err);
+  }
 });
 
 module.exports = router;

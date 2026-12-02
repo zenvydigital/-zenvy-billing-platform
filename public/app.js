@@ -160,7 +160,10 @@ async function boot() {
     // A signed-in user landing on #subscribe goes straight to the app.
     try {
       const me = await get('/api/auth/me');
-      state.user = me.user;
+      // The /me contract returns { me: {...} }; older builds used
+      // { user: {...} } — accept either so a backend rollout never
+      // signs a valid session out.
+      state.user = me.user || me.me || null;
       if (location.hash === '#subscribe' || location.hash === '#trial') history.replaceState(null, '', location.pathname);
       return showApp();
     } catch { /* not signed in — fall through to the public views */ }
@@ -337,14 +340,27 @@ function showReset(email) {
     </div>`;
 }
 
+/** Top-bar signed-in user: the owner's uploaded profile photo when
+ *  one is saved (state.user.avatarDataUrl), else the initial letter —
+ *  never a broken image. The clinic logo is untouched by this: the
+ *  photo belongs to the person, the logo belongs to the clinic. */
+function renderWhoBox() {
+  const box = $('#whoBox');
+  if (!box || !state.user) return;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  const avatar = state.user.avatarDataUrl
+    ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
+    : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
+  box.innerHTML = `${avatar}<span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
+}
+
 async function showApp() {
   $('#authView').innerHTML = '';
   $('#appView').classList.remove('hidden');
   $('#whoBox').classList.remove('hidden');
   $('#logoutBtn').classList.remove('hidden');
   $('#clinicPicker').classList.remove('hidden');
-  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
-  $('#whoBox').innerHTML = `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span><span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
+  renderWhoBox();
   const { clinics } = await get('/api/clinics');
   state.clinics = clinics;
   const sel = $('#clinicSelect');
@@ -388,7 +404,6 @@ async function applyBranding() {
     document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
     applyTheme(branding);
     renderSideBrand(branding);
-    renderThemePicker();
   } catch { /* branding is cosmetic — keep the default accent */ }
 }
 
@@ -433,24 +448,6 @@ function renderSideBrand(branding) {
   } else {
     sb.innerHTML = `<img class="logo-mark" src="/logo.png" alt="Zenvy Digitals logo"><span><span class="brand">ZENVY <span>DIGITALS</span></span><span class="brand-sub">ABA Billing Platform</span></span>`;
   }
-}
-
-/** Quick theme switcher in the top bar (Design 4 header): preset dots
- *  + a Custom dot that opens Settings. Owners only. */
-function renderThemePicker() {
-  let host = document.getElementById('themePicker');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'themePicker';
-    host.className = 'theme-picker';
-    const who = document.getElementById('whoBox');
-    if (who && who.parentNode) who.parentNode.insertBefore(host, who);
-    else return;
-  }
-  const inner = themePickerInner();
-  if (!inner) { host.classList.add('hidden'); host.innerHTML = ''; return; }
-  host.classList.remove('hidden');
-  host.innerHTML = inner;
 }
 
 function visibleTabs() {
@@ -574,6 +571,10 @@ async function renderDashboard() {
   ];
   const showChecklist = steps.some((s) => !s.done);
   const initial = (c.name || '?').trim().charAt(0).toUpperCase();
+  // Location comes only from the clinic's saved city/state (Settings) —
+  // never invented, never a placeholder. City-only or state-only shows
+  // just that part; neither saved shows no location line at all.
+  const location = [c.city, c.state].filter(Boolean).join(', ');
   const chartHtml = revenueChartHtml(revenue);
   const activityHtml = recentActivityHtml(activity);
   return `
@@ -583,11 +584,10 @@ async function renderDashboard() {
       : `<span class="clinic-logo fallback" aria-hidden="true">${esc(initial)}</span>`}
     <div>
       <div class="clinic-name">${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</div>
+      ${location ? `<div class="clinic-location">${esc(location)}</div>` : ''}
       ${b && b.tagline ? `<div class="clinic-tag">${esc(b.tagline)}</div>` : ''}
-      <div class="clinic-meta">${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'} · Authorizations expiring in 30 days: <strong>${d.authsExpiring30d}</strong> · Total claims: <strong>${d.totalClaims}</strong></div>
+      <div class="clinic-meta">BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'} · Authorizations expiring in 30 days: <strong>${d.authsExpiring30d}</strong> · Total claims: <strong>${d.totalClaims}</strong></div>
     </div>
-    <div class="head-spacer"></div>
-    <div class="theme-picker">${themePickerInner()}</div>
   </div>
   ${b && b.hasCover
     ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"></div>`
@@ -686,16 +686,6 @@ function timeAgo(iso) {
   const days = Math.round(hours / 24);
   if (days < 7) return `${days}d ago`;
   return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-/** Inner HTML for every theme picker (top bar + dashboard header):
- *  preset dots + a Custom dot that opens Settings. Owners only. */
-function themePickerInner() {
-  const b = state.branding;
-  if (!b || !Array.isArray(b.themes) || !isClinicOwner()) return '';
-  const dots = b.themes.filter((t) => t.id !== 'custom').map((t) =>
-    `<button class="swatch ${b.themePreset === t.id ? 'active' : ''}" data-action="theme-pick" data-preset="${esc(t.id)}" title="${esc(t.name)}" style="background:${esc(t.sidebar)}" aria-label="Theme: ${esc(t.name)}"></button>`).join('');
-  return `<span class="tp-label">Theme</span>${dots}<button class="swatch" data-action="goto-settings" title="Custom theme — open Settings" style="background:conic-gradient(#c9a227,#7c3aed,#0d9488,#0b1f3a,#c9a227)" aria-label="Custom theme"></button>`;
 }
 
 // --------------------------------------------------------------- patients
@@ -1087,6 +1077,34 @@ async function renderAudit() {
 
 // ---------------------------------------------------------------- settings
 
+const AVATAR_MAX_BYTES = 500 * 1024; // 500KB — must match the server cap
+
+/** "Your profile" card (Pass 13.1): the signed-in owner's photo, name
+ *  and email. The photo is the PERSON's picture — it appears in the
+ *  top bar next to their name and is completely separate from the
+ *  clinic logo (Settings → Clinic branding). Upload posts the data URL
+ *  to POST /api/auth/me/avatar; Remove deletes it. */
+function profileCardHtml() {
+  const u = state.user || {};
+  const initial = (u.name || '?').trim().charAt(0).toUpperCase();
+  const photo = u.avatarDataUrl
+    ? `<img class="profile-photo" src="${esc(u.avatarDataUrl)}" alt="Your profile photo">`
+    : `<span class="profile-photo fallback" aria-hidden="true">${esc(initial)}</span>`;
+  return `
+  <div class="card" id="profileCard">
+    <h2>Your profile</h2>
+    <p>Your photo appears in the top bar next to your name. It is your own picture — changing it never changes the clinic logo.</p>
+    <div class="profile-row">
+      ${photo}
+      <div><strong>${esc(u.name || '')}</strong><div class="muted">${esc(u.email || '')}</div></div>
+    </div>
+    <label>Upload a photo (PNG or JPEG, max 500KB)
+      <input type="file" data-input="profile-photo-file" accept="image/png,image/jpeg">
+    </label>
+    ${u.hasAvatar ? `<div class="btnrow"><button class="btn danger small" data-action="profile-remove-photo">Remove photo</button></div>` : ''}
+  </div>`;
+}
+
 async function renderSettings() {
   const c = clinic();
   const users = isClinicOwner() ? (await get(`/api/clinics/${cid()}/users`)).users : [];
@@ -1118,6 +1136,7 @@ async function renderSettings() {
     <p class="muted">Install Zenvy on this phone and turn on push alerts for denials and authorizations expiring soon — next to the email-alert settings above.</p>
     <div data-pwa-card></div>
   </div>
+  ${profileCardHtml()}
   ${brandingSection}
   <div class="card">
     <h2>Security</h2>
@@ -1903,7 +1922,7 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'setup') {
       await post('/api/auth/register', data);
       const me = await get('/api/auth/me');
-      state.user = me.user;
+      state.user = me.user || me.me || null;
       toast('Owner account created — welcome.');
       return showApp();
     }
@@ -2375,17 +2394,16 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'goto-settings') {
       state.tab = 'settings';
       renderTab();
-    } else if (action === 'theme-pick') {
-      // Quick theme switch (top bar / dashboard header dots): owner only,
-      // applies instantly and persists per clinic. Viewers never see the
-      // picker (themePickerInner returns '' for them).
-      if (!isClinicOwner()) { toast('Only the clinic owner can change the theme.', true); return; }
-      const preset = btn.dataset.preset;
+    } else if (action === 'profile-remove-photo') {
+      // Owner's own profile photo (Settings → Your profile). Separate
+      // from the clinic logo — removing it never touches branding.
+      if (!confirm('Remove your profile photo?')) return;
       try {
-        await patch(`/api/clinics/${cid()}/branding`, { name: (state.branding && state.branding.name) || (clinic() && clinic().name) || '', themePreset: preset });
-        await applyBranding();
+        await del('/api/auth/me/avatar');
+        if (state.user) { state.user.hasAvatar = false; state.user.avatarDataUrl = null; }
+        renderWhoBox();
+        toast('Profile photo removed.');
         renderTab();
-        toast('Theme updated.');
       } catch (err) {
         toast(err.message, true);
       }
@@ -2482,6 +2500,39 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.dataset && e.target.dataset.input === 'profile-photo-file') {
+    // Your-profile photo upload (Settings): PNG/JPEG, max 500KB.
+    const input = e.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      toast('Photo must be a PNG or JPEG image.', true);
+      input.value = '';
+      return;
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      toast('Photo must be 500KB or smaller — please use a smaller image.', true);
+      input.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('Could not read that file.'));
+        fr.readAsDataURL(file);
+      });
+      const r = await post('/api/auth/me/avatar', { dataUrl });
+      if (state.user) { state.user.hasAvatar = true; state.user.avatarDataUrl = r.avatarDataUrl || dataUrl; }
+      renderWhoBox();
+      toast('Profile photo updated.');
+      renderTab();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    input.value = '';
+    return;
+  }
   if (e.target.matches && e.target.matches('select[name="rule_type"]')) {
     togglePayerRuleConfig(e.target.closest('form'));
     return;

@@ -9,11 +9,15 @@
  *   - every TABS key in public/app.js has an inline SVG icon in ICONS
  *     (no tab renders without an icon) and every ICONS key is a real tab.
  *   - renderTabs emits the icon + a group label for Workspace/Tools/
- *     Platform; applyTheme + renderThemePicker + theme-pick exist.
+ *     Platform; applyTheme exists (theme still applies on load).
  *   - style.css carries the theme system: --side-bg + the purple, teal
  *     and dark [data-theme] blocks, and the Design 4 layout classes
  *     (.dash-head, .cover-banner, .statrow, .chart-card, .dash-grid-2,
- *     .checklist-2col, .activity-list, .preset-grid, .theme-picker).
+ *     .checklist-2col, .activity-list, .preset-grid).
+ *   - Pass 13.1: the quick theme picker is GONE from the top bar and
+ *     the dashboard header (no themePickerInner, no renderThemePicker,
+ *     no theme-pick action) — the picker lives ONLY in Settings →
+ *     Appearance & theme.
  *   - the dashboard renders the clinic header bar + cover banner, the
  *     revenue chart (real-data endpoint + honest "No payments yet"
  *     empty state) and Recent Activity from the audit log.
@@ -85,7 +89,7 @@ async function main() {
   check('cards use the theme surface', css.includes('background: var(--surface)'));
 
   // --- Design 4 layout classes ---------------------------------------
-  for (const cls of ['.dash-head', '.cover-banner', '.statrow', '.chart-card', '.dash-grid-2', '.checklist-2col', '.activity-list', '.preset-grid', '.theme-picker', '.swatch']) {
+  for (const cls of ['.dash-head', '.cover-banner', '.statrow', '.chart-card', '.dash-grid-2', '.checklist-2col', '.activity-list', '.preset-grid']) {
     check(`CSS defines ${cls}`, css.includes(cls));
   }
   check('chart bars use the theme accent', css.includes('.chart .bar') && css.includes('background: var(--accent)'));
@@ -94,13 +98,13 @@ async function main() {
   check('dashboard fetches revenue + recent activity', appJs.includes('/analytics/revenue') && appJs.includes('/recent-activity'));
   check('dashboard has the clinic header bar', appJs.includes('dash-head') && appJs.includes('clinic-name'));
   check('dashboard has the cover banner (photo or fallback)', appJs.includes('cover-banner') && appJs.includes('hasCover'));
-  check('dashboard header shows the theme picker', appJs.includes('themePickerInner()'));
+  check('dashboard header has no theme picker (Pass 13.1: picker lives only in Settings)', !appJs.includes('themePickerInner()') && !appJs.includes('theme-picker'));
   check('revenue chart has the honest empty state', appJs.includes('No payments yet'));
   check('revenue chart never invents bars (zero months render flat)', appJs.includes("class=\"bar ${m.total === 0 ? 'zero' : ''}\""));
   check('recent activity renders plain audit sentences', appJs.includes('recentActivityHtml') && appJs.includes('activity-list'));
   check('theme application exists (presets via data-theme, custom inline)', appJs.includes('function applyTheme') && appJs.includes("root.dataset.theme") && appJs.includes('clearCustomThemeVars'));
-  check('top-bar theme picker exists', appJs.includes('function renderThemePicker'));
-  check('theme-pick action saves the preset and re-applies branding', appJs.includes("action === 'theme-pick'") && appJs.includes("themePreset: preset"));
+  check('top bar has no theme picker (Pass 13.1)', !appJs.includes('themePicker') && !appJs.includes('ThemePicker'));
+  check('no theme-pick action remains (Pass 13.1: theme changes only in Settings)', !appJs.includes("action === 'theme-pick'"));
 
   // --- Appearance section (Settings) ---------------------------------
   check('branding screen has the Appearance & theme section', brandingJs.includes('appearanceHtml') && brandingJs.includes('Appearance &amp; theme'));
