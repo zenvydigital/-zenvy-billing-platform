@@ -25,6 +25,8 @@
  *     sections are missing (graceful degradation, never a crash).
  *   - the 4+-call tabs are fixed: Denials 4 -> 2 calls, Appeals
  *     5 -> 2 calls (loadCache only fetches the lists a tab reads).
+ *     (Pass 13.4: Appeals 2 -> 1 — one combined /appeals call; the
+ *     pinned count in the vm section below was updated with it.)
  *   - showApp defers pwaRefreshStatus() + pwaStartWatchPolling()
  *     until after first paint (setTimeout ~1500ms), instead of
  *     firing them during boot.
@@ -384,10 +386,11 @@ async function vmRenderTests({ base, clinicCookie, clinicId }) {
   check('vm: renderDenials makes 2 API calls (was 4: 3 cache + denials)', calls.length === 2);
   check('vm: denials render still lists the seeded denial', html.includes('CO-97'));
 
-  // --- appeals: 5 calls -> 2 (drafts + denials, no cache load) -------
+  // --- appeals: 5 calls -> 1 (combined /appeals endpoint, Pass 13.4) --
   T.state.tab = 'appeals'; T.state.cache = {};
   calls = [];
   html = await T.TAB_RENDER.appeals();
-  check('vm: renderAppeals makes 2 API calls (was 5: 3 cache + drafts + denials)', calls.length === 2);
+  check('vm: renderAppeals makes 1 API call (was 5 in 13.2, 2 in 13.3: drafts + denials in one combined call)', calls.length === 1);
+  check('vm: that 1 call is the combined appeals endpoint', calls.length === 1 && calls[0].endsWith(`/api/clinics/${clinicId}/appeals`));
   check('vm: appeals render still lists the seeded denial', html.includes('CO-97'));
 }

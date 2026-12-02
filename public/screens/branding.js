@@ -190,17 +190,35 @@ function wireBranding(root) {
       e.preventDefault();
       const data = {};
       for (const el of new FormData(form).entries()) data[el[0]] = el[1];
+      let prevBranding = null;
       try {
-        const name = (state.branding && state.branding.name) || '';
-        // Registered with the shared theme-save gate (app.js) so a
-        // navigation mid-save waits for the PATCH instead of reading
-        // the stale server theme. The toast still waits for the PATCH,
-        // exactly as before.
-        await trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode }));
+        const nameForm = root.querySelector('form[data-form="branding"]');
+        const name = (nameForm && nameForm.elements && nameForm.elements.name ? nameForm.elements.name.value : '')
+          || (state.branding && state.branding.name) || '';
+        // Hold the pending custom theme locally (as with presets) and
+        // apply the PATCH response directly — no re-GET, toast only
+        // once the confirmed theme is on screen (Pass 13.4).
+        prevBranding = state.branding;
+        if (state.branding) {
+          state.branding = { ...state.branding, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode };
+        }
+        const saved = await trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode }));
+        if (saved && saved.branding) {
+          state.branding = saved.branding;
+          document.documentElement.style.setProperty('--clinic-accent', saved.branding.accentColor || '#1a73e8');
+          applyTheme(saved.branding);
+          renderSideBrand(saved.branding);
+        } else {
+          await applyBranding();
+        }
         toast('Custom theme saved.');
-        await applyBranding();
         renderTab();
       } catch (err) {
+        if (prevBranding) {
+          state.branding = prevBranding;
+          applyTheme(prevBranding);
+          renderSideBrand(prevBranding);
+        }
         toast(err.message, true);
       }
       return;
@@ -322,8 +340,13 @@ function wireBranding(root) {
         toast('Accent colour cleared.');
       } else if (action === 'brand-theme-preset') {
         const preset = btn.dataset.preset;
-        const name = (state.branding && state.branding.name) || '';
         const mySeq = ++brandThemeSeq;
+        // Fresh name: the branding form on this page (the clinic may
+        // have been renamed — state.branding can be stale, and sending
+        // a stale name would re-save the old name over the new one).
+        const nameForm = root.querySelector('form[data-form="branding"]');
+        const name = (nameForm && nameForm.elements && nameForm.elements.name ? nameForm.elements.name.value : '')
+          || (state.branding && state.branding.name) || '';
         // Pass 13.3 (issue 2): the old code toasted "Theme updated."
         // at once and PATCHed in the background. The PATCH takes
         // seconds on live, so a quick navigation re-read the still-old
@@ -336,6 +359,17 @@ function wireBranding(root) {
         presetBtns.forEach((b) => { b.disabled = true; });
         const nameEl = btn.querySelector('.pname');
         if (nameEl) nameEl.textContent = 'Saving…';
+        // Pass 13.4 — hold the pending theme locally from click time:
+        // state.branding carries the picked preset until the server
+        // confirms it, so any render mid-save reads Dark, never the
+        // pre-save Purple. The resolved `theme` sub-object still
+        // describes the old preset until the PATCH response replaces
+        // the whole object below — only the top-level themePreset is
+        // read mid-save, and applyTheme() is only ever called with
+        // confirmed branding. Keep the last confirmed branding so a
+        // failed save can roll the paint back synchronously.
+        const prevBranding = state.branding;
+        if (state.branding) state.branding = { ...state.branding, themePreset: preset };
         // Optimistic paint only — the server is still the source of truth.
         document.documentElement.dataset.theme = preset;
         if (preset !== 'custom') clearCustomThemeVars();
@@ -343,19 +377,40 @@ function wireBranding(root) {
         // applyBranding() and renderTab() wait for it before reading
         // branding, so no render can see the stale server theme mid-save.
         const save = trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset }));
+        let saved;
         try {
-          await save;
+          saved = await save;
         } catch (err) {
           if (mySeq !== brandThemeSeq) return; // superseded — leave the newer theme alone
           toast(err.message, true);
-          await applyBranding(); // back to the server-saved theme
+          // Roll the optimistic paint + state back to the last
+          // confirmed theme at once (no re-GET needed for the paint),
+          // then re-sync from the server.
+          if (prevBranding) {
+            state.branding = prevBranding;
+            applyTheme(prevBranding);
+            renderSideBrand(prevBranding);
+          }
+          await applyBranding();
           renderTab();
           return;
         }
         if (mySeq !== brandThemeSeq) return; // a newer preset click supersedes this one
-        toast('Theme updated.');
-        await applyBranding();
+        // Apply the CONFIRMED save straight from the PATCH response —
+        // never re-GET /branding here. A re-GET is a second chance to
+        // read a stale theme (and seconds slower on live); the response
+        // already carries the saved branding. The toast below fires
+        // only once the confirmed theme is actually on screen.
+        if (saved && saved.branding) {
+          state.branding = saved.branding;
+          document.documentElement.style.setProperty('--clinic-accent', saved.branding.accentColor || '#1a73e8');
+          applyTheme(saved.branding);
+          renderSideBrand(saved.branding);
+        } else {
+          await applyBranding();
+        }
         if (mySeq !== brandThemeSeq) return;
+        toast('Theme updated.');
         renderTab();
       } else if (action === 'brand-remove-cover') {
         if (!confirm('Remove the cover photo?')) return;

@@ -191,6 +191,11 @@ function securityHeaders(req, res, next) {
  * masks its 401 with a different one).
  */
 async function checkTokenVersion(req, res, next) {
+  // Pass 13.4 — idempotent per request (see requireAuth above):
+  // requireAuth already ends by calling this, and some routers list
+  // it again in their own router.use() — a verified request must not
+  // pay for the token_version lookup twice.
+  if (req._authVerified) return next();
   try {
     const token = parseCookies(req)[COOKIE_NAME];
     if (!token) return next();
@@ -211,6 +216,7 @@ async function checkTokenVersion(req, res, next) {
     if (issued !== current) {
       return next(new ApiError(401, 'You signed out on another device — please sign in again.'));
     }
+    req._authVerified = true;
     return next();
   } catch (err) {
     return next(err);

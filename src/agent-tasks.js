@@ -304,11 +304,77 @@ async function listTasks(clinicId, limit = 20) {
     'SELECT * FROM agent_tasks WHERE clinic_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2',
     [clinicId, limit]
   );
+  if (rows.length === 0) return [];
+  // Pass 13.4 — NO N+1: the old code ran loadSteps() once per task
+  // plus withDraftCheck() once per Done appeal task, so a list of N
+  // tasks cost 1 + N (+N) sequential queries through the pool of 1 —
+  // and the Agent tab polls this list every second while any task
+  // runs. Now the steps for ALL tasks come back in one IN query and
+  // the draft-existence check for ALL Done appeal tasks in one more.
+  // Three queries total, however many tasks the clinic has.
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(', ');
+  const stepsByTask = new Map(ids.map((id) => [id, []]));
+  const { rows: stepRows } = await query(
+    `SELECT * FROM agent_task_steps WHERE task_id IN (${placeholders}) ORDER BY id ASC`,
+    ids
+  );
+  for (const s of stepRows) {
+    if (stepsByTask.has(s.task_id)) stepsByTask.get(s.task_id).push(s);
+  }
+  const doneAppealDraftIds = rows
+    .filter((r) => r.status === 'done' && r.kind === 'appeal-letter')
+    .map((r) => {
+      const res = fromJson(r.result, null);
+      let id = res && res.data && res.data.draftId;
+      // Pass 13.4, issue 6 — legacy tasks record the draft only in
+      // the result TEXT ("Appeal draft #1 is ready…"), with no
+      // result.data.draftId. Resolve those the same way the
+      // single-task withDraftCheck does, or the batch existence
+      // query below would never include their draft id and the
+      // list would show a stale Done as if the draft existed.
+      if (!Number.isInteger(id) || id <= 0) {
+        id = draftIdsFromResultText(res)[0] || null;
+      }
+      return id;
+    })
+    .filter((id) => Number.isInteger(id) && id > 0);
+  let existingDraftIds = new Set();
+  if (doneAppealDraftIds.length > 0) {
+    const ph = doneAppealDraftIds.map((_, i) => `$${i + 1}`).join(', ');
+    const { rows: draftRows } = await query(
+      `SELECT id FROM appeal_drafts WHERE id IN (${ph})`,
+      doneAppealDraftIds
+    );
+    existingDraftIds = new Set(draftRows.map((d) => d.id));
+  }
   const out = [];
   for (const row of rows) {
-    out.push(await withDraftCheck(publicTask(row, await loadSteps(row.id)), row));
+    out.push(withDraftCheckFromSet(publicTask(row, stepsByTask.get(row.id) || []), row, existingDraftIds));
   }
   return out;
+}
+
+/**
+ * withDraftCheck without its own query — the caller already fetched
+ * every draft id in one batch (see listTasks). The single-task path
+ * (getTaskWithSteps) keeps the one-lookup withDraftCheck below.
+ * The draft is resolved exactly like withDraftCheck: structured
+ * result.data.draftId first, else the "draft #N" reference parsed
+ * from the result text (Pass 13.4, issue 6 — legacy tasks).
+ */
+function withDraftCheckFromSet(pub, row, existingDraftIds) {
+  if (!pub || row.status !== 'done' || row.kind !== 'appeal-letter') return pub;
+  let draftId = pub.result && pub.result.data && pub.result.data.draftId;
+  if (!Number.isInteger(draftId) || draftId <= 0) {
+    draftId = draftIdsFromResultText(pub.result)[0] || null;
+  }
+  if (!draftId) return pub;
+  if (!existingDraftIds.has(draftId)) {
+    pub.draftMissing = true;
+    pub.draftMissingNote = DRAFT_MISSING_NOTE;
+  }
+  return pub;
 }
 
 async function getTaskWithSteps(taskId, clinicId) {
@@ -325,10 +391,44 @@ async function getTaskWithSteps(taskId, clinicId) {
  * presenting a Done as if the draft exists. Only Done appeal tasks
  * that actually recorded a draftId are checked — one cheap lookup
  * each; every other kind is returned untouched.
+ *
+ * Pass 13.4, issue 6 — the draft reference is resolved two ways.
+ * Current tasks record it structured (result.data.draftId). Older
+ * tasks recorded it only in the result TEXT — "Appeal draft #1 is
+ * ready for denial CO-97 on claim #16 (A.B.)" — with no
+ * result.data.draftId, so the 13.3 structured check sailed straight
+ * past them and the panel showed a stale Done as if the draft
+ * existed. The text reference is parsed as the fallback. A task
+ * with no draft reference at all (structured or text) is untouched:
+ * it never made a draft, so there is nothing missing to flag.
+ * (The referenced CLAIM is deliberately not checked: a draft that
+ * exists always has its denial and claim behind it — deleting a
+ * claim with a denial is refused 409 — so the draft check already
+ * covers the observed stale state.)
  */
+function draftIdsFromResultText(result) {
+  const texts = [];
+  if (typeof result === 'string') texts.push(result);
+  else if (result && typeof result === 'object') {
+    if (typeof result.summary === 'string') texts.push(result.summary);
+    if (Array.isArray(result.did)) for (const d of result.did) if (typeof d === 'string') texts.push(d);
+  }
+  const ids = [];
+  for (const t of texts) {
+    for (const m of t.matchAll(/(?:draft|appeal letter) #(\d+)/gi)) {
+      const id = Number(m[1]);
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
 async function withDraftCheck(pub, row) {
   if (!pub || row.status !== 'done' || row.kind !== 'appeal-letter') return pub;
-  const draftId = pub.result && pub.result.data && pub.result.data.draftId;
+  let draftId = pub.result && pub.result.data && pub.result.data.draftId;
+  if (!Number.isInteger(draftId) || draftId <= 0) {
+    draftId = draftIdsFromResultText(pub.result)[0] || null;
+  }
   if (!draftId) return pub;
   const { rows } = await query('SELECT id FROM appeal_drafts WHERE id = $1', [draftId]);
   if (rows.length === 0) {
@@ -800,6 +900,7 @@ module.exports = {
   CAPABILITIES,
   STEP_PLANS,
   parseIntent,
+  draftIdsFromResultText,
   createAgentTask,
   listTasks,
   getTaskWithSteps,

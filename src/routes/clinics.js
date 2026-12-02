@@ -185,61 +185,63 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
     const q = async (sql, params) => (await query(sql, params)).rows;
 
-    const recovered = await q(
-      `SELECT COALESCE(SUM(paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')
-         AND updated_at >= $2`,
-      [cid, monthStart]
-    );
-    const openAr = await q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}`,
-      [cid]
-    );
     // Draft / ready claims are NOT open AR (no payer owes anything until
     // the claim goes out) — but their money must still be visible, so
     // the dashboard reports it separately. Total billed = recovered +
     // open AR + draft balance; nothing disappears.
-    const draft = await q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')`,
-      [cid]
-    );
-    const openDenials = await q(
-      "SELECT count(*)::int AS n FROM denials WHERE clinic_id = $1 AND status = 'open'",
-      [cid]
-    );
-    const expiring = await q(
-      `SELECT count(*)::int AS n FROM authorizations
-        WHERE clinic_id = $1 AND status IN ('active', 'expiring')
-        AND end_date <= $2`,
-      [cid, new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)]
-    );
-    const counts = await q(
+    // Pass 13.4 — ONE aggregate query, not six sequential awaits.
+    // The dashboard used to await recovered, open AR, drafts, open
+    // denials, expiring auths and the counts one after another: six
+    // sequential Vercel→Supabase round-trips through the pool of 1
+    // before the sections even started. They are all single-row
+    // aggregates over this clinic only, so they are one SELECT with
+    // scalar subselects now (the same pattern as the counts query).
+    const [agg] = await q(
       `SELECT
+         (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_n,
+         (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND status = 'open') AS open_denials,
+         (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1 AND status IN ('active', 'expiring') AND end_date <= $3) AS expiring_n,
          (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS claims,
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND status = 'active') AS patients,
          (SELECT count(*)::int FROM sessions WHERE clinic_id = $1 AND status = 'completed') AS sessions,
          (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1) AS auths,
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AS sample_patients`,
-      [cid]
+      [cid, monthStart, new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)]
     );
+    const recovered = [{ total: agg.recovered_total, n: agg.recovered_n }];
+    const openAr = [{ total: agg.open_ar_total, n: agg.open_ar_n }];
+    const draft = [{ total: agg.draft_total, n: agg.draft_n }];
+    const openDenials = [{ n: agg.open_denials }];
+    const expiring = [{ n: agg.expiring_n }];
+    const counts = [{
+      claims: agg.claims,
+      patients: agg.patients,
+      sessions: agg.sessions,
+      auths: agg.auths,
+      sample_patients: agg.sample_patients,
+    }];
     const dashboard = {
       recoveredThisMonth: toMoney(recovered[0].total),
-      paidClaimsThisMonth: recovered[0].n,
+      paidClaimsThisMonth: Number(recovered[0].n),
       openAr: toMoney(openAr[0].total),
-      openArClaims: openAr[0].n,
+      openArClaims: Number(openAr[0].n),
       draftBalance: toMoney(draft[0].total),
-      draftClaims: draft[0].n,
-      openDenials: openDenials[0].n,
-      authsExpiring30d: expiring[0].n,
+      draftClaims: Number(draft[0].n),
+      openDenials: Number(openDenials[0].n),
+      authsExpiring30d: Number(expiring[0].n),
       totalClaims: Number(counts[0].claims),
       activePatients: Number(counts[0].patients),
       completedSessions: Number(counts[0].sessions),
       totalAuths: Number(counts[0].auths),
-      // Number() guards the counts: pg-mem returns multi-subquery
-      // counts as [n] arrays in tests; real Postgres returns plain
-      // ints. Either way the API answers with a number.
+      // Number() guards the counts: pg-mem returns subselect counts
+      // as [n] arrays in tests (the merged aggregate query is ALL
+      // subselects now); real Postgres returns plain ints. Either way
+      // the API answers with a number.
       hasSampleData: Number(counts[0].sample_patients) > 0,
     };
     // Pass 13.3 — combined dashboard: the sections below used to be
@@ -256,23 +258,32 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
     };
     const date30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const date14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
-    const alerts = await safe(async () => {
-      const auths = await query(
-        `SELECT a.*, p.initials AS patient_initials FROM authorizations a
-          JOIN patients p ON p.id = a.patient_id
-         WHERE a.clinic_id = $1 AND a.status IN ('active', 'expiring')
-           AND a.end_date <= $2
-         ORDER BY a.end_date ASC`,
-        [cid, date30]
-      );
-      const denials = await query(
-        `SELECT d.*, c.date_of_service FROM denials d
-          JOIN claims c ON c.id = d.claim_id
-         WHERE d.clinic_id = $1 AND d.status = 'open'
-           AND d.appeal_deadline <= $2
-         ORDER BY d.appeal_deadline ASC`,
-        [cid, date14]
-      );
+    // Pass 13.4 — the four sections run concurrently (Promise.all),
+    // not one after another: with the pool at 1 they still serialise
+    // server-side, but issuing them together means no section waits
+    // on another section's JS work, and the alerts section's two
+    // reads run together too. Total dashboard queries: 1 aggregate
+    // + 2 alerts + 1 credentials + 1 revenue + 1 activity = 6.
+    const [alerts, credentialsExpiring, revenue, activity] = await Promise.all([
+      safe(async () => {
+      const [auths, denials] = await Promise.all([
+        query(
+          `SELECT a.*, p.initials AS patient_initials FROM authorizations a
+            JOIN patients p ON p.id = a.patient_id
+           WHERE a.clinic_id = $1 AND a.status IN ('active', 'expiring')
+             AND a.end_date <= $2
+           ORDER BY a.end_date ASC`,
+          [cid, date30]
+        ),
+        query(
+          `SELECT d.*, c.date_of_service FROM denials d
+            JOIN claims c ON c.id = d.claim_id
+           WHERE d.clinic_id = $1 AND d.status = 'open'
+             AND d.appeal_deadline <= $2
+           ORDER BY d.appeal_deadline ASC`,
+          [cid, date14]
+        ),
+      ]);
       return {
         authExpiries: auths.rows.map((a) => cleanRow({
           ...a,
@@ -283,8 +294,8 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
       };
-    }, { authExpiries: [], appealDeadlines: [] });
-    const credentialsExpiring = await safe(async () => {
+    }, { authExpiries: [], appealDeadlines: [] }),
+    safe(async () => {
       // Same bands as GET /credentials/expiring (credentialing.js):
       // status is computed from expiry_date, never stored.
       const { rows } = await query(
@@ -311,8 +322,8 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         },
         bands,
       };
-    }, { summary: { lapsed: 0, within_30: 0, within_60: 0, within_90: 0, total: 0 }, bands: { lapsed: [], within_30: [], within_60: [], within_90: [] } });
-    const revenue = await safe(async () => {
+    }, { summary: { lapsed: 0, within_30: 0, within_60: 0, within_90: 0, total: 0 }, bands: { lapsed: [], within_30: [], within_60: [], within_90: [] } }),
+    safe(async () => {
       // Same shape as GET /analytics/revenue: recovered revenue by
       // month, last 6 calendar months including this one (UTC), paid +
       // partial claims only, months with no payments are 0.
@@ -338,8 +349,8 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
       }
       for (const m of months) m.total = Math.round(m.total * 100) / 100;
       return { months, total: Math.round(months.reduce((sum, m) => sum + m.total, 0) * 100) / 100 };
-    }, { months: [], total: 0 });
-    const activity = await safe(async () => {
+    }, { months: [], total: 0 }),
+    safe(async () => {
       // Same rows + text as GET /:clinicId/recent-activity below.
       const { rows } = await query(
         `SELECT id, action, entity, entity_id, created_at FROM audit_log
@@ -352,8 +363,13 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         text: activityText(r),
         at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
       }));
-    }, []);
-    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity });
+    }, []),
+    ]);
+    // generatedAt (Pass 13.4): the server's wall-clock time for this
+    // response, so a future live re-test can tell a fresh dashboard
+    // from a stale one by comparing it with the clock — the stale
+    // first load on 3 Dec could not be dated from the payload alone.
+    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity, generatedAt: new Date().toISOString() });
   } catch (err) {
     next(err);
   }

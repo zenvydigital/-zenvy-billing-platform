@@ -116,28 +116,41 @@ async function gatherClinicFacts(clinicId) {
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
 
-  // Speed (Pass 13.2, B6): these nine reads are independent — run
-  // them in parallel instead of one after another. The chat endpoint
-  // waited on the sequential chain (~35 s on the live preview with a
-  // cold start); the parallel batch is one round-trip of work.
+  // Speed (Pass 13.4): FIVE queries, not ten. Pass 13.2 ran nine
+  // reads in Promise.all — but the per-container pool is max 1, so
+  // "parallel" is a fiction live: pg queues all nine behind the one
+  // client and they run as nine sequential Vercel→Supabase
+  // round-trips, and getTimelyFiling added a tenth (two queries of
+  // its own, sequential). The Agent tab fired this gather on EVERY
+  // render (watch) plus the tasks list on top, which is why it sat
+  // on a skeleton for ~20s live while the dashboard (fewer, cheaper
+  // calls after 13.3) rendered in 3–5s. So the aggregates that used
+  // to be four separate single-row queries plus the counts query are
+  // now ONE SELECT with scalar subselects (the same pattern the
+  // dashboard counts query already used), and getTimelyFiling is
+  // one query (see src/timely-filing.js). Five round-trips worst
+  // case through a pool of 1 — measured in test/pass13-4-speed.test.js
+  // with injected latency (serial ≈ 5× one round-trip; raising the
+  // pool cap would parallelise them, but the 15-slot Supabase
+  // session pooler is shared by every warm container, so the cap
+  // stays at 1 and the query count does the work instead).
   const [
-    [recovered], [openAr], [draft], unpaidRows, denialRows, authRows, [weekDenials], [counts], timelyItems,
+    [agg], unpaidRows, denialRows, authRows, timelyItems,
   ] = await Promise.all([
     q(
-      `SELECT COALESCE(SUM(paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')
-         AND updated_at >= $2`,
-      [clinicId, monthStart]
-    ),
-    q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}`,
-      [clinicId]
-    ),
-    q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')`,
-      [clinicId]
+      `SELECT
+         (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_n,
+         (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND created_at >= $3) AS denials_week_n,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS claims,
+         (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND status = 'active') AS patients,
+         (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1) AS auths,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status = 'paid') AS paid_claims`,
+      [clinicId, monthStart, weekAgo]
     ),
     q(
       `SELECT c.*, p.initials AS patient_initials, p.payer AS patient_payer
@@ -165,21 +178,15 @@ async function gatherClinicFacts(clinicId) {
         ORDER BY a.end_date ASC`,
       [clinicId]
     ),
-    q(
-      `SELECT count(*)::int AS n FROM denials WHERE clinic_id = $1 AND created_at >= $2`,
-      [clinicId, weekAgo]
-    ),
-    q(
-      `SELECT
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS claims,
-         (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND status = 'active') AS patients,
-         (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1) AS auths,
-         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status = 'paid') AS paid_claims`,
-      [clinicId]
-    ),
     // Timely filing (same rule source as the Timely Filing tab).
     getTimelyFiling(query, clinicId),
   ]);
+  // The merged aggregate row carries the five old single-row results.
+  const recovered = { total: agg.recovered_total, n: agg.recovered_n };
+  const openAr = { total: agg.open_ar_total, n: agg.open_ar_n };
+  const draft = { total: agg.draft_total, n: agg.draft_n };
+  const weekDenials = { n: agg.denials_week_n };
+  const counts = { claims: agg.claims, patients: agg.patients, auths: agg.auths, paid_claims: agg.paid_claims };
 
   const unpaid = unpaidRows.map((r) => {
     const balance = toMoney(r.billed_amount) - toMoney(r.paid_amount);

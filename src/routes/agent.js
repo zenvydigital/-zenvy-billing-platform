@@ -126,6 +126,41 @@ router.get('/watch', async (req, res, next) => {
 });
 
 /**
+ * Agent tab panel (Pass 13.4) — ONE call for the whole first render.
+ * renderAgent() used to fire GET /agent/watch (a full gather) AND
+ * then wireAgentPanel() fired GET /agent/tasks (a list with an N+1
+ * steps read per task) — two serverless invocations, each with its
+ * own auth + clinic load + cold start, landing together on the
+ * 15-slot pooler. The tab sat on a skeleton for ~20s live. This
+ * endpoint gathers once and lists tasks once, in a single invocation
+ * (same watch audit row as /watch, so the audit log is unchanged).
+ * The 1s task poll keeps using GET /tasks on its own — polling must
+ * stay cheap and must not re-run the gather every second.
+ */
+router.get('/panel', async (req, res, next) => {
+  try {
+    const [facts, tasks] = await Promise.all([
+      gatherClinicFacts(req.clinic.id),
+      listTasks(req.clinic.id, 20),
+    ]);
+    const watch = buildWatch(facts);
+    await audit(query, {
+      actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
+      action: 'watch', detail: { items: watch.length, urgent: watch.filter((w) => w.severity === 'urgent').length },
+    });
+    res.json({
+      ok: true,
+      watch,
+      counts: { openDenials: facts.openDenials, openAr: facts.openAr, openArClaims: facts.openArClaims, expiringAuths: facts.expiringAuths.length },
+      tasks,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * Do a task. Body: { action, params }.
  * Write actions (appeal-letter, batch-eligibility, scrub-claims)
  * need owner/biller — viewers are read-only, same rule as every

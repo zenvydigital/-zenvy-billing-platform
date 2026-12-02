@@ -87,6 +87,11 @@ function toast(msg, isErr) {
 async function api(method, path, body) {
   const r = await fetch(path, {
     method,
+    // Pass 13.4: never let the browser HTTP cache answer an API call
+    // from a stored copy — a cached denial / AR figure is worse than
+    // an honest slow load. (The server also sends Cache-Control:
+    // no-store on every /api/* response; this is the client leg.)
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -477,7 +482,20 @@ async function showApp() {
   $('#clinicPicker').classList.toggle('hidden', clinics.length <= 1);
   const sel = $('#clinicSelect');
   sel.innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
-  state.clinicId = state.user.clinic_id || (clinics[0] && clinics[0].id);
+  // Pass 13.4 — remember which clinic this browser was using. Before
+  // this, a platform owner (clinic_id NULL) always landed on
+  // clinics[0] — the alphabetically first clinic — on every fresh
+  // load, so the first dashboard could show a DIFFERENT clinic's
+  // figures until the owner re-picked theirs in the switcher. That
+  // is one of the two live explanations for the 3 Dec stale first
+  // load ($14,200 / 24 claims / 8 drafts, never seen again). A
+  // clinic-scoped user is unaffected (their clinic_id always wins);
+  // a stored id that is no longer in the list is ignored.
+  let storedClinicId = null;
+  try { storedClinicId = Number(localStorage.getItem('zenvy-clinic-id')); } catch { /* private mode — fall through to the default */ }
+  const storedClinic = Number.isInteger(storedClinicId) && storedClinicId > 0
+    ? clinics.find((c) => c.id === storedClinicId) : null;
+  state.clinicId = state.user.clinic_id || (storedClinic && storedClinic.id) || (clinics[0] && clinics[0].id);
   if (state.clinicId) sel.value = String(state.clinicId);
   // A clinic that has not subscribed yet (status 'none', or a legacy
   // trial that has ended) lands on the Subscribe tab — the billing
@@ -491,7 +509,7 @@ async function showApp() {
       if (sel2.subscription_status !== 'active' && !trialLive) state.tab = 'subscribe';
     }
   }
-  sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; applyBranding(); renderTab(); };
+  sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; try { localStorage.setItem('zenvy-clinic-id', String(state.clinicId)); } catch { /* private mode — the next load just defaults again */ } applyBranding(); renderTab(); };
   await applyBranding();
   renderTabs();
   renderTab();
@@ -516,18 +534,41 @@ async function showApp() {
   if (typeof initAgentFloat === 'function') initAgentFloat();
 }
 
-/* Theme-save gate (Pass 13.3, issue 2): a theme preset click PATCHes
- * /branding, and that PATCH takes seconds on live. While it is in
- * flight the server still reports the OLD theme, so any render that
- * reads branding mid-save (applyBranding, or a tab render that fetches
- * /branding such as Settings) would paint the old theme back over the
- * optimistic new one — the theme visibly reverted. The preset handler
- * (screens/branding.js) registers its PATCH here; applyBranding() and
- * renderTab() both await it first, so no render can read stale
- * branding mid-save. */
+/* Theme-save gate (Pass 13.3, issue 2; hardened Pass 13.4): a theme
+ * preset click PATCHes /branding, and that PATCH takes seconds on
+ * live. While it is in flight the server still reports the OLD theme,
+ * so any render that reads branding mid-save (applyBranding, or a tab
+ * render that fetches /branding such as Settings) would paint the old
+ * theme back over the optimistic new one — the theme visibly reverted.
+ * The preset handler (screens/branding.js) registers its PATCH here;
+ * applyBranding() and renderTab() both await it first, so no render
+ * can read stale branding mid-save.
+ *
+ * Pass 13.4: awaiting the save is NOT enough. An applyBranding()
+ * whose GET was SENT before the save landed (e.g. a slow branding
+ * read still in flight when the user clicks a preset) returns the
+ * pre-save theme — and, with no guard, it would repaint Purple over
+ * the Dark the save just confirmed (proven by
+ * test/pass13-4-theme.test.js, scenario "stale applyBranding").
+ * Every applyBranding() therefore takes a generation number and a
+ * superseded one discards its result instead of painting it. The
+ * preset handler also applies the PATCH response's branding directly
+ * (no re-GET) and holds the pending theme in state.branding from
+ * click time, so renders mid-save see the picked theme. Registering
+ * a theme save invalidates every branding read that started before
+ * it (trackThemeSave bumps brandingSeq): such a read's GET was sent
+ * while the server still held the old theme, so its response must
+ * never paint over the confirmed new one — even when the save's own
+ * paint came straight from the PATCH response and no newer
+ * applyBranding() exists to supersede it. */
 let themeSavePromise = null;
+let brandingSeq = 0;
 function trackThemeSave(promise) {
   themeSavePromise = promise;
+  // A theme save is starting: every branding read already in flight
+  // was sent while the server still held the OLD theme. Invalidate
+  // them now — their responses must never paint over the new theme.
+  brandingSeq += 1;
   const clear = () => { if (themeSavePromise === promise) themeSavePromise = null; };
   promise.then(clear, clear);
   return promise;
@@ -542,13 +583,21 @@ async function awaitThemeSave() {
  *  theme) and apply the accent + theme. Cosmetic only — a failed
  *  fetch never blocks the app. */
 async function applyBranding() {
+  // Generation guard (Pass 13.4): capture the generation at ENTRY,
+  // before awaiting the save. A read that started before a theme save
+  // must never paint after it — not even if its continuation runs
+  // after the save was registered (the seq is assigned here, so a
+  // trackThemeSave() bump in between already supersedes it).
+  const seq = ++brandingSeq;
   // Wait out an in-flight theme save first: reading branding now
   // would return the pre-save theme and revert the optimistic paint.
   await awaitThemeSave();
+  if (seq !== brandingSeq) return; // superseded while waiting — never touch state or paint
   state.branding = null;
   if (!state.clinicId) return;
   try {
     const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
+    if (seq !== brandingSeq) return; // superseded — a newer branding read started; never paint stale data
     state.branding = branding;
     document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
     applyTheme(branding);
@@ -1135,11 +1184,14 @@ async function renderDenials() {
 // ---------------------------------------------------------------- appeals
 
 async function renderAppeals() {
-  const [drafts, denials] = await Promise.all([
-    get(`/api/clinics/${cid()}/appeal-drafts`),
-    get(`/api/clinics/${cid()}/denials`),
-  ]);
-  const selected = state.selectedAppeal ? drafts.drafts.find((d) => d.id === state.selectedAppeal) : null;
+  // Pass 13.4 — ONE call: GET /appeals returns drafts + denials
+  // together. Two parallel calls used to mean two serverless
+  // invocations (auth + clinic load + cold start each) for two
+  // single-query reads, and the tab showed skeletons for 10–25s
+  // live. The old endpoints still work; this just stops paying for
+  // two invocations to render one tab.
+  const { drafts, denials } = await get(`/api/clinics/${cid()}/appeals`);
+  const selected = state.selectedAppeal ? drafts.find((d) => d.id === state.selectedAppeal) : null;
   return `
   <div class="card">
     <h2>Appeal drafts</h2>
@@ -1147,7 +1199,7 @@ async function renderAppeals() {
     ${canWrite() ? `
     <h3>Generate a draft</h3>
     <form class="grid" data-form="appeal-generate">
-      <label>Denial<select name="denial_id">${denials.denials.filter((d) => d.status !== 'written-off').map((d) => `<option value="${d.id}">Claim #${d.claim_id} · ${esc(d.denial_code || '')} · ${esc(d.patient_initials)} · deadline ${esc(d.appeal_deadline || '—')}</option>`).join('') || '<option value="">No denials to appeal</option>'}</select></label>
+      <label>Denial<select name="denial_id">${denials.filter((d) => d.status !== 'written-off').map((d) => `<option value="${d.id}">Claim #${d.claim_id} · ${esc(d.denial_code || '')} · ${esc(d.patient_initials)} · deadline ${esc(d.appeal_deadline || '—')}</option>`).join('') || '<option value="">No denials to appeal</option>'}</select></label>
       <button class="btn" type="submit">Generate draft</button>
     </form>` : ''}
     ${selected ? `
@@ -1162,7 +1214,7 @@ async function renderAppeals() {
       </div>
     </form>` : ''}
     <table><thead><tr><th>#</th><th>Claim</th><th>Denial</th><th>Template</th><th>Status</th><th></th></tr></thead>
-    <tbody>${drafts.drafts.map((d) => `<tr>
+    <tbody>${drafts.map((d) => `<tr>
       <td><strong>#${d.id}</strong></td>
       <td>#${d.claim_id} · ${esc(d.patient_initials)} · ${esc(d.cpt_code)} · ${esc(d.date_of_service)}</td>
       <td>${esc(d.denial_code || '')} · ${pillFor(d.denial_status)}</td>

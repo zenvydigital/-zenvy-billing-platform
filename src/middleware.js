@@ -21,8 +21,25 @@ const { ApiError, isoDate } = require('./util');
 const { parseCookies, verifyToken, COOKIE_NAME } = require('./auth');
 const { checkTokenVersion } = require('./security');
 
-/** Attach req.user from the session cookie; 401 when missing/invalid. */
+/** Attach req.user from the session cookie; 401 when missing/invalid.
+ *
+ * Pass 13.4 — IDEMPOTENT per request. Every sub-router mounts
+ * `router.use(requireAuth, loadClinic, ...)`, and Express runs a
+ * router's middleware even when none of its routes match — so a
+ * request to a late-mounted router (agent, appeals, fee-schedules,
+ * …) used to pay the user lookup + token-version lookup + clinic
+ * lookup ONCE PER EARLIER ROUTER that fell through: GET
+ * /agent/watch ran 23 middleware queries before its handler ran a
+ * single one (7 routers × 3), and GET /appeals paid ~20. That — not
+ * the handler queries — is most of why Appeals took 10–25s and the
+ * Agent tab ~20s live while the dashboard (first-mounted router,
+ * 3 middleware queries) rendered in 3–5s. Once this request has
+ * been authenticated, later routers reuse req.user instead of
+ * re-querying; the check is the same request, the same cookie, the
+ * same user, so nothing about the decision can change between runs.
+ */
 async function requireAuth(req, res, next) {
+  if (req.user && req._authVerified) return next();
   try {
     const token = parseCookies(req)[COOKIE_NAME];
     if (!token) throw new ApiError(401, 'Please sign in to use the platform.');
@@ -88,6 +105,11 @@ function requireClinicOwner(req, res, next) {
  * (clinic_id NULL) may access any clinic; clinic users only their own.
  */
 async function loadClinic(req, res, next) {
+  // Pass 13.4 — idempotent per request (see requireAuth above): an
+  // earlier router on this request already loaded this clinic, so a
+  // later router must not re-query it. The guard compares against
+  // THIS request's :clinicId — a different clinic is never reused.
+  if (req.clinic && Number(req.params.clinicId) === req.clinic.id) return next();
   try {
     const { rows } = await query('SELECT * FROM clinics WHERE id = $1', [req.params.clinicId]);
     if (rows.length === 0) throw new ApiError(404, 'Clinic not found.');

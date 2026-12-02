@@ -64,6 +64,25 @@ const app = express();
 // nosniff, Referrer-Policy) — first, before any route.
 app.use(securityHeaders);
 
+// Pass 13.4 (stale first load, 3 Dec): API responses must NEVER be
+// cached anywhere — not by the browser, not by the Vercel edge, not
+// by any proxy. Until this pass, GET /api/* responses carried NO
+// Cache-Control header at all (Express only sets an ETag), so any
+// intermediary was free to serve a stored copy — and the first
+// dashboard load of the 3 Dec re-test showed another moment's
+// figures ($14,200 open AR, 24 claims, 8 drafts) that never
+// reappeared. The service worker is already network-only for /api/*
+// (public/sw.js), and the client fetch below sends cache: 'no-store'
+// too; this header is the server-side leg, so a stale copy cannot
+// come from the CDN or a proxy even if the client or SW is bypassed.
+// Static app code gets its no-cache from express.static below (and
+// from vercel.json headers on Vercel, where static is served before
+// this app runs).
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
 // Paddle webhook first, with a RAW body parser — the signature is verified
 // against the exact request bytes, so the JSON parser must not run first.
 app.use('/api/paddle/webhook', express.raw({ type: 'application/json', limit: '2mb' }), require('./routes/paddle-webhook'));
@@ -78,7 +97,7 @@ app.use(express.static(path.join(__dirname, '..', 'public'), {
   setHeaders(res, filePath) {
     const base = path.basename(filePath);
     if (filePath.endsWith('.html') || base === 'app.js' || base === 'agent.js'
-      || base === 'pwa.js' || base === 'sw.js') {
+      || base === 'pwa.js' || base === 'sw.js' || base === 'style.css') {
       res.setHeader('Cache-Control', 'no-cache');
     }
   },

@@ -167,12 +167,20 @@ function agentActionButtonsHtml() {
 }
 
 async function renderAgent() {
+  // Pass 13.4 — ONE call: GET /agent/panel returns the watch list,
+  // the counts AND the task list together. The tab used to fire
+  // GET /agent/watch and then wireAgentPanel() fired GET /agent/tasks
+  // on top — two invocations, each running a full gather / an N+1
+  // task list through the pool of 1 — and sat on a skeleton ~20s
+  // live. The tasks ride along here so the panel below does not
+  // re-fetch them (see agentPanelTasks / agentLoadTasks).
   let watch = [];
   let counts = {};
   try {
-    const w = await get(`/api/clinics/${cid()}/agent/watch`);
-    watch = w.watch || [];
-    counts = w.counts || {};
+    const p = await get(`/api/clinics/${cid()}/agent/panel`);
+    watch = p.watch || [];
+    counts = p.counts || {};
+    agentPanelTasks = p.tasks || [];
   } catch { /* watch is a nicety — the panel still loads without it */ }
 
   const html = `
@@ -547,6 +555,19 @@ let agentTasks = [];
 let agentExpandedTasks = new Set();
 let agentTaskPollTimer = null;
 let agentTaskStatusSeen = {};
+/* Pass 13.4 — tasks that arrived with the panel render (renderAgent
+ * above). agentLoadTasks() consumes these instead of firing a second
+ * GET /agent/tasks the moment the panel wires up. Null = no panel
+ * payload (e.g. the floating panel opened before the Agent tab ever
+ * rendered) — then the list is fetched normally. */
+let agentPanelTasks = null;
+/* Pass 13.4 — overlap guard for the 1s task poll. setInterval does
+ * not wait for the previous tick: while a task runs, a slow
+ * GET /agent/tasks (seconds on live) used to pile up overlapping
+ * invocations, each holding a pooler client — the same contention
+ * that made the second Appeals visit slower than the first. A tick
+ * that finds a fetch still in flight simply skips. */
+let agentTasksLoading = false;
 
 function agentTaskStatusPill(status) {
   const cls = status === 'done' ? 'ok' : status === 'failed' ? 'bad' : status === 'waiting-approval' ? 'warn' : status === 'running' ? 'warn' : '';
@@ -620,6 +641,28 @@ function agentRenderTaskList() {
 }
 
 async function agentLoadTasks() {
+  // Pass 13.4: the Agent tab's render already fetched the task list
+  // with the panel — use it, do not fetch the same list again.
+  if (agentPanelTasks !== null) {
+    const preloaded = agentPanelTasks;
+    agentPanelTasks = null;
+    agentTasks = preloaded;
+    // Seed the seen-status map so a later poll can still announce a
+    // task that finishes after this first sighting.
+    for (const t of agentTasks) agentTaskStatusSeen[t.id] = t.status;
+    agentRenderTaskList();
+    agentRenderFloatTaskLine();
+    const busy = agentTasks.some((t) => t.status === 'queued' || t.status === 'running');
+    if (busy && !agentTaskPollTimer) {
+      agentTaskPollTimer = setInterval(agentLoadTasks, 1000);
+    } else if (!busy && agentTaskPollTimer) {
+      clearInterval(agentTaskPollTimer);
+      agentTaskPollTimer = null;
+    }
+    return;
+  }
+  if (agentTasksLoading) return; // a poll is still in flight — skip this tick
+  agentTasksLoading = true;
   try {
     const r = await get(`/api/clinics/${cid()}/agent/tasks`);
     const prev = agentTaskStatusSeen;
@@ -641,6 +684,7 @@ async function agentLoadTasks() {
       agentTaskPollTimer = null;
     }
   } catch { /* tasks are a nicety — the panel still loads without them */ }
+  finally { agentTasksLoading = false; }
 }
 
 async function agentStartTask(message) {
@@ -665,6 +709,19 @@ async function agentStartTask(message) {
     if (errEl) errEl.textContent = e.message;
     else toast(e.message, true);
   }
+}
+
+/**
+ * Pass 13.4, issue 5 — the oldest open denial's id, from the server
+ * watch list (GET /agent/watch). The watch is built from
+ * gatherClinicFacts, whose denials query is the SAME lookup the
+ * plain-words task route uses: denials with status 'open', earliest
+ * appeal deadline first. Returns null when there is no open denial.
+ */
+async function agentOldestOpenDenialId() {
+  const w = await get(`/api/clinics/${cid()}/agent/watch`);
+  const item = (w.watch || []).find((x) => x.action === 'appeal-letter' && Number.isInteger(x.denialId));
+  return item ? item.denialId : null;
 }
 
 function wireAgentPanel() {
@@ -703,10 +760,18 @@ function wireAgentPanel() {
       const action = btn.dataset.agentAction;
       const params = {};
       if (action === 'appeal-letter') {
-        // Oldest open denial from the watch list, if one is shown.
-        const first = document.querySelector('#tabContent [data-agent-item-action="appeal-letter"]');
-        if (!first) { toast('No open denial to appeal right now.', true); return; }
-        params.denialId = Number(first.dataset.denialId);
+        // Oldest open denial from the SERVER watch list — the same
+        // lookup the task route uses (see agentOldestOpenDenialId).
+        // NEVER scrape the brief's "Do it" button for this: that
+        // button only exists after "Get daily brief" has run, so on
+        // a fresh Agent tab this always failed with "No open
+        // denial..." even when the page listed an open denial.
+        let denialId;
+        try {
+          denialId = await agentOldestOpenDenialId();
+        } catch (e) { toast(e.message, true); return; }
+        if (!denialId) { toast('No open denial to appeal right now.', true); return; }
+        params.denialId = denialId;
       }
       if (action === 'batch-eligibility') {
         try {

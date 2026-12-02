@@ -49,25 +49,35 @@ function bandFor(daysLeft, filedOnTime) {
 }
 
 async function getTimelyFiling(q, clinicId) {
+  // Pass 13.4 — ONE query, not two: the per-payer limit rides along
+  // as a LEFT JOIN (payer_filing_limits is UNIQUE (clinic_id, payer),
+  // so a claim matches at most one limit row; a case-variant duplicate
+  // would repeat a claim row, so the JS dedupe below keeps the first).
+  // This matters because gatherClinicFacts() calls this on EVERY agent
+  // render, and with the per-container pool capped at 1 every extra
+  // query is another full Vercel→Supabase round-trip in series.
   const { rows } = await q(
-    `SELECT c.*, p.initials AS patient_initials, p.payer AS payer
+    `SELECT c.*, p.initials AS patient_initials, p.payer AS payer,
+            fl.limit_days AS configured_limit
        FROM claims c
        JOIN patients p ON p.id = c.patient_id
+       LEFT JOIN payer_filing_limits fl
+         ON fl.clinic_id = c.clinic_id AND lower(fl.payer) = lower(p.payer)
       WHERE c.clinic_id = $1 AND c.status IN ('draft', 'ready', 'submitted', 'partial', 'denied')
       ORDER BY c.date_of_service ASC`,
     [clinicId]
   );
-  const limits = await q(
-    'SELECT payer, limit_days FROM payer_filing_limits WHERE clinic_id = $1',
-    [clinicId]
-  );
-  const limitByPayer = new Map(
-    limits.rows.map((r) => [String(r.payer).toLowerCase(), Number(r.limit_days)])
-  );
+  const seen = new Set();
+  const deduped = rows.filter((r) => {
+    if (seen.has(r.id)) return false;
+    seen.add(r.id);
+    return true;
+  });
 
-  const items = rows.map((claim) => {
+  const items = deduped.map((claim) => {
     const payer = claim.payer || null;
-    const configured = payer ? limitByPayer.get(payer.toLowerCase()) : undefined;
+    const configured = claim.configured_limit !== null && claim.configured_limit !== undefined
+      ? Number(claim.configured_limit) : undefined;
     const limitDays = configured !== undefined ? configured : DEFAULT_LIMIT_DAYS;
     const limitSource = configured !== undefined ? 'configured' : 'default-365';
     const dos = isoDate(claim.date_of_service);

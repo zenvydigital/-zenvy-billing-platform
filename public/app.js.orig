@@ -516,14 +516,70 @@ async function showApp() {
   if (typeof initAgentFloat === 'function') initAgentFloat();
 }
 
+/* Theme-save gate (Pass 13.3, issue 2; hardened Pass 13.4): a theme
+ * preset click PATCHes /branding, and that PATCH takes seconds on
+ * live. While it is in flight the server still reports the OLD theme,
+ * so any render that reads branding mid-save (applyBranding, or a tab
+ * render that fetches /branding such as Settings) would paint the old
+ * theme back over the optimistic new one — the theme visibly reverted.
+ * The preset handler (screens/branding.js) registers its PATCH here;
+ * applyBranding() and renderTab() both await it first, so no render
+ * can read stale branding mid-save.
+ *
+ * Pass 13.4: awaiting the save is NOT enough. An applyBranding()
+ * whose GET was SENT before the save landed (e.g. a slow branding
+ * read still in flight when the user clicks a preset) returns the
+ * pre-save theme — and, with no guard, it would repaint Purple over
+ * the Dark the save just confirmed (proven by
+ * test/pass13-4-theme.test.js, scenario "stale applyBranding").
+ * Every applyBranding() therefore takes a generation number and a
+ * superseded one discards its result instead of painting it. The
+ * preset handler also applies the PATCH response's branding directly
+ * (no re-GET) and holds the pending theme in state.branding from
+ * click time, so renders mid-save see the picked theme. Registering
+ * a theme save invalidates every branding read that started before
+ * it (trackThemeSave bumps brandingSeq): such a read's GET was sent
+ * while the server still held the old theme, so its response must
+ * never paint over the confirmed new one — even when the save's own
+ * paint came straight from the PATCH response and no newer
+ * applyBranding() exists to supersede it. */
+let themeSavePromise = null;
+let brandingSeq = 0;
+function trackThemeSave(promise) {
+  themeSavePromise = promise;
+  // A theme save is starting: every branding read already in flight
+  // was sent while the server still held the OLD theme. Invalidate
+  // them now — their responses must never paint over the new theme.
+  brandingSeq += 1;
+  const clear = () => { if (themeSavePromise === promise) themeSavePromise = null; };
+  promise.then(clear, clear);
+  return promise;
+}
+async function awaitThemeSave() {
+  if (themeSavePromise) {
+    try { await themeSavePromise; } catch { /* the save's owner reports the failure */ }
+  }
+}
+
 /** Load this clinic's branding (name, logo, tagline, accent colour,
  *  theme) and apply the accent + theme. Cosmetic only — a failed
  *  fetch never blocks the app. */
 async function applyBranding() {
+  // Generation guard (Pass 13.4): capture the generation at ENTRY,
+  // before awaiting the save. A read that started before a theme save
+  // must never paint after it — not even if its continuation runs
+  // after the save was registered (the seq is assigned here, so a
+  // trackThemeSave() bump in between already supersedes it).
+  const seq = ++brandingSeq;
+  // Wait out an in-flight theme save first: reading branding now
+  // would return the pre-save theme and revert the optimistic paint.
+  await awaitThemeSave();
+  if (seq !== brandingSeq) return; // superseded while waiting — never touch state or paint
   state.branding = null;
   if (!state.clinicId) return;
   try {
     const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
+    if (seq !== brandingSeq) return; // superseded — a newer branding read started; never paint stale data
     state.branding = branding;
     document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
     applyTheme(branding);
@@ -607,6 +663,10 @@ function renderTabs() {
  *  writing over the newer tab's content. */
 let renderSeq = 0;
 async function renderTab() {
+  // Wait out an in-flight theme save first (see the theme-save gate
+  // above): a tab render that fetches /branding mid-save would read
+  // the pre-save theme and paint it back over the optimistic new one.
+  await awaitThemeSave();
   const seq = ++renderSeq;
   renderTabs();
   const el = $('#tabContent');

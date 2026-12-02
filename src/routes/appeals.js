@@ -85,6 +85,52 @@ router.get('/appeal-drafts', async (req, res, next) => {
   }
 });
 
+/**
+ * Combined Appeals tab read (Pass 13.4) — ONE call for the whole
+ * render. renderAppeals() used to fire GET /appeal-drafts AND GET
+ * /denials in parallel: two serverless invocations, each with its
+ * own auth + clinic load + cold start, for two single-query reads.
+ * The tab showed skeletons for 10–25s live on its second visit.
+ * This endpoint runs the SAME two SELECTs as the canonical list
+ * endpoints below / in src/routes/billing.js (GET /denials) in one
+ * invocation and returns both lists together. The old endpoints are
+ * untouched and keep working — if either list query changes, change
+ * it here too.
+ */
+router.get('/appeals', async (req, res, next) => {
+  try {
+    const [drafts, denials] = await Promise.all([
+      query(
+        `SELECT ad.*, d.denial_code, d.status AS denial_status, d.appeal_deadline,
+                c.date_of_service, c.cpt_code, p.initials AS patient_initials
+           FROM appeal_drafts ad
+           JOIN denials d ON d.id = ad.denial_id
+           JOIN claims c ON c.id = ad.claim_id
+           JOIN patients p ON p.id = c.patient_id
+          WHERE c.clinic_id = $1
+          ORDER BY ad.created_at DESC`,
+        [req.clinic.id]
+      ),
+      query(
+        `SELECT d.*, p.initials AS patient_initials, c.date_of_service, c.cpt_code, c.billed_amount
+           FROM denials d
+           JOIN patients p ON p.id = d.patient_id
+           JOIN claims c ON c.id = d.claim_id
+          WHERE d.clinic_id = $1 ORDER BY d.appeal_deadline ASC NULLS LAST`,
+        [req.clinic.id]
+      ),
+    ]);
+    res.json({
+      ok: true,
+      drafts: drafts.rows.map((r) => cleanRow(r, [], ['appeal_deadline', 'date_of_service'])),
+      denials: denials.rows.map((r) => cleanRow(r, ['billed_amount'], ['appeal_deadline', 'date_of_service'])),
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/appeal-drafts/:id', async (req, res, next) => {
   try {
     const { rows } = await query(
