@@ -1,20 +1,22 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 18 tables, seeds the 5 automation rules + 7 vendor
+-- -> Run. It creates all 23 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
 -- and widens the user/audit role checks for the 'clinic' role (Pass 5).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 006_pass5.sql, in order, with exactly TWO adjustments so this file is
--- safe to re-run (the original migration files are UNCHANGED):
+-- 014_reconciliation.sql, in order, with exactly FOUR adjustments so this
+-- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
 --       script runs twice, which would abort the file before 005 applies).
 --   (2) 004_pass3.sql's two ADD COLUMN statements use IF NOT EXISTS.
+--   (3) 008_locations.sql's three ADD COLUMN location_id use IF NOT EXISTS.
+--   (4) 009_copay.sql's ADD COLUMN copay_amount uses IF NOT EXISTS.
 -- Everything else (CREATE TABLE/INDEX IF NOT EXISTS, INSERT ... ON CONFLICT
 -- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS) was
--- already idempotent. The footer records all 6 files in schema_migrations,
+-- already idempotent. The footer records all 14 files in schema_migrations,
 -- so a later `npm run migrate` (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
@@ -457,20 +459,25 @@ CREATE TRIGGER audit_log_no_truncate
 
 -- ==================== 006_pass5.sql ====================
 -- 006_pass5.sql — clinic-scoped owner role ('clinic') for public trial signup.
+--
 -- Pass 5 adds a public 7-day free trial: a clinic signs up from the
 -- website's Subscribe button, and the server creates their clinic plus a
 -- clinic-scoped owner account (role 'clinic', clinic_id = their clinic).
+-- Platform owners keep clinic_id NULL and see everything; a 'clinic' user
+-- sees and manages ONLY their own clinic (enforced server-side by
+-- loadClinic + the role checks in src/middleware.js).
+--
 -- The users.clinic_id column already exists (001_core.sql) — the ADD
--- COLUMN below is a guarded no-op. The role CHECK is widened: the old
--- constraint (owner/biller/viewer) would reject 'clinic' inserts with
--- a 23514 error. Two DROP statements, because the two engines name the
--- original inline CHECK differently: real Postgres calls it
--- users_role_check (its <table>_<column>_check convention), while
--- pg-mem (test only) calls it users_constraint_1. Each DROP is IF
--- EXISTS, so on real Postgres the pg-mem name is a harmless no-op.
--- The audit log records the actor's role too, so its actor_role CHECK
--- gets the same widening (audit_log_actor_role_check on real Postgres,
--- audit_log_constraint_1 in pg-mem).
+-- COLUMN below is a guarded no-op so this file is safe to re-run on a
+-- database that already has it (e.g. the live Supabase DB, where
+-- db/all-migrations.sql was already applied once).
+-- The role CHECK is widened: the old constraint (owner/biller/viewer)
+-- would reject 'clinic' inserts on real Postgres with a 23514 error.
+-- Two DROP statements, because the two engines name the original inline
+-- CHECK differently: real Postgres calls it users_role_check (its
+-- <table>_<column>_check convention), while pg-mem (test only) calls it
+-- users_constraint_1. Each DROP is IF EXISTS, so on either engine the
+-- name that does not exist is a harmless no-op.
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS clinic_id INTEGER REFERENCES clinics(id) ON DELETE SET NULL;
 
@@ -478,12 +485,291 @@ ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_constraint_1;
 ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'biller', 'viewer', 'clinic'));
 
+-- The audit log records the actor's role too (003_platform.sql), so its
+-- actor_role CHECK needs the same widening — otherwise every write a
+-- 'clinic' user makes would fail on the audit insert. Same two-name
+-- DROP as above (audit_log_actor_role_check on real Postgres,
+-- audit_log_constraint_1 in pg-mem).
 ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_actor_role_check;
 ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_constraint_1;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_actor_role_check CHECK (actor_role IN ('owner', 'biller', 'viewer', 'clinic'));
 
+-- ==================== 007_credentialing.sql ====================
+-- 007_credentialing.sql — provider credentialing tracker (B.1).
+--
+-- One row per provider credential: who the provider is, what role they
+-- work as (BCBA / RBT / BCaBA / ...), the credential / license number,
+-- which payer they are credentialed with (nullable — a state license or
+-- BACB certification is not tied to one payer), when the credential
+-- expires, and free-text notes.
+--
+-- Status is NOT stored — it is computed server-side from expiry_date
+-- (see src/routes/credentialing.js):
+--   lapsed   — expiry_date has passed (days_left < 0)
+--   expiring — expires within 90 days (0 <= days_left <= 90)
+--   valid    — more than 90 days left
+-- A lapsed credential must be flagged clearly in the UI and the digest.
+--
+-- Plain Postgres DDL (no extensions, no triggers, no plpgsql) so this
+-- file also runs in the pg-mem migration smoke test.
+-- The providers table is clinic-scoped data, NOT patient data: it holds
+-- staff names and license numbers only, so the BAA gate does not apply.
+
+CREATE TABLE IF NOT EXISTS providers (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  role TEXT,
+  credential_number TEXT,
+  payer TEXT,
+  expiry_date DATE NOT NULL,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_providers_clinic ON providers(clinic_id);
+CREATE INDEX IF NOT EXISTS idx_providers_expiry ON providers(clinic_id, expiry_date);
+
+-- ==================== 008_locations.sql ====================
+-- 008_locations.sql — multi-location support (Pass 7)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions,
+-- no triggers) so the migration also runs in the pg-mem smoke test.
+--
+-- A clinic can have several physical locations. location_id on patients,
+-- claims and authorizations is NULLABLE: NULL means the clinic's main
+-- location (the primary location, or the clinic itself before any
+-- locations are added). Deleting a location unlinks its records
+-- (SET NULL) instead of deleting them.
+--
+-- App-layer rules these tables rely on (enforced in code, not DDL):
+--   * At most one primary location per clinic (enforced by the route:
+--     setting a location primary clears the flag on the clinic's others).
+--   * The primary location cannot be deleted until another location is
+--     made primary (enforced by the route).
+--   * Location filtering on the patients/claims list endpoints
+--     (?location_id=) is a coordinator wiring job on the existing
+--     list routes — this migration only adds the columns.
+
+CREATE TABLE IF NOT EXISTS locations (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  city TEXT,
+  state TEXT,
+  timezone TEXT NOT NULL DEFAULT 'America/New_York',
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_locations_clinic ON locations(clinic_id);
+
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL;
+ALTER TABLE authorizations ADD COLUMN IF NOT EXISTS location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_patients_location ON patients(location_id);
+CREATE INDEX IF NOT EXISTS idx_claims_location ON claims(location_id);
+CREATE INDEX IF NOT EXISTS idx_auths_location ON authorizations(location_id);
+
+-- ==================== 009_copay.sql ====================
+-- 009_copay.sql — copay collection (Pass 7)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions,
+-- no triggers) so the migration also runs in the pg-mem smoke test.
+--
+-- copay_amount on authorizations is the per-visit copay the patient's
+-- payer expects the family to pay (NULL = no copay on that authorization).
+-- copay_payments records money actually collected. The amount a patient
+-- still owes is DERIVED (sum of copay_amount across their authorizations
+-- minus sum of their copay payments) — it is never stored as a separate
+-- fact, so it can never drift out of sync with the payments.
+--
+-- There is NO online copay checkout in the platform: copays are collected
+-- by phone / in person and recorded manually by clinic staff. Do not add
+-- a Paddle price or checkout link for copays without the owner step in
+-- NOTES-copay-locations.md (a separate one-time Paddle price is needed
+-- before any live pay link can exist).
+
+ALTER TABLE authorizations ADD COLUMN IF NOT EXISTS copay_amount NUMERIC(12,2);
+
+CREATE TABLE IF NOT EXISTS copay_payments (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE RESTRICT,
+  -- The claim this payment relates to, if the staff member links one.
+  -- NULL is normal (a copay is per visit, not per claim).
+  claim_id INTEGER REFERENCES claims(id) ON DELETE SET NULL,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  -- How the money was taken: cash / card / phone / check.
+  -- 'phone' means the family paid by phone — staff record it manually.
+  method TEXT NOT NULL DEFAULT 'phone',
+  paid_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  recorded_by TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_copay_payments_clinic ON copay_payments(clinic_id);
+CREATE INDEX IF NOT EXISTS idx_copay_payments_patient ON copay_payments(patient_id);
+
+-- ==================== 010_integrations.sql ====================
+-- 010_integrations.sql — extend vendor connections to 11 vendors +
+-- per-clinic vendor credentials (Pass 7 / workstream B.8).
+--
+-- 1. Widen the connections.vendor CHECK from the original 7 vendors to
+--    all 11 (adds Change Healthcare, Optum, Trizetto, WPS EDI) and seed
+--    the 4 new vendors in 'simulation' mode. The old constraint is
+--    dropped by both of its names: real Postgres calls the inline CHECK
+--    connections_vendor_check (its <table>_<column>_check convention),
+--    while pg-mem (test only) calls it connections_constraint_1. Each
+--    DROP is IF EXISTS, so on either engine the name that does not exist
+--    is a harmless no-op. The mode CHECK is NOT touched.
+-- 2. clinic_vendor_credentials: per-clinic vendor credentials, stored
+--    server-side only. The API NEVER returns the value — GET returns
+--    vendor, name, has_value and created_at only. One row per
+--    (clinic, vendor, name); re-storing the same name replaces the value.
+-- 3. No live connection is faked anywhere: there is no last_sync_at
+--    column, and setConnectionMode('live') stays refused in the app.
+
+-- --- widen the connections vendor CHECK -------------------------------
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_vendor_check;
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_constraint_1;
+ALTER TABLE connections ADD CONSTRAINT connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio'
+));
+
+-- Seed the 4 new clearinghouse connections in Simulation mode (honest
+-- default until real vendor accounts/approvals exist).
+INSERT INTO connections (vendor, mode) VALUES
+  ('change_healthcare', 'simulation'),
+  ('optum', 'simulation'),
+  ('trizetto', 'simulation'),
+  ('wps_edi', 'simulation')
+ON CONFLICT (vendor) DO NOTHING;
+
+-- --- per-clinic vendor credentials (server-side only) ------------------
+CREATE TABLE IF NOT EXISTS clinic_vendor_credentials (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  vendor TEXT NOT NULL CHECK (vendor IN (
+    'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+    'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio'
+  )),
+  name TEXT NOT NULL,
+  value TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, vendor, name)
+);
+CREATE INDEX IF NOT EXISTS idx_clinic_vendor_credentials_clinic
+  ON clinic_vendor_credentials(clinic_id);
+
+-- ==================== 011_self_service.sql ====================
+-- 011_self_service.sql — per-clinic self-service vendor connections
+-- (Pass 7 / workstream B.8 extension).
+--
+-- clinic_vendor_connections: one row per (clinic, vendor) for all 11
+-- vendors. The clinic connects its own systems itself — Zenvy staff
+-- never handle a clinic's vendor passwords, and there is no manual
+-- onboarding step anywhere in this flow.
+--
+--   status: 'not_connected' (no credentials saved, test not passed, or
+--     sync off), 'connected' (credentials saved + test passed + sync
+--     enabled), 'error' (last connection test failed — see
+--     last_test_error for the plain-language reason).
+--   sync_enabled + sync_sessions / sync_authorizations / sync_claims /
+--     sync_era: the scope the clinic chooses.
+--   credential_id: the encrypted credential blob row in
+--     clinic_vendor_credentials (name 'credentials', value AES-256-GCM
+--     via src/crypto-credentials.js). NULL when nothing is saved.
+--     The credential VALUE is never returned by any API.
+--   last_test_at / last_test_result / last_test_error: the last
+--     "Test connection" run. The test only decrypts the stored
+--     credentials and validates their format for that vendor — it NEVER
+--     calls a vendor API, NEVER syncs real data, and NEVER claims a
+--     vendor call succeeded when none happened.
+--
+-- No live sync is faked anywhere: even a 'connected' row is still in
+-- Simulation mode until a live vendor connection is approved
+-- (connections.mode 'live' stays refused in src/integrations.js).
+
+CREATE TABLE IF NOT EXISTS clinic_vendor_connections (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  vendor TEXT NOT NULL CHECK (vendor IN (
+    'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+    'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio'
+  )),
+  status TEXT NOT NULL DEFAULT 'not_connected'
+    CHECK (status IN ('not_connected', 'connected', 'error')),
+  sync_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  sync_sessions BOOLEAN NOT NULL DEFAULT FALSE,
+  sync_authorizations BOOLEAN NOT NULL DEFAULT FALSE,
+  sync_claims BOOLEAN NOT NULL DEFAULT FALSE,
+  sync_era BOOLEAN NOT NULL DEFAULT FALSE,
+  credential_id INTEGER REFERENCES clinic_vendor_credentials(id) ON DELETE SET NULL,
+  last_test_at TIMESTAMPTZ,
+  last_test_result TEXT CHECK (last_test_result IS NULL OR last_test_result IN ('passed', 'failed')),
+  last_test_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, vendor)
+);
+CREATE INDEX IF NOT EXISTS idx_clinic_vendor_connections_clinic
+  ON clinic_vendor_connections(clinic_id);
+
+-- ==================== 012_branding.sql ====================
+-- 012_branding.sql — clinic branding / white-label
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- Each clinic can brand the software as its own (name, tagline, accent
+-- colour, logo) while Zenvy stays honestly credited with a small
+-- "Powered by Zenvy Digitals" footer line. The clinic name already lives
+-- in clinics.name — it is NOT duplicated here.
+--
+-- The logo is stored as a data URL (TEXT) in the database, not as a file
+-- on disk: the app runs on Vercel serverless where the filesystem is
+-- ephemeral, so a file upload would vanish on the next deploy. A
+-- DB-stored logo survives deploys. Logos are capped at 200KB decoded
+-- (PNG or JPEG only) — enforced in the API, see src/routes/branding.js.
+
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS logo_data TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS tagline TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS accent_color TEXT;
+
+-- ==================== 013_security.sql ====================
+-- 013_security.sql — session revocation (token_version on users)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions,
+-- no triggers) so the migration also runs in the pg-mem smoke test.
+--
+-- Sessions are stateless JWTs, so "sign out everywhere" cannot delete
+-- a server-side session row — there is none. Revocation works through
+-- a token version instead: POST /api/auth/sessions/revoke-all
+-- (src/routes/sessions.js) bumps token_version by 1 for every user of
+-- a clinic, and src/security.js checkTokenVersion rejects any token
+-- whose `tv` claim (the version it was issued at) no longer matches
+-- the user's current token_version. New tokens are issued at the
+-- current version (src/auth.js signToken must carry
+-- `tv: user.token_version ?? 0` — coordinator wiring, see
+-- NOTES-security.md). Default 0 keeps every existing session valid
+-- until the first revoke-all for its clinic.
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD CONSTRAINT users_token_version_check CHECK (token_version >= 0);
+
+-- ==================== 014_reconciliation.sql ====================
+-- 014_reconciliation.sql — Pass 7 reconciliation fix.
+--
+-- ERA lines are financial records with NO delete path for real rows.
+-- The one exception is SAMPLE (is_demo) ERA lines created by the demo
+-- loader: the clinic-scoped demo-remove path deletes ONLY those rows,
+-- so a trial clinic can load and remove its sample set cleanly.
+-- Real ERA lines (is_demo FALSE) are never deleted by any route.
+-- pg-mem compatible (plain ALTER TABLE, no plpgsql).
+
+ALTER TABLE era_lines ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_era_lines_demo ON era_lines(is_demo);
+
 -- ==================== schema_migrations bookkeeping ====================
--- Records the 6 files as applied, so `npm run migrate` (Render/local)
+-- Records the 14 files as applied, so `npm run migrate` (Render/local)
 -- later skips them instead of re-applying.
 CREATE TABLE IF NOT EXISTS schema_migrations (
   filename TEXT PRIMARY KEY,
@@ -495,5 +781,13 @@ INSERT INTO schema_migrations (filename) VALUES
   ('003_platform.sql'),
   ('004_pass3.sql'),
   ('005_pass4.sql'),
-  ('006_pass5.sql')
+  ('006_pass5.sql'),
+  ('007_credentialing.sql'),
+  ('008_locations.sql'),
+  ('009_copay.sql'),
+  ('010_integrations.sql'),
+  ('011_self_service.sql'),
+  ('012_branding.sql'),
+  ('013_security.sql'),
+  ('014_reconciliation.sql')
 ON CONFLICT (filename) DO NOTHING;

@@ -24,6 +24,7 @@
  */
 
 const { sendEmail } = require('./resend');
+const { brandingFor, poweredByLine } = require('./branding');
 
 const NOTIFY_TO = 'billing@zenvydigitals.online';
 const SEND_TIMEOUT_MS = 8000;
@@ -33,11 +34,15 @@ function esc(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function welcomeHtml({ clinicName, name, trialEndsAt, sampleDataLoaded }) {
+function welcomeHtml({ clinicName, name, trialEndsAt, sampleDataLoaded, branding }) {
   const sampleLine = sampleDataLoaded
     ? '<li><strong>Sample data is already loaded</strong> in your clinic — 3 sample patients, 4 claims (one clean, one the scrubber catches, one paid, one denied), an open denial and AR to explore. It is clearly marked SAMPLE DATA and you can remove it in one click from the dashboard checklist.</li>'
     : '<li>Your clinic starts empty — load the one-click sample data from the dashboard checklist to see the platform working before you add real data.</li>';
-  return `<p>Hello ${esc(name)},</p>
+  const b = branding || { name: clinicName, tagline: null, accentColor: null };
+  const accent = b.accentColor || '#1a73e8';
+  const header = `<div style="border-left:4px solid ${esc(accent)};padding-left:12px"><p style="margin:0"><strong style="color:${esc(accent)}">${esc(b.name || clinicName)}</strong>${b.tagline ? ` — ${esc(b.tagline)}` : ''}</p></div>`;
+  return `${header}
+<p>Hello ${esc(name)},</p>
 <p>Welcome to Zenvy Digitals — your free trial for <strong>${esc(clinicName)}</strong> has started.</p>
 <ul>
 <li><strong>7-day free trial</strong> — no card required. Your trial ends on <strong>${esc(trialEndsAt)}</strong>.</li>
@@ -47,7 +52,8 @@ ${sampleLine}
 <li><strong>Real patient data stays blocked until your BAA is signed</strong> — record it from Settings when you are ready.</li>
 </ul>
 <p>Questions? Reply to this email or write to ${NOTIFY_TO} — the Zenvy team helps with onboarding and data import, free.</p>
-<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;
+<p>— Zenvy Digitals · ABA Billing, Handled Properly</p>
+<p style="color:#888;font-size:12px">${esc(poweredByLine())}</p>`;
 }
 
 function notifyHtml({ clinicName, name, email, trialEndsAt, startedAt, sampleDataLoaded }) {
@@ -77,11 +83,12 @@ function withTimeout(promise, ms, label) {
  */
 async function sendTrialEmails({ clinic, user, trialEndsAt, sampleDataLoaded }) {
   const startedAt = new Date().toISOString();
+  const branding = brandingFor(clinic);
   const jobs = [
     ['welcome', sendEmail({
       to: user.email,
       subject: `Your Zenvy trial started — ${clinic.name} (7 days free)`,
-      html: welcomeHtml({ clinicName: clinic.name, name: user.name, trialEndsAt, sampleDataLoaded }),
+      html: welcomeHtml({ clinicName: clinic.name, name: user.name, trialEndsAt, sampleDataLoaded, branding }),
     })],
     ['notify', sendEmail({
       to: NOTIFY_TO,

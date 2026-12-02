@@ -34,7 +34,7 @@ async function checkPassword(plain, hash) {
 
 function signToken(user) {
   return jwt.sign(
-    { uid: user.id, role: user.role, clinic_id: user.clinic_id ?? null, name: user.name },
+    { uid: user.id, role: user.role, clinic_id: user.clinic_id ?? null, name: user.name, tv: user.token_version ?? 0 },
     getSecret(),
     { expiresIn: SESSION_TTL }
   );

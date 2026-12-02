@@ -1,6 +1,6 @@
 # Deploy runbook — Zenvy Digitals Billing Platform
 
-App is deploy-ready (Pass 4 + Vercel adapter, 199 checks pass). Deploy needs only Rza's accounts.
+App is deploy-ready (Pass 7 — advanced build, tests all passing — see README.md). Deploy needs only Rza's accounts.
 
 > 2026-11-24: bootstrap-register bug fixed — POST /api/auth/register now sets the session cookie for the first (owner) account, so the first-run setup screen signs the owner in instead of 401ing on /api/auth/me (commit on main; Vercel auto-redeploys).
 
@@ -19,13 +19,16 @@ App is deploy-ready (Pass 4 + Vercel adapter, 199 checks pass). Deploy needs onl
 1. Supabase dashboard → your project → **SQL Editor** → **New query**.
 2. Open `db/all-migrations.sql` from the repo (GitHub → `db/all-migrations.sql` → Raw → copy all),
    paste the whole file into the SQL Editor → **Run**.
-   It creates all 18 tables, seeds the 5 automation rules + 7 vendor connections,
+   It creates all 23 tables, seeds the 5 automation rules + 11 vendor connections,
    adds the Paddle columns, installs the audit-log trigger, widens the user/audit
-   role checks for the 'clinic' role (Pass 5 — public trial signup), and records
-   all 6 files in `schema_migrations`. Re-running it on real Postgres is safe.
-   **If the live DB was already migrated with 001–005, run the updated file again
-   (or just the 006 block) — without 006, public trial signup fails on live
-   Postgres with a role-check error.**
+   role checks for the 'clinic' role (Pass 5 — public trial signup), adds the
+   Pass 7 tables (providers, locations, copay_payments, clinic_vendor_credentials,
+   clinic_vendor_connections), the branding columns, `users.token_version` and
+   the demo-ERA flag, and records all 14 files in `schema_migrations`.
+   Re-running it on real Postgres is safe.
+   **If the live DB was already migrated with 001–006, run the updated file again
+   (or just the 007–014 blocks) — without 007–014 the Pass 7 features 500 on
+   live Postgres (missing tables/columns).**
 3. **Verify the audit-log trigger on live Postgres** (never executed anywhere yet —
    pg-mem cannot run plpgsql; no Postgres on the build VM):
    in the SQL Editor run:
@@ -65,6 +68,17 @@ App is deploy-ready (Pass 4 + Vercel adapter, 199 checks pass). Deploy needs onl
      Vercel gives you — update it to `https://app.zenvydigitals.online` after A5)
    - `CRON_SECRET` = another long random string (different from JWT_SECRET) —
      the external daily-sweep caller sends it as the `x-cron-secret` header
+   - `CREDENTIALS_ENCRYPTION_KEY` = 64 hex characters (32 random bytes) —
+     **required before any clinic can save vendor credentials** (My Connections).
+     Generate it on any machine (never commit the output):
+     `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+     In Vercel: Settings → Environment Variables → add it for Production +
+     Preview + Development → Redeploy. Without a valid key the app still starts
+     and runs, but saving credentials answers `503 "Credential encryption is
+     not configured"` and nothing is stored — plaintext is never a fallback.
+     If the key is ever rotated or lost, all previously stored credential blobs
+     become undecryptable and every clinic must re-enter its credentials —
+     back the key up with the other production secrets.
    - Leave `RESEND_API_KEY`, `PADDLE_*`, `TWILIO_*`, `DEEPGRAM_API_KEY`,
      `GEMINI_API_KEY` empty until those accounts/keys exist (app runs without
      them; features show honest "not-configured" status). Note: without

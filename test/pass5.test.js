@@ -79,7 +79,7 @@ async function main() {
 
   // --- bootstrap (first-run) unchanged ------------------------------
   let r = await req('GET', '/health');
-  check('health answers, version pass5', r.status === 200 && r.json.version === '0.5.0-pass5' && r.json.db === 'up');
+  check('health answers, version pass7', r.status === 200 && r.json.version === '0.6.0-pass7' && r.json.db === 'up');
 
   r = await req('GET', '/api/auth/status');
   check('no users yet (bootstrap mode)', r.json.usersExist === false);

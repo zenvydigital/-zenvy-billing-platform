@@ -274,3 +274,127 @@ footer {
   .auth-split { grid-template-columns: 1fr; }
   .showcase h2 { font-size: 24px; }
 }
+
+/* ==================================================================
+   PASS 7 — DESIGN POLISH (security workstream; style.css only)
+   Loading skeletons, empty states, button/spacing/typography
+   refinements, and responsive rules. The honest "Simulation mode"
+   labelling (.pill.sim, #simBanner) is NOT restyled or hidden.
+   The coordinator wires these classes in public/app.js (see
+   NOTES-security.md §7); this file only defines how they look.
+   ================================================================== */
+
+/* ---------- Loading skeletons (replace bare "Loading…" / blank white) ---------- */
+@keyframes skel-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skel {
+  display: block;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--hover) 25%, #e8eaed 50%, var(--hover) 75%);
+  background-size: 200% 100%;
+  animation: skel-shimmer 1.2s ease-in-out infinite;
+}
+.skel-title { height: 24px; width: 42%; margin-bottom: 14px; }
+.skel-line { height: 14px; width: 100%; margin-bottom: 10px; }
+.skel-line.short { width: 62%; }
+.skel-line.xshort { width: 38%; }
+.skel-btn { height: 38px; width: 128px; border-radius: 8px; display: inline-block; }
+.skel-stat { height: 86px; border-radius: var(--radius); }
+.skel-row { height: 46px; border-radius: 8px; margin-bottom: 8px; }
+.skeleton { padding: 4px 0; }
+.skeleton .skel-statgrid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 14px; margin: 4px 0 18px;
+}
+.skeleton .skel-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) {
+  .skel { animation: none; }
+}
+
+/* ---------- Empty states (replace bare "No X yet." table rows) ---------- */
+.empty {
+  text-align: center; padding: 36px 24px 32px; color: var(--muted);
+}
+.empty-icon {
+  font-size: 34px; line-height: 1; color: var(--line);
+  display: block; margin-bottom: 12px;
+}
+.empty h3 { margin: 0 0 6px; font-size: 16px; font-weight: 500; color: var(--ink); }
+.empty p { margin: 4px auto 0; max-width: 460px; font-size: 14px; }
+.empty .btnrow { justify-content: center; margin-top: 16px; }
+/* Inline empty row inside a table (keeps the table frame, centres the message). */
+tr.empty-row td {
+  text-align: center; color: var(--muted); padding: 28px 12px;
+  font-size: 14px; background: #fff;
+}
+tr.empty-row:hover { background: #fff; }
+
+/* ---------- Button / spacing / typography refinements ---------- */
+.btn { white-space: nowrap; }
+.btn:active { transform: translateY(1px); box-shadow: none; }
+.btnrow .btn { flex: 0 0 auto; }
+.card h2 { letter-spacing: -.01em; }
+.card h2 + p, .card h2 + .muted { margin-top: 2px; }
+.card .btnrow { margin-top: 16px; }
+.card .btnrow:first-child { margin-top: 0; }
+table td, table th { overflow-wrap: anywhere; }
+td .muted, th .muted { font-size: 12px; }
+details { margin-top: 6px; }
+details summary { padding: 2px 0; }
+.stat .n { font-variant-numeric: tabular-nums; }
+.big { font-variant-numeric: tabular-nums; }
+.topbar .btn { flex: 0 0 auto; }
+select.clinicpick { flex: 1 1 auto; }
+
+/* ---------- Tables: scroll inside the card, never page overflow ---------- */
+.table-wrap {
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  margin: 12px -24px -8px; padding: 0 24px 8px;
+  scrollbar-width: thin;
+}
+.table-wrap table { min-width: 640px; }
+.table-wrap th, .table-wrap td { white-space: nowrap; }
+.table-wrap th:nth-child(1), .table-wrap td:nth-child(1) { white-space: normal; }
+
+/* ---------- Tablet (641–1100px): narrower sidebar, tighter wrap ---------- */
+@media (max-width: 1100px) and (min-width: 901px) {
+  .sidebar { width: 232px; flex-basis: 232px; }
+  main .wrap { padding: 20px 20px 40px; }
+  .statgrid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+}
+
+/* ---------- Mobile (≤640px, incl. 390px phones) ---------- */
+@media (max-width: 640px) {
+  .topbar { gap: 8px; padding: 10px 12px; }
+  .who { font-size: 12px; }
+  select.clinicpick { min-width: 0; max-width: none; width: 100%; }
+  .card { padding: 16px; border-radius: 10px; }
+  .card h2 { font-size: 18px; }
+  .big { font-size: 28px; }
+  .statgrid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat { padding: 14px; }
+  .stat .n { font-size: 22px; }
+  table { font-size: 13px; }
+  th, td { padding: 9px 8px; }
+  .table-wrap { margin: 12px -16px -8px; padding: 0 16px 8px; }
+  .table-wrap table { min-width: 560px; }
+  .btn { padding: 10px 14px; }
+  .btnrow { gap: 6px; }
+  .empty { padding: 28px 12px 24px; }
+  /* Long pills inside headings (e.g. the Claims "Simulation mode" note)
+     must wrap on narrow screens instead of clipping past the card edge. */
+  h2 .pill { white-space: normal; line-height: 1.4; }
+  .skeleton .skel-statgrid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  #toast { bottom: 12px; max-width: calc(100vw - 24px); }
+  footer { padding: 20px 12px 28px; }
+}
+/* Very small phones (≤390px): single-column stats, full-width primary actions. */
+@media (max-width: 390px) {
+  .statgrid { grid-template-columns: 1fr; }
+  .skeleton .skel-statgrid { grid-template-columns: 1fr; }
+  form.grid { grid-template-columns: 1fr; }
+  .card { padding: 14px; }
+  .skel-title { width: 64%; }
+}

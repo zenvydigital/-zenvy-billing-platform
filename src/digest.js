@@ -16,6 +16,7 @@
 
 const { daysUntil, isoDate, asJson } = require('./util');
 const { sendEmail } = require('./resend');
+const { brandingFor, poweredByLine } = require('./branding');
 
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
@@ -43,6 +44,20 @@ async function composeDigest(q, clinic) {
      ORDER BY d.appeal_deadline ASC`,
     [clinic.id, datePlus(14)]
   );
+  // Credentialing: lapsed credentials (do not bill until renewed) and
+  // credentials expiring within 30 days — same data as
+  // GET /credentials/expiring, read directly here.
+  let providers = { rows: [] };
+  try {
+    providers = await q(
+      `SELECT * FROM providers WHERE clinic_id = $1 AND expiry_date <= $2 ORDER BY expiry_date ASC`,
+      [clinic.id, datePlus(30)]
+    );
+  } catch {
+    // Providers table predates this build on an old database — the
+    // digest still goes out without the credentialing section.
+    providers = { rows: [] };
+  }
   const items = [];
   for (const a of auths.rows) {
     const left = (a.total_units || 0) - (a.units_used || 0);
@@ -66,6 +81,24 @@ async function composeDigest(q, clinic) {
       text: `Denial ${d.denial_code || ''} on claim #${d.claim_id} — appeal deadline in ${daysUntil(d.appeal_deadline)} day(s) (${isoDate(d.appeal_deadline)}).`,
     });
   }
+  for (const p of providers.rows) {
+    const left = daysUntil(p.expiry_date);
+    if (left !== null && left < 0) {
+      items.push({
+        type: 'credential-lapsed',
+        name: p.name,
+        days_left: left,
+        text: `LAPSED credential — ${p.name} (${p.role || 'provider'}) expired ${-left} day(s) ago (${isoDate(p.expiry_date)}). Do not bill under this credential until it is renewed.`,
+      });
+    } else {
+      items.push({
+        type: 'credential-expiring',
+        name: p.name,
+        days_left: left,
+        text: `Credential expiring soon — ${p.name} (${p.role || 'provider'}) expires in ${left} day(s) (${isoDate(p.expiry_date)}).`,
+      });
+    }
+  }
   return items;
 }
 
@@ -73,11 +106,17 @@ function digestHtml(clinic, items, digestDate) {
   const lines = items.length === 0
     ? '<li>Nothing expiring soon — no authorizations ending within 30 days and no appeal deadlines within 14 days.</li>'
     : items.map((i) => `<li>${i.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</li>`).join('');
-  return `<p>Hello ${clinic.name},</p>
+  const b = brandingFor(clinic);
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const accent = b.accentColor || '#1a73e8';
+  const header = `<div style="border-left:4px solid ${esc(accent)};padding-left:12px"><p style="margin:0"><strong style="color:${esc(accent)}">${esc(b.name)}</strong>${b.tagline ? ` — ${esc(b.tagline)}` : ''}</p></div>`;
+  return `${header}
+<p>Hello ${esc(b.name)},</p>
 <p>Your daily alert digest from Zenvy Digitals (${digestDate}):</p>
 <ul>${lines}</ul>
-<p>Authorizations ending within 30 days and appeal deadlines within 14 days are listed here. Manage alert settings in the platform (Settings).</p>
-<p>— Zenvy Digitals · ABA Billing, Handled Properly · billing@zenvydigitals.online</p>`;
+<p>Authorizations ending within 30 days, appeal deadlines within 14 days and provider credentials expiring within 30 days are listed here. Manage alert settings in the platform (Settings).</p>
+<p>— Zenvy Digitals · ABA Billing, Handled Properly · billing@zenvydigitals.online</p>
+<p style="color:#888;font-size:12px">${esc(poweredByLine())}</p>`;
 }
 
 /**

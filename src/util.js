@@ -13,6 +13,21 @@
 
 const ABA_CPTS = new Set(['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158']);
 
+/**
+ * Open AR — the ONE definition used everywhere (dashboard, AR aging,
+ * weekly report, locations summary, Clinic Portal, CSV AR export).
+ * A claim is open AR once it has been submitted and is still unpaid:
+ * submitted, partial or denied. Draft / ready claims are NOT open AR
+ * yet — no payer owes anything until the claim goes out; their balance
+ * is reported separately as "draft claims awaiting submission" so no
+ * dollar ever disappears. (Pass 7 reconciliation fix: the dashboard
+ * used to count drafts as Open AR while AR aging did not, so the two
+ * screens disagreed by the draft total.)
+ */
+const OPEN_AR_STATUSES = ['submitted', 'partial', 'denied'];
+/** SQL fragment for the shared definition: `status IN ('submitted', 'partial', 'denied')`. */
+const OPEN_AR_SQL = `status IN ('submitted', 'partial', 'denied')`;
+
 class ApiError extends Error {
   constructor(status, message) {
     super(message);
@@ -160,6 +175,8 @@ function toCsv(headers, rows) {
 
 module.exports = {
   ABA_CPTS,
+  OPEN_AR_STATUSES,
+  OPEN_AR_SQL,
   ApiError,
   initialsError,
   isValidCpt,

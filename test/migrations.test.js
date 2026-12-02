@@ -21,6 +21,9 @@ const EXPECTED_TABLES = [
   'sessions', 'claims', 'denials', 'payer_calls', 'payer_call_queue',
   'appeal_drafts', 'era_lines',
   'audit_log', 'automation_rules', 'automation_runs', 'alert_emails', 'connections',
+  // Pass 7: credentialing, locations, copay, vendor credentials/connections.
+  'providers', 'locations', 'copay_payments', 'clinic_vendor_credentials',
+  'clinic_vendor_connections',
 ];
 
 async function main() {
@@ -73,13 +76,14 @@ async function main() {
   const missing = EXPECTED_TABLES.filter((t) => !found.has(t));
   if (missing.length > 0) throw new Error(`missing tables: ${missing.join(', ')}`);
 
-  // Seed checks: 5 automation rules + 7 vendor connections must exist.
+  // Seed checks: 5 automation rules + 11 vendor connections must exist
+  // (7 original + 4 clearinghouses added by 010_integrations.sql).
   const rules = await pool.query('SELECT count(*)::int AS n FROM automation_rules');
   const conns = await pool.query('SELECT count(*)::int AS n FROM connections');
   if (rules.rows[0].n !== 5) throw new Error(`expected 5 automation rules, got ${rules.rows[0].n}`);
-  if (conns.rows[0].n !== 7) throw new Error(`expected 7 connections, got ${conns.rows[0].n}`);
+  if (conns.rows[0].n !== 11) throw new Error(`expected 11 connections, got ${conns.rows[0].n}`);
 
-  console.log(`[test] all ${files.length} migration(s) applied; ${EXPECTED_TABLES.length} tables present; seeds OK (5 rules, 7 connections).`);
+  console.log(`[test] all ${files.length} migration(s) applied; ${EXPECTED_TABLES.length} tables present; seeds OK (5 rules, 11 connections).`);
   await pool.end();
 }
 

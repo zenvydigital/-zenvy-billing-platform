@@ -10,7 +10,7 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil } = require('../util');
+const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 
@@ -83,6 +83,11 @@ router.patch('/:clinicId', loadClinic, requireWrite, async (req, res, next) => {
     }
     const updated = await applyMerge(query, 'clinics', req.clinic, [...GENERAL_FIELDS, ...FLAG_FIELDS], req.body);
     await audit(query, { actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    // A BAA signing is a sensitive event in its own right — record it as
+    // its own audit entry, not just as a generic "update".
+    if (req.body.baa_signed === true && req.clinic.baa_signed !== true) {
+      await audit(query, { actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'baa-signed', detail: { baa_signed: true } });
+    }
     res.json({ ok: true, clinic: cleanClinic(updated) });
   } catch (err) {
     next(err);
@@ -93,9 +98,9 @@ router.patch('/:clinicId', loadClinic, requireWrite, async (req, res, next) => {
  * Sample (is_demo) rows never block a delete: a trial clinic whose only data is the
  * auto-loaded sample set deletes cleanly, and its sample rows are purged with it.
  * Real rows are identified through the is_demo flag where the table has one
- * (patients, claims, referrals) and through their sample patient/claim otherwise
+ * (patients, claims, referrals, era_lines) and through their sample patient/claim otherwise
  * (sessions, authorizations, verifications hang off the patient; denials off the
- * claim). ERA lines are never sample data, so any ERA line blocks. */
+ * claim). Real ERA lines block a delete; demo ERA lines (is_demo) do not. */
 router.delete('/:clinicId', loadClinic, requirePlatformOwner, async (req, res, next) => {
   try {
     if (req.user.clinic_id !== null) {
@@ -114,7 +119,7 @@ router.delete('/:clinicId', loadClinic, requirePlatformOwner, async (req, res, n
     await countSql('authorizations', `SELECT count(*)::int AS n FROM authorizations WHERE clinic_id = $1 AND patient_id NOT IN (SELECT id FROM patients WHERE clinic_id = $1 AND is_demo = TRUE)`);
     await countSql('verifications', `SELECT count(*)::int AS n FROM verifications WHERE clinic_id = $1 AND patient_id NOT IN (SELECT id FROM patients WHERE clinic_id = $1 AND is_demo = TRUE)`);
     await countSql('denials', `SELECT count(*)::int AS n FROM denials WHERE clinic_id = $1 AND patient_id NOT IN (SELECT id FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AND claim_id NOT IN (SELECT id FROM claims WHERE clinic_id = $1 AND is_demo = TRUE)`);
-    await countSql('ERA lines', `SELECT count(*)::int AS n FROM era_lines WHERE clinic_id = $1`);
+    await countSql('ERA lines', `SELECT count(*)::int AS n FROM era_lines WHERE clinic_id = $1 AND is_demo IS NOT TRUE`);
     if (Object.keys(counts).length > 0) {
       const list = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ');
       throw new ApiError(409, `This clinic still holds data (${list}). Remove or move that data first — clinics with billing records cannot be deleted.`);
@@ -187,7 +192,16 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
     );
     const openAr = await q(
       `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready', 'submitted', 'partial', 'denied')`,
+         FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}`,
+      [cid]
+    );
+    // Draft / ready claims are NOT open AR (no payer owes anything until
+    // the claim goes out) — but their money must still be visible, so
+    // the dashboard reports it separately. Total billed = recovered +
+    // open AR + draft balance; nothing disappears.
+    const draft = await q(
+      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
+         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')`,
       [cid]
     );
     const openDenials = await q(
@@ -217,6 +231,8 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
         paidClaimsThisMonth: recovered[0].n,
         openAr: toMoney(openAr[0].total),
         openArClaims: openAr[0].n,
+        draftBalance: toMoney(draft[0].total),
+        draftClaims: draft[0].n,
         openDenials: openDenials[0].n,
         authsExpiring30d: expiring[0].n,
         totalClaims: Number(counts[0].claims),
@@ -235,14 +251,16 @@ router.get('/:clinicId/dashboard', loadClinic, async (req, res, next) => {
   }
 });
 
-/** AR aging: buckets by date of service + follow-up list, oldest first. */
+/** AR aging: buckets by date of service + follow-up list, oldest first.
+ *  Uses the SAME Open AR definition as the dashboard (submitted /
+ *  partial / denied) so the two screens always agree. */
 router.get('/:clinicId/ar', loadClinic, async (req, res, next) => {
   try {
     const cid = req.clinic.id;
     const { rows } = await query(
       `SELECT c.*, p.initials AS patient_initials
          FROM claims c JOIN patients p ON p.id = c.patient_id
-        WHERE c.clinic_id = $1 AND c.status IN ('submitted', 'partial', 'denied')
+        WHERE c.clinic_id = $1 AND c.${OPEN_AR_SQL}
         ORDER BY c.date_of_service ASC`,
       [cid]
     );
@@ -285,7 +303,7 @@ router.get('/:clinicId/reports/weekly', loadClinic, async (req, res, next) => {
          (SELECT COALESCE(SUM(billed_amount), 0) FROM claims WHERE clinic_id = $1) AS total_billed,
          (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')) AS total_recovered,
          (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND status = 'open') AS open_denials,
-         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready', 'submitted', 'partial', 'denied')) AS open_ar`,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar`,
       [cid]
     );
     res.json({

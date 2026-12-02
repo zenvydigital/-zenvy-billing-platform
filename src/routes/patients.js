@@ -39,10 +39,14 @@ function requireBaa(clinic) {
 
 router.get('/patients', async (req, res, next) => {
   try {
-    const { rows } = await query(
-      'SELECT * FROM patients WHERE clinic_id = $1 ORDER BY initials',
-      [req.clinic.id]
-    );
+    let sql = 'SELECT * FROM patients WHERE clinic_id = $1';
+    const params = [req.clinic.id];
+    if (req.query.location_id !== undefined && req.query.location_id !== '') {
+      sql += ' AND location_id = $2';
+      params.push(Number(req.query.location_id));
+    }
+    sql += ' ORDER BY initials';
+    const { rows } = await query(sql, params);
     res.json({ ok: true, patients: rows.map(cleanPatient) });
   } catch (err) {
     next(err);

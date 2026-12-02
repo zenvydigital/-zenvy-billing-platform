@@ -19,10 +19,19 @@
  *     public/: Terms of Service, Privacy Policy, Refund Policy)
  *   GET /api/config — public Paddle checkout config (client-side token,
  *     price ID, environment; never the server API key)
- *   /api/auth     — register / login / logout / me
+ *   /api/auth     — register / login / logout / me (+ /change-password,
+ *                     /sessions/revoke-all; login rate-limited, sessions
+ *                     revocable via token_version)
  *   /api/clinics  — clinics, flags, dashboard, AR, reports, alerts, audit
  *   /api/clinics/:clinicId/* — patients, referrals, verifications,
  *     authorizations, sessions, claims, denials, payer calls, ERA, CSV
+ *   /api/clinics/:clinicId/credentials — credentialing tracker (Pass 7)
+ *   /api/clinics/:clinicId/analytics — payer performance analytics (Pass 7)
+ *   /api/clinics/:clinicId/verifications/batch — batch eligibility (Pass 7)
+ *   /api/clinics/:clinicId/locations + /copay — multi-location + copays (Pass 7)
+ *   /api/clinics/:clinicId/branding — clinic branding / white-label (Pass 7)
+ *   /api/clinics/:clinicId/connections + /vendor-credentials — self-service
+ *     vendor connections, credentials encrypted at rest (Pass 7)
  *   /api/clinics/:clinicId/subscription — trial/active/pause/resume/cancel
  *   /api/clinics/:clinicId/alerts/send-digest + /alert-digests (Pass 3)
  *   /api/paddle/webhook — Paddle subscription events (Pass 3, raw body)
@@ -48,8 +57,13 @@ require('dotenv').config();
 const path = require('path');
 const express = require('express');
 const { ping } = require('./db');
+const { securityHeaders, loginRateLimiter } = require('./security');
 
 const app = express();
+
+// Security headers on EVERY response (CSP, X-Frame-Options DENY, HSTS,
+// nosniff, Referrer-Policy) — first, before any route.
+app.use(securityHeaders);
 
 // Paddle webhook first, with a RAW body parser — the signature is verified
 // against the exact request bytes, so the JSON parser must not run first.
@@ -63,13 +77,18 @@ app.get('/health', async (req, res) => {
   res.json({
     ok: db !== 'down',
     service: 'zenvy-billing-platform',
-    version: '0.5.0-pass5',
+    version: '0.6.0-pass7',
     db,
     time: new Date().toISOString(),
   });
 });
 
+// Login rate limit: 5 failed logins in 15 minutes → 15-minute lockout,
+// per IP AND per account. The limiter observes the response status, so
+// the auth route itself needs no change.
+app.use('/api/auth/login', loginRateLimiter);
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/auth/sessions', require('./routes/sessions'));
 app.use('/api/config', require('./routes/config'));
 app.use('/api/public', require('./routes/public'));
 app.use('/api/demo', require('./routes/demo').router);
@@ -89,6 +108,16 @@ app.use('/api/clinics/:clinicId', require('./routes/alerts'));
 app.use('/api/clinics/:clinicId', require('./routes/appeals'));
 app.use('/api/clinics/:clinicId', require('./routes/dialer'));
 app.use('/api/clinics/:clinicId', require('./routes/integrations').clinic);
+// Pass 7 — advanced features (credentialing, analytics, locations,
+// copay, batch eligibility, branding, self-service vendor connections).
+app.use('/api/clinics/:clinicId', require('./routes/credentialing'));
+app.use('/api/clinics/:clinicId', require('./routes/analytics'));
+app.use('/api/clinics/:clinicId', require('./routes/batch-eligibility'));
+app.use('/api/clinics/:clinicId/locations', require('./routes/locations'));
+app.use('/api/clinics/:clinicId/copay', require('./routes/copay'));
+app.use('/api/clinics/:clinicId/branding', require('./routes/branding'));
+app.use('/api/clinics/:clinicId/vendor-credentials', require('./routes/vendor-credentials'));
+app.use('/api/clinics/:clinicId/connections', require('./routes/clinic-connections'));
 
 // Unknown API route — plain JSON, never an HTML page.
 app.use('/api', (req, res) => {

@@ -77,7 +77,7 @@ async function main() {
 
   // --- bootstrap ------------------------------------------------------
   let r = await req('GET', '/health');
-  check('health answers, db up, version pass5', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.5.0-pass5');
+  check('health answers, db up, version pass7', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.6.0-pass7');
 
   r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('bootstrap owner created', r.status === 201);
@@ -203,8 +203,8 @@ async function main() {
 
   // --- 6. auto-appeal draft ----------------------------------------------
   r = await req('POST', `/api/clinics/${demoId}/denials/${demoDenial.id}/appeal-draft`, {});
-  check('appeal draft generated (generic template — demo denial is UHC, not Aetna)',
-    r.status === 201 && r.json.template === 'generic'
+  check('appeal draft generated (uhc-co97 template — demo denial is UHC, CO-97)',
+    r.status === 201 && r.json.template === 'uhc-co97'
     && r.json.draft.draft_text.includes('CO-97') && r.json.draft.draft_text.includes(`Claim #${deniedClaim.id}`));
   const draftId = r.json.draft.id;
   r = await req('PATCH', `/api/clinics/${demoId}/appeal-drafts/${draftId}`, { draft_text: `${r.json.draft.draft_text}\n\nEdited by the biller: session note attached.`, status: 'ready' });
@@ -297,8 +297,8 @@ async function main() {
 
   // --- 8. integrations: live refused ---------------------------------------
   r = await req('GET', '/api/integrations');
-  check('integrations page: 7 vendors, each with steps, all simulation',
-    r.status === 200 && r.json.integrations.length === 7
+  check('integrations page: 11 vendors, each with steps, all simulation',
+    r.status === 200 && r.json.integrations.length === 11
     && r.json.integrations.every((v) => Array.isArray(v.steps) && v.steps.length > 0 && v.mode === 'simulation')
     && r.json.simulation === true);
   r = await req('POST', '/api/integrations/availity/mode', { mode: 'live' });

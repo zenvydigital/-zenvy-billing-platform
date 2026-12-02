@@ -10,9 +10,11 @@
  *   - 2 authorizations (one expiring in 9 days), 3 verifications
  *   - 2 completed sessions, 4 claims (one clean, one the scrubber
  *     catches, one paid, one denied with an open appeal deadline)
- *   - 1 open denial (CO-97)
- * No ERA lines are created — ERA lines are financial records with no
- * delete path, so the demo never creates any.
+ *   - 1 open denial (CO-97), 1 sample referral, 1 demo ERA line
+ *     (posted, $240 — the record of the paid claim's payment)
+ * Real ERA lines are financial records with no delete path; demo ERA
+ * lines (is_demo) are the only exception and only the remove path
+ * below deletes them.
  *
  * One-click remove deletes the demo clinic and every record under it,
  * in dependency order. Only a Zenvy platform owner can load/remove.
@@ -126,10 +128,11 @@ router.post('/remove', async (req, res, next) => {
 // (the platform demo loader above is Zenvy-owner-only and creates a
 // separate demo clinic the trial user must never see). Same sample set —
 // 3 patients (initials only), 2 authorizations, 3 verifications,
-// 2 sessions, 4 claims, 1 open denial — all marked is_demo, so the
-// clinic's real data is never mixed with it. The clinic's BAA flag is
-// NOT touched: sample data is not real patient data, and the hard BAA
-// gate still blocks real patient entry until the BAA is recorded.
+// 2 sessions, 4 claims, 1 open denial, 1 sample referral, 1 demo ERA
+// line — all marked is_demo, so the clinic's real data is never mixed
+// with it. The clinic's BAA flag is NOT touched: sample data is not real
+// patient data, and the hard BAA gate still blocks real patient entry
+// until the BAA is recorded.
 // Remove deletes ONLY the sample rows inside this clinic.
 
 const clinicDemo = express.Router({ mergeParams: true });
@@ -185,8 +188,11 @@ clinicDemo.post('/remove', async (req, res, next) => {
       const q = (t, p) => client.query(t, p);
       // Demo rows are identified through the sample patients (verifications
       // and authorizations carry no is_demo flag) and the sample claims.
+      // Demo ERA lines (is_demo) are the only ERA rows ever deleted;
+      // real ERA lines have no delete path anywhere in the app.
       const demoPatients = `(SELECT id FROM patients WHERE clinic_id = $1 AND is_demo = TRUE)`;
       const demoClaims = `(SELECT id FROM claims WHERE clinic_id = $1 AND is_demo = TRUE)`;
+      await q(`DELETE FROM era_lines WHERE clinic_id = $1 AND is_demo = TRUE`, [cid]);
       await q(`DELETE FROM payer_calls WHERE clinic_id = $1 AND claim_id IN ${demoClaims}`, [cid]);
       await q(`DELETE FROM appeal_drafts WHERE claim_id IN ${demoClaims}`, [cid]);
       await q(`DELETE FROM denials WHERE clinic_id = $1 AND claim_id IN ${demoClaims}`, [cid]);

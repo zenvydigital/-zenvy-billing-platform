@@ -18,6 +18,7 @@
 const { query } = require('./db');
 const { ApiError } = require('./util');
 const { parseCookies, verifyToken, COOKIE_NAME } = require('./auth');
+const { checkTokenVersion } = require('./security');
 
 /** Attach req.user from the session cookie; 401 when missing/invalid. */
 async function requireAuth(req, res, next) {
@@ -30,10 +31,10 @@ async function requireAuth(req, res, next) {
     } catch {
       throw new ApiError(401, 'Your session has expired — please sign in again.');
     }
-    const { rows } = await query('SELECT id, clinic_id, name, email, role FROM users WHERE id = $1', [payload.uid]);
+    const { rows } = await query('SELECT id, clinic_id, name, email, role, token_version FROM users WHERE id = $1', [payload.uid]);
     if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
     req.user = rows[0];
-    next();
+    return checkTokenVersion(req, res, next);
   } catch (err) {
     next(err);
   }

@@ -103,12 +103,16 @@ router.patch('/verifications/:id', requireWrite, async (req, res, next) => {
 
 router.get('/authorizations', async (req, res, next) => {
   try {
-    const { rows } = await query(
-      `SELECT a.*, p.initials AS patient_initials FROM authorizations a
+    let sql = `SELECT a.*, p.initials AS patient_initials FROM authorizations a
         JOIN patients p ON p.id = a.patient_id
-       WHERE a.clinic_id = $1 ORDER BY a.end_date ASC NULLS LAST`,
-      [req.clinic.id]
-    );
+       WHERE a.clinic_id = $1`;
+    const params = [req.clinic.id];
+    if (req.query.location_id !== undefined && req.query.location_id !== '') {
+      sql += ' AND a.location_id = $2';
+      params.push(Number(req.query.location_id));
+    }
+    sql += ' ORDER BY a.end_date ASC NULLS LAST';
+    const { rows } = await query(sql, params);
     res.json({
       ok: true,
       authorizations: rows.map((a) => cleanRow({
@@ -134,12 +138,13 @@ router.post('/authorizations', requireWrite, async (req, res, next) => {
     let auth;
     try {
       const ins = await query(
-        `INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer, cpt_codes, total_units, units_used, start_date, end_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        `INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer, cpt_codes, total_units, units_used, start_date, end_date, copay_amount)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
         [
           req.clinic.id, patient.id, authNumber, req.body.payer || patient.payer || null,
           cpts.join(',') || null, toInt(req.body.total_units, 0), toInt(req.body.units_used, 0),
           req.body.start_date || null, req.body.end_date || null,
+          req.body.copay_amount !== undefined && req.body.copay_amount !== '' ? toMoney(req.body.copay_amount) : null,
         ]
       );
       auth = ins.rows[0];
@@ -166,7 +171,12 @@ router.patch('/authorizations/:id', requireWrite, async (req, res, next) => {
     if (req.body.status !== undefined && !['active', 'expiring', 'expired', 'exhausted'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be active, expiring, expired or exhausted.');
     }
-    const updated = await applyMerge(query, 'authorizations', rows[0], ['auth_number', 'payer', 'cpt_codes', 'total_units', 'units_used', 'start_date', 'end_date', 'status'], req.body);
+    if (req.body.copay_amount !== undefined && req.body.copay_amount !== '' && req.body.copay_amount !== null) {
+      const copay = toMoney(req.body.copay_amount);
+      if (!(copay >= 0)) throw new ApiError(400, 'Copay amount must be $0 or more.');
+      req.body.copay_amount = copay;
+    }
+    const updated = await applyMerge(query, 'authorizations', rows[0], ['auth_number', 'payer', 'cpt_codes', 'total_units', 'units_used', 'start_date', 'end_date', 'status', 'copay_amount'], req.body);
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, authorization: cleanRow(updated, [], ['start_date', 'end_date']) });
   } catch (err) {
@@ -299,8 +309,12 @@ router.get('/claims', async (req, res, next) => {
                 WHERE c.clinic_id = $1`;
     const params = [req.clinic.id];
     if (req.query.status) {
-      sql += ' AND c.status = $2';
       params.push(req.query.status);
+      sql += ` AND c.status = $${params.length}`;
+    }
+    if (req.query.location_id !== undefined && req.query.location_id !== '') {
+      params.push(Number(req.query.location_id));
+      sql += ` AND c.location_id = $${params.length}`;
     }
     sql += ' ORDER BY c.date_of_service DESC';
     const { rows } = await query(sql, params);

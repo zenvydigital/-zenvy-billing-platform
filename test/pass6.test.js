@@ -75,7 +75,7 @@ async function main() {
 
   // --- health unchanged ------------------------------------------------
   let r = await req('GET', '/health');
-  check('health answers, db up, version pass5', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.5.0-pass5');
+  check('health answers, db up, version pass7', r.status === 200 && r.json.ok && r.json.db === 'up' && r.json.version === '0.6.0-pass7');
 
   // --- /api/config: no token yet ---------------------------------------
   delete process.env.PADDLE_CLIENT_TOKEN;

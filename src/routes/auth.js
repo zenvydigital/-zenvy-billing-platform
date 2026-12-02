@@ -141,9 +141,55 @@ router.post('/login', async (req, res, next) => {
   }
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res, next) => {
+  // Audit the logout when a valid session exists; a stale or expired
+  // session still clears the cookie — signing out must never fail on
+  // a dead session (the frontend signs out locally after this call).
+  try {
+    await new Promise((resolve, reject) => {
+      requireAuth(req, res, (err) => (err ? reject(err) : resolve()));
+    });
+    await audit(query, {
+      actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
+      entityId: req.user.id, action: 'logout', detail: {},
+    });
+  } catch { /* no valid session — nothing to audit */ }
   clearSessionCookie(res);
   res.json({ ok: true });
+});
+
+/**
+ * Change your own password. Verifies the current password, requires a
+ * new one (8+ characters, different from the current), then signs the
+ * user out everywhere else (token_version bump) and re-issues a fresh
+ * session cookie for this device only, so the caller stays signed in
+ * here and nowhere else.
+ */
+router.post('/change-password', requireAuth, async (req, res, next) => {
+  try {
+    const currentPassword = String(req.body.currentPassword || '');
+    const newPassword = String(req.body.newPassword || '');
+    if (newPassword.length < 8) throw new ApiError(400, 'New password must be at least 8 characters.');
+    if (newPassword === currentPassword) throw new ApiError(400, 'New password must be different from the current one.');
+    const { rows } = await query('SELECT * FROM users WHERE id = $1', [req.user.id]);
+    if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
+    const user = rows[0];
+    const ok = await checkPassword(currentPassword, user.password_hash);
+    if (!ok) throw new ApiError(401, 'Current password is incorrect.');
+    const hash = await hashPassword(newPassword);
+    const updated = await query(
+      'UPDATE users SET password_hash = $1, token_version = token_version + 1 WHERE id = $2 RETURNING id, clinic_id, name, email, role, token_version',
+      [hash, user.id]
+    );
+    await audit(query, {
+      actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
+      entityId: req.user.id, action: 'password-change', detail: {},
+    });
+    setSessionCookie(res, signToken(updated.rows[0]));
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get('/me', requireAuth, (req, res) => {

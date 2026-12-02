@@ -20,7 +20,7 @@
 const express = require('express');
 const { query } = require('../db');
 const {
-  ApiError, initialsError, isValidCpt, toMoney, toInt, isoDate, toCsv,
+  ApiError, initialsError, isValidCpt, toMoney, toInt, isoDate, toCsv, OPEN_AR_SQL,
 } = require('../util');
 const { requireAuth, requireWrite, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
@@ -291,6 +291,14 @@ router.get('/export/:type', async (req, res, next) => {
   try {
     const type = req.params.type;
     const cid = req.clinic.id;
+    // Export includes patient rows (initials + member IDs) — warn the
+    // user and record it. Handle the file as confidential: do not email
+    // it or store it outside the clinic's own systems.
+    await audit(query, {
+      actor: req.user, clinicId: req.clinic.id, entity: 'export',
+      entityId: null, action: 'export',
+      detail: { type, warning: 'This export includes patient rows (initials and member IDs). Handle it as confidential — do not email it or store it outside the clinic’s own systems.' },
+    });
     let headers;
     let rows;
     if (type === 'patients' || type === 'roster') {
@@ -326,7 +334,7 @@ router.get('/export/:type', async (req, res, next) => {
         `SELECT p.initials AS patient_initials, c.date_of_service, c.cpt_code, c.billed_amount, c.paid_amount,
                 (c.billed_amount - c.paid_amount) AS balance, c.status
            FROM claims c JOIN patients p ON p.id = c.patient_id
-          WHERE c.clinic_id = $1 AND c.status IN ('submitted', 'partial', 'denied') ORDER BY c.date_of_service ASC`,
+          WHERE c.clinic_id = $1 AND c.${OPEN_AR_SQL} ORDER BY c.date_of_service ASC`,
         [cid]
       )).rows.map((r) => ({ ...r, date_of_service: isoDate(r.date_of_service) }));
     } else {

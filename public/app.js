@@ -6,12 +6,15 @@ const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache
 
 const TABS = [
   ['dashboard', 'Dashboard'], ['patients', 'Patients'], ['referrals', 'Referrals'],
-  ['verifications', 'Eligibility'], ['authorizations', 'Authorizations'],
+  ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
+  ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
   ['sessions', 'Sessions'], ['claims', 'Claims'], ['denials', 'Denials'],
-  ['appeals', 'Appeals'], ['calls', 'Payer Calls'], ['era', 'ERA / Payments'], ['ar', 'AR & Reports'],
+  ['appeals', 'Appeals'], ['calls', 'Payer Calls'], ['era', 'ERA / Payments'],
+  ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['analytics', 'Analytics'],
+  ['copay', 'Copays'], ['locations', 'Locations'],
   ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
   ['subscribe', 'Subscribe'], ['automation', 'Automation'], ['costs', 'Costs & Model'],
-  ['integrations', 'Integrations'], ['portal', 'Clinic Portal'],
+  ['integrations', 'Integrations'], ['connections', 'My Connections'], ['portal', 'Clinic Portal'],
 ];
 
 const CPTS = ['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158'];
@@ -83,9 +86,12 @@ function readFileAsText(file) {
 function pillFor(status) {
   const map = {
     eligible: 'ok', paid: 'ok', passed: 'ok', active: 'ok', matched: 'ok', posted: 'ok',
+    valid: 'ok', connected: 'ok',
     pending: 'warn', ready: 'warn', submitted: 'warn', partial: 'warn', appealing: 'warn',
+    expiring: 'warn', not_connected: 'warn',
     denied: 'bad', failed: 'bad', ineligible: 'bad', unmatched: 'bad', open: 'bad',
-    expired: 'bad', exhausted: 'bad', draft: '', scheduled: '', new: '',
+    expired: 'bad', exhausted: 'bad', lapsed: 'bad', error: 'bad',
+    draft: '', scheduled: '', new: '',
   };
   return `<span class="pill ${map[status] || ''}">${esc(status)}</span>`;
 }
@@ -215,14 +221,28 @@ async function showApp() {
   sel.innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
   state.clinicId = state.user.clinic_id || (clinics[0] && clinics[0].id);
   if (state.clinicId) sel.value = String(state.clinicId);
-  sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; renderTab(); };
+  sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; applyBranding(); renderTab(); };
+  await applyBranding();
   renderTabs();
   renderTab();
 }
 
+/** Load this clinic's branding (name, logo, tagline, accent colour) and
+ *  apply the accent as the --clinic-accent CSS variable. Cosmetic only —
+ *  a failed fetch never blocks the app. */
+async function applyBranding() {
+  state.branding = null;
+  if (!state.clinicId) return;
+  try {
+    const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
+    state.branding = branding;
+    document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
+  } catch { /* branding is cosmetic — keep the default accent */ }
+}
+
 function visibleTabs() {
   return TABS.filter(([k]) => {
-    if (k === 'automation' || k === 'costs') return isZenvyOwner();
+    if (k === 'costs') return isZenvyOwner();
     if (k === 'subscribe') return isClinicOwner();
     if (k === 'portal') return state.user.clinic_id !== null;
     return true;
@@ -242,7 +262,7 @@ async function renderTab() {
     // need no clinic selected. Settings still works so the first clinic
     // can be created or the demo data loaded.
     if (['automation', 'costs'].includes(state.tab) && isZenvyOwner()) {
-      el.innerHTML = '<div class="card"><p>Loading…</p></div>';
+      el.innerHTML = skeletonHtml();
       try {
         const fn = TAB_RENDER[state.tab];
         el.innerHTML = await fn();
@@ -258,13 +278,33 @@ async function renderTab() {
     el.innerHTML = '<div class="card"><h2>No clinic selected</h2><p>Create a clinic or load the demo data from Settings.</p></div>';
     return;
   }
-  el.innerHTML = '<div class="card"><p>Loading…</p></div>';
+  el.innerHTML = skeletonHtml();
   try {
     const fn = TAB_RENDER[state.tab] || renderDashboard;
     el.innerHTML = await fn();
   } catch (e) {
     el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
   }
+}
+
+/** Loading skeleton (Pass 7 design polish) — shown while a tab fetches,
+ *  so the first paint never sits on a blank white card or bare "Loading…". */
+function skeletonHtml() {
+  if (state.tab === 'dashboard' || state.tab === 'ar' || state.tab === 'portal') {
+    return `<div class="card skeleton" aria-busy="true">
+      <span class="skel skel-title"></span>
+      <div class="skel-statgrid"><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span></div>
+      <span class="skel skel-line"></span>
+    </div>`;
+  }
+  return `<div class="card skeleton" aria-busy="true">
+    <span class="skel skel-title"></span>
+    <span class="skel skel-line"></span>
+    <span class="skel skel-line short"></span>
+    <span class="skel skel-row"></span>
+    <span class="skel skel-row"></span>
+    <span class="skel skel-row"></span>
+  </div>`;
 }
 
 function clinic() { return state.clinics.find((c) => c.id === state.clinicId); }
@@ -293,12 +333,14 @@ function claimOptions(selected) {
 // --------------------------------------------------------------- dashboard
 
 async function renderDashboard() {
-  const [dash, alerts] = await Promise.all([
+  const [dash, alerts, creds] = await Promise.all([
     get(`/api/clinics/${cid()}/dashboard`),
     get(`/api/clinics/${cid()}/alerts`),
+    get(`/api/clinics/${cid()}/credentials/expiring`).catch(() => null),
   ]);
   const d = dash.dashboard;
   const c = clinic();
+  const b = state.branding;
   const trialDaysLeft = c.subscription_status === 'trial' && c.trial_ends_at
     ? Math.max(0, Math.round((new Date(c.trial_ends_at + 'T00:00:00Z').getTime() - new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime()) / 86400000))
     : null;
@@ -331,25 +373,30 @@ async function renderDashboard() {
       ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
     </div>` : ''}
   </div>` : ''}
-  <div class="card">
-    <h2>${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</h2>
+  <div class="card"${b && b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
+    <h2>${b && b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</h2>
+    ${b && b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
     <p>${esc(c.city || '')} ${esc(c.state || '')} · BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Payer calls: ${c.payer_calls_opt_in ? 'opted in' : 'off'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'}</p>
     <div class="statgrid">
-      <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claims paid)</div></div>
-      <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claims)</div></div>
+      <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month (${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid)</div></div>
+      <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'})</div></div>
+      <div class="stat"><div class="n">${money(d.draftBalance || 0)}</div><div class="l">Draft claims awaiting submission (${d.draftClaims || 0} claim${(d.draftClaims || 0) === 1 ? '' : 's'})</div></div>
       <div class="stat"><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
       <div class="stat"><div class="n">${d.authsExpiring30d}</div><div class="l">Authorizations expiring in 30 days</div></div>
       <div class="stat"><div class="n">${d.totalClaims}</div><div class="l">Total claims</div></div>
       <div class="stat"><div class="n">${d.queuedCalls}</div><div class="l">Payer calls queued</div></div>
     </div>
+    <p class="muted">Open AR counts submitted, partial and denied claims only — draft claims are not owed by any payer yet, so their balance is listed separately above. ERA “collected” and “recovered” come from the same paid claims, so the figures agree.</p>
   </div>
   <div class="card">
     <h2>Needs attention</h2>
-    ${alerts.alerts.authExpiries.length === 0 && alerts.alerts.appealDeadlines.length === 0
+    ${alerts.alerts.authExpiries.length === 0 && alerts.alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
       ${alerts.alerts.authExpiries.map((a) => `<p>⚠ Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)}) ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</p>`).join('')}
-      ${alerts.alerts.appealDeadlines.map((x) => `<p>⚠ Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</p>`).join('')}`}
+      ${alerts.alerts.appealDeadlines.map((x) => `<p>⚠ Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</p>`).join('')}
+      ${creds && creds.summary.lapsed > 0 ? `<p>⛔ <strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</p>` : ''}
+      ${creds && creds.summary.within_30 > 0 ? `<p>⚠ ${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</p>` : ''}`}
   </div>`;
 }
 
@@ -430,7 +477,7 @@ async function renderVerifications() {
     <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th></tr></thead>
     <tbody>${verifications.map((v) => `<tr>
       <td><strong>${esc(v.patient_initials)}</strong></td><td>${esc(v.payer)}</td><td>${pillFor(v.status)}</td>
-      <td>${esc(v.coverage_start || '')} → ${esc(v.coverage_end || '')}</td><td>${esc(v.notes)}</td>
+      <td>${v.coverage_start || v.coverage_end ? `${esc(v.coverage_start || '—')} → ${esc(v.coverage_end || '—')}` : '<span class="muted">not returned</span>'}</td><td>${esc(v.notes)}</td>
     </tr>`).join('') || '<tr><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
   </div>`;
 }
@@ -452,20 +499,22 @@ async function renderAuthorizations() {
       <label>CPT codes (comma separated)<input name="cpt_codes" placeholder="97153,97155"></label>
       <label>Total units<input name="total_units" type="number" min="0" value="0"></label>
       <label>Units used<input name="units_used" type="number" min="0" value="0"></label>
+      <label>Copay per visit ($)<input name="copay_amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
       <label>Start date<input name="start_date" type="date"></label>
       <label>End date<input name="end_date" type="date"></label>
       <button class="btn" type="submit">Add authorization</button>
     </form>` : ''}
-    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Ends</th><th>Status</th><th></th></tr></thead>
+    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
     <tbody>${authorizations.map((a) => `<tr>
       <td><strong>${esc(a.auth_number)}</strong></td><td>${esc(a.patient_initials)}</td>
       <td>${esc(a.cpt_codes)}</td><td>${a.units_remaining} / ${a.total_units}</td>
+      <td>${a.copay_amount !== null && a.copay_amount !== undefined ? money(a.copay_amount) : '<span class="muted">—</span>'}</td>
       <td>${esc(a.end_date || '')} ${a.days_left !== null && a.days_left <= 30 ? `<span class="pill warn">${a.days_left}d left</span>` : ''}</td>
       <td>${pillFor(a.status)}</td>
       <td>${canWrite() ? `
         <button class="btn ghost small" data-action="use-units" data-id="${a.id}" data-used="${a.units_used}">Log units used</button>
         <button class="btn danger small" data-action="delete-auth" data-id="${a.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr><td colspan="7">No authorizations yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -531,7 +580,17 @@ async function renderClaims() {
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
       <td>${pillFor(c.status)}</td>
-      <td>${pillFor(c.scrub_status)}${c.scrub_errors && c.scrub_errors.length ? `<details><summary>${c.scrub_errors.length} issue(s)</summary><ul class="errlist">${c.scrub_errors.map((e) => `<li><strong>${esc(e.severity)}:</strong> ${esc(e.message)}</li>`).join('')}</ul></details>` : ''}</td>
+      <td>${pillFor(c.scrub_status)}${(() => {
+        const errs = (c.scrub_errors || []).filter((e) => e.severity === 'error');
+        const warns = (c.scrub_errors || []).filter((e) => e.severity === 'warning');
+        if (c.scrub_status === 'passed' && warns.length) {
+          return `<div><span class="pill warn">passed with warnings</span><details><summary>${warns.length} warning${warns.length === 1 ? '' : 's'}</summary><ul class="errlist">${warns.map((e) => `<li>${esc(e.message)}</li>`).join('')}</ul></details></div>`;
+        }
+        if (errs.length || warns.length) {
+          return `<details><summary>${(c.scrub_errors || []).length} issue${(c.scrub_errors || []).length === 1 ? '' : 's'}</summary><ul class="errlist">${(c.scrub_errors || []).map((e) => `<li><strong>${esc(e.severity)}:</strong> ${esc(e.message)}</li>`).join('')}</ul></details>`;
+        }
+        return '';
+      })()}</td>
       <td>${c.risk_score !== null && c.risk_score !== undefined
         ? `<strong>${c.risk_score}</strong> ${pillFor(c.risk_score >= 50 ? 'failed' : c.risk_score >= 25 ? 'pending' : 'passed')}${c.risk_factors && c.risk_factors.length ? `<details><summary>${c.risk_factors.length} factor(s)</summary><ul class="errlist">${c.risk_factors.map((f) => `<li><strong>+${f.points}:</strong> ${esc(f.message)}</li>`).join('')}</ul></details>` : ''}`
         : '<span class="muted">not scored</span>'}</td>
@@ -764,6 +823,7 @@ async function renderImport() {
         `<a class="btn ghost" href="/api/clinics/${cid()}/templates/${t}">${t} template</a>`).join('')}
     </div>
     <h3>Export</h3>
+    <p class="muted">This export includes patient rows (initials and member IDs). Handle it as confidential — do not email it or store it outside the clinic’s own systems. Every export is recorded in the Audit Log.</p>
     <div class="btnrow">
       ${['patients', 'referrals', 'authorizations', 'claims', 'sessions', 'ar'].map((t) =>
         `<a class="btn ghost" href="/api/clinics/${cid()}/export/${t}">Export ${t}</a>`).join('')}
@@ -794,6 +854,7 @@ async function renderSettings() {
   const c = clinic();
   const users = isClinicOwner() ? (await get(`/api/clinics/${cid()}/users`)).users : [];
   const digests = isClinicOwner() ? (await get(`/api/clinics/${cid()}/alert-digests?limit=10`)).digests : [];
+  const brandingSection = await renderBranding();
   return `
   <div class="card">
     <h2>Clinic settings</h2>
@@ -816,6 +877,17 @@ async function renderSettings() {
     <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)} · Trial ends: ${esc(c.trial_ends_at || '—')}</p>
     <div class="btnrow"><button class="btn ghost" data-action="goto-subscribe">Manage subscription</button></div>
   </div>` : ''}
+  ${brandingSection}
+  <div class="card">
+    <h2>Security</h2>
+    <p>Sign out everywhere ends your sessions on every device — use it if you think someone else has your password. Changing your password signs you out everywhere else too.</p>
+    <div class="btnrow"><button class="btn ghost" data-action="sign-out-everywhere">Sign out everywhere</button></div>
+    <form class="grid" data-form="change-password">
+      <label>Current password<input name="currentPassword" type="password" required></label>
+      <label>New password (8+ characters)<input name="newPassword" type="password" minlength="8" required></label>
+      <button class="btn" type="submit">Change password</button>
+    </form>
+  </div>
   ${isClinicOwner() ? `
   <div class="card">
     <h2>Email alert digests</h2>
@@ -938,13 +1010,14 @@ async function renderSubscribe() {
     get('/api/config'),
   ]);
   const statusPill = { none: '', trial: 'warn', active: 'ok', paused: 'warn', cancelled: 'bad' }[s.status] || '';
+  const checkoutReady = cfg.paddle.configured && cfg.paddle.clientToken;
   const actions = [];
   if (s.status === 'none' || s.status === 'cancelled') {
     actions.push(`<button class="btn" data-action="sub-trial">Start 7-day free trial (no card)</button>`);
-    actions.push(`<button class="btn ghost" data-action="sub-activate">Subscribe now — $500/month</button>`);
+    if (checkoutReady) actions.push(`<button class="btn ghost" data-action="sub-activate">Subscribe now — $500/month</button>`);
   }
   if (s.status === 'trial') {
-    actions.push(`<button class="btn" data-action="sub-activate">Activate — $500/month</button>`);
+    if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Activate — $500/month</button>`);
     actions.push(`<button class="btn ghost" data-action="sub-pause">Pause trial</button>`);
     actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel</button>`);
   }
@@ -962,7 +1035,7 @@ async function renderSubscribe() {
     <p>${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong> · <strong>$${s.priceMonthly}/month</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</p>
     <p>${cfg.paddle.configured
       ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
-      : '<strong>Online checkout is being set up</strong> — to activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
+      : '<strong>Online checkout is being set up</strong> — the Activate button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
     <div class="btnrow">${actions.join('')}</div>
   </div>
   <div class="card">
@@ -991,6 +1064,38 @@ async function renderSubscribe() {
 // ------------------------------------------------------------ automation
 
 async function renderAutomation() {
+  // Clinic users see THEIR clinic's automation status (what runs for
+  // them); the platform-level rules and Run-now stay Zenvy-owner only.
+  if (!isZenvyOwner()) {
+    const c = clinic();
+    const [alerts, digests] = await Promise.all([
+      get(`/api/clinics/${cid()}/alerts`),
+      get(`/api/clinics/${cid()}/alert-digests?limit=5`).catch(() => ({ digests: [] })),
+    ]);
+    const auths = alerts.alerts.authExpiries;
+    const deadlines = alerts.alerts.appealDeadlines;
+    return `
+  <div class="card">
+    <h2>Automation — ${esc(c.name)}</h2>
+    <p>These checks run for your clinic every morning in the daily sweep. Rules and manual runs are managed by Zenvy — this page shows what is watching out for you.</p>
+    <table><thead><tr><th>Automation</th><th>Status</th><th>What it does for you</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Authorization expiry alerts</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>Warns 30 / 14 / 7 days before an authorization ends. ${auths.length ? `<strong>${auths.length} authorization${auths.length === 1 ? '' : 's'} expiring within 30 days.</strong>` : 'Nothing expiring within 30 days.'}</td></tr>
+      <tr><td><strong>Appeal deadline alerts</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>Warns when a denial's appeal deadline is within 14 days. ${deadlines.length ? `<strong>${deadlines.length} deadline${deadlines.length === 1 ? '' : 's'} coming up.</strong>` : 'No deadlines within 14 days.'}</td></tr>
+      <tr><td><strong>Daily email digest</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>One email a day (when there is something to report) to ${esc(c.alert_email || 'your alert email')}. ${c.alerts_enabled ? '' : '<strong>Alerts are off for this clinic — turn them on in Settings.</strong>'}</td></tr>
+      <tr><td><strong>Claim scrubber</strong></td><td>${pillFor('active')}</td><td>Every claim is scrubbed automatically before it can be submitted — a failed scrub blocks the submit.</td></tr>
+      <tr><td><strong>Payer calls (Sara)</strong></td><td>${pillFor(c.payer_calls_opt_in ? 'active' : 'draft')}</td><td>${c.payer_calls_opt_in ? 'Opted in — queued claims can be called.' : 'Opted out — nothing calls a payer unless you turn it on in Payer Calls.'}</td></tr>
+    </tbody></table>
+  </div>
+  <div class="card">
+    <h2>Recent digests</h2>
+    <table><thead><tr><th>Date</th><th>Items</th><th>Status</th></tr></thead>
+    <tbody>${(digests.digests || []).map((d) => `<tr>
+      <td>${esc(d.digest_date)}</td><td>${d.itemCount}</td><td>${pillFor(d.status === 'sent' ? 'passed' : d.status === 'failed' ? 'failed' : 'pending')}</td>
+    </tr>`).join('') || '<tr><td colspan="3">No digests yet.</td></tr>'}</tbody></table>
+    ${isClinicOwner() ? `<div class="btnrow"><button class="btn ghost" data-action="send-digest">Send today's digest now</button></div>` : ''}
+  </div>`;
+  }
   const [{ rules }, { runs }] = await Promise.all([
     get('/api/automation/rules'),
     get('/api/automation/runs?limit=20'),
@@ -1044,7 +1149,7 @@ async function renderCosts() {
 
 async function renderIntegrations() {
   await loadCache();
-  const [{ integrations, simulation, note }, batches] = await Promise.all([
+  const [{ integrations, simulation, note, split, bridge }, batches] = await Promise.all([
     get('/api/integrations'),
     get(`/api/clinics/${cid()}/edi/batches`),
   ]);
@@ -1052,10 +1157,16 @@ async function renderIntegrations() {
   <div class="card">
     <h2>Integrations <span class="pill sim">Simulation mode — no live vendor connection yet</span></h2>
     <p>${esc(note)}</p>
-    <table><thead><tr><th>Vendor</th><th>What it does</th><th>EDI</th><th>Mode</th><th>Authorization steps (clinic must complete)</th><th></th></tr></thead>
+    <p><strong>What syncs where:</strong> sessions, attendance, authorizations and the client roster flow in from your EHR; claim status, payments, denials and AR flow back out. For clearinghouses the flows are the EDI transactions (837 claims out; 276/277 status and 835 ERA in).</p>
+    <p>${esc(split)}</p>
+    <p><strong>Until a live connection exists, the working path is file upload:</strong> ${esc(bridge)} <a href="#" data-action="goto-tab" data-tab="import">Import / Export</a> handles ERA files, aging reports and CSVs.</p>
+    <p>Connect your own systems yourself on the <a href="#" data-action="goto-tab" data-tab="connections">My Connections</a> page — no waiting on Zenvy, about 5 minutes per system.</p>
+    <table><thead><tr><th>Vendor</th><th>What it does</th><th>EDI</th><th>Syncs in →</th><th>Syncs out ←</th><th>Mode</th><th>Authorization steps (clinic must complete)</th><th></th></tr></thead>
     <tbody>${integrations.map((v) => `<tr>
       <td><strong>${esc(v.label)}</strong><br><span class="muted">${esc(v.kind)}</span></td>
       <td>${esc(v.what)}</td><td>${esc(v.edi)}</td>
+      <td><ul>${(v.syncIn || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></td>
+      <td><ul>${(v.syncOut || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></td>
       <td>${pillFor(v.mode === 'live' ? 'passed' : v.mode === 'simulation' ? 'pending' : 'draft')}<br><span class="muted">${esc(v.mode)}</span></td>
       <td><ol>${v.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></td>
       <td>${isZenvyOwner() ? `
@@ -1087,9 +1198,11 @@ async function renderIntegrations() {
 async function renderPortal() {
   const { portal } = await get('/api/portal');
   const d = portal.dashboard;
+  const b = portal.branding || {};
   return `
-  <div class="card">
-    <h2>${esc(portal.clinic.name)} — Clinic Portal</h2>
+  <div class="card"${b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
+    <h2>${b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(portal.clinic.name)} — Clinic Portal</h2>
+    ${b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
     <p>Your clinic’s billing at a glance. This view shows only your clinic’s data — nothing from any other clinic.</p>
     <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(portal.subscription.trialEndsAt)}` : ''}</p>
     <div class="statgrid">
@@ -1123,18 +1236,28 @@ async function renderPortal() {
       ? '<p>Nothing expiring soon.</p>'
       : `${portal.alerts.authExpiries.map((x) => `<p>⚠ Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</p>`).join('')}
          ${portal.alerts.appealDeadlines.map((x) => `<p>⚠ Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</p>`).join('')}`}
-  </div>`;
+  </div>
+  <p class="muted" style="text-align:center">${esc(portal.poweredBy || 'Powered by Zenvy Digitals')}</p>`;
 }
 
 const TAB_RENDER = {
   dashboard: renderDashboard, patients: renderPatients, referrals: renderReferrals,
-  verifications: renderVerifications, authorizations: renderAuthorizations,
+  verifications: renderVerifications,
+  // Fragment renderers live in /screens/*.js, loaded AFTER app.js — so
+  // their references must resolve at CALL time, not at this map's eval
+  // time (a bare reference here throws ReferenceError and kills the app).
+  'batch-eligibility': (...a) => renderBatchEligibility(...a),
+  credentialing: (...a) => renderCredentialing(...a),
+  authorizations: renderAuthorizations,
   sessions: renderSessions, claims: renderClaims, denials: renderDenials,
   appeals: renderAppeals,
-  calls: renderCalls, era: renderEra, ar: renderAr, import: renderImport,
+  calls: renderCalls, era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
+  analytics: (...a) => renderAnalytics(...a),
+  copay: (...a) => renderCopay(...a), locations: (...a) => renderLocations(...a),
+  import: renderImport,
   audit: renderAudit, settings: renderSettings,
   subscribe: renderSubscribe, automation: renderAutomation, costs: renderCosts,
-  integrations: renderIntegrations, portal: renderPortal,
+  integrations: renderIntegrations, connections: (...a) => renderClinicConnections(...a), portal: renderPortal,
 };
 
 /** Settings view when no clinic exists yet (first clinic / demo data). */
@@ -1176,6 +1299,10 @@ document.addEventListener('submit', async (e) => {
   if (!form.dataset || !form.dataset.form) return;
   e.preventDefault();
   const kind = form.dataset.form;
+  // Forms owned by screen fragments (branding, credentialing) wire
+  // themselves on #tabContent — the global handler must not re-render
+  // over them (it would close the inline editor they just opened).
+  if (kind === 'branding' || kind === 'add-credential' || kind === 'edit-credential') return;
   try {
     const data = formData(form);
     if (kind === 'setup') {
@@ -1275,6 +1402,72 @@ document.addEventListener('submit', async (e) => {
       const r = await post(`/api/clinics/${cid()}/era/import`, { rows });
       $('#eraPreview').innerHTML = `<p><strong>Imported ${r.summary.total} ERA line(s):</strong> ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.</p>`;
       toast(`ERA imported: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
+    } else if (kind === 'era-auto-import') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const rows = parseCsv(await readFileAsText(file));
+      const r = await post(`/api/clinics/${cid()}/era/import`, { rows, auto_post: !!data.auto_post });
+      const box = $('#eraAutoResult');
+      if (box) box.innerHTML = `<p><strong>Imported ${r.summary.total} ERA line(s):</strong> ${r.summary.matched} matched (${Math.round(r.summary.matchRate * 100)}% match rate), ${r.summary.autoPosted} auto-posted, ${r.summary.unmatched} unmatched.</p>`;
+      toast(`ERA imported: ${r.summary.matched} matched, ${r.summary.autoPosted} auto-posted.`);
+    } else if (kind === 'batch-eligibility') {
+      // NOTE: app.js formData() collapses same-name checkboxes, so read
+      // the checked boxes directly instead of using `data`.
+      const patientIds = [...form.querySelectorAll('input[name="patient_ids"]:checked')].map((cb) => Number(cb.value));
+      const r = await post(`/api/clinics/${cid()}/verifications/batch`, { patient_ids: patientIds });
+      toast(`Batch verification started: ${r.summary.created} created, ${r.summary.skipped} already pending.`);
+    } else if (kind === 'record-verification-result') {
+      if (data.coverage_start && data.coverage_end && data.coverage_end < data.coverage_start) {
+        toast('Coverage end cannot be before coverage start.', true);
+        return;
+      }
+      const body = { coverage_start: data.coverage_start || null, coverage_end: data.coverage_end || null, notes: data.notes || null };
+      if (data.result === 'eligible') body.status = 'eligible';
+      else if (data.result === 'not_eligible') body.status = 'ineligible';
+      else if (data.result === 'needs_info') { body.status = 'pending'; body.notes = `Needs info — ${data.notes || 'waiting on the payer.'}`; }
+      await patch(`/api/clinics/${cid()}/verifications/${data.verification_id}`, body);
+      toast('Verification result recorded.');
+    } else if (kind === 'add-location') {
+      await post(`/api/clinics/${cid()}/locations`, { name: data.name, city: data.city, state: data.state, timezone: data.timezone });
+      toast('Location added.');
+    } else if (kind === 'edit-location') {
+      const body = {};
+      for (const f of ['name', 'city', 'state', 'timezone']) if (data[f]) body[f] = data[f];
+      if (data.is_primary) body.is_primary = true;
+      await patch(`/api/clinics/${cid()}/locations/${data.location_id}`, body);
+      toast('Location updated.');
+    } else if (kind === 'record-copay-payment') {
+      const body = {
+        patient_id: Number(data.patient_id), amount: Number(data.amount),
+        method: data.method || 'phone', paid_at: data.paid_at || undefined, notes: data.notes || undefined,
+      };
+      if (data.claim_id) body.claim_id = Number(data.claim_id);
+      await post(`/api/clinics/${cid()}/copay/payments`, body);
+      toast('Copay payment recorded.');
+    } else if (kind === 'assign-location') {
+      const body = { location_id: data.location_id ? Number(data.location_id) : null };
+      if (data.patient_id) { body.entity = 'patient'; body.id = Number(data.patient_id); }
+      else if (data.claim_id) { body.entity = 'claim'; body.id = Number(data.claim_id); }
+      else if (data.authorization_id) { body.entity = 'authorization'; body.id = Number(data.authorization_id); }
+      else { toast('Choose a patient, claim or authorization to assign.', true); return; }
+      await post(`/api/clinics/${cid()}/locations/assign`, body);
+      toast('Location assigned.');
+    } else if (kind === 'conn-credentials') {
+      const vendor = form.dataset.vendor;
+      const fields = {};
+      for (const el of new FormData(form).entries()) fields[el[0]] = el[1];
+      await post(`/api/clinics/${cid()}/connections/${vendor}/credentials`, { fields });
+      toast('Credentials saved (encrypted). Test the connection next.');
+    } else if (kind === 'conn-sync') {
+      const vendor = form.dataset.vendor;
+      const body = {};
+      for (const f of ['sync_enabled', 'sync_sessions', 'sync_authorizations', 'sync_claims', 'sync_era']) {
+        if (data[f] !== undefined) body[f] = !!data[f];
+      }
+      await patch(`/api/clinics/${cid()}/connections/${vendor}`, body);
+      toast('Sync settings saved.');
+    } else if (kind === 'change-password') {
+      await post('/api/auth/change-password', { currentPassword: data.currentPassword, newPassword: data.newPassword });
+      toast('Password changed — you are signed out everywhere else.');
     } else if (kind === 'csv-import') {
       const file = form.querySelector('input[type="file"]').files[0];
       const rows = parseCsv(await readFileAsText(file));
@@ -1319,9 +1512,45 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
+  // Actions owned by screen fragments (credentialing, branding) wire
+  // themselves on #tabContent — the global handler must not re-render
+  // over them (it would close the inline editor they just opened).
+  if (action.startsWith('cred-') || action.startsWith('brand-')) return;
   const id = btn.dataset.id;
   try {
-    if (action === 'delete-patient') {
+    if (action === 'goto-tab') {
+      state.tab = btn.dataset.tab;
+      state.cache = {};
+      renderTab();
+      return;
+    } else if (action === 'set-primary-location') {
+      await patch(`/api/clinics/${cid()}/locations/${id}`, { is_primary: true });
+      toast('Primary location updated.');
+    } else if (action === 'delete-location') {
+      if (!confirm('Deleting a location unlinks its patients, claims and authorizations back to the main location — nothing is deleted with it.')) return;
+      await del(`/api/clinics/${cid()}/locations/${id}`);
+      toast('Location deleted.');
+    } else if (action === 'conn-test') {
+      const r = await post(`/api/clinics/${cid()}/connections/${id}/test`, {});
+      toast(r.reason || (r.testResult === 'passed' ? 'Connection test passed.' : 'Connection test failed.'), r.testResult !== 'passed');
+    } else if (action === 'conn-delete') {
+      if (!confirm('Remove the saved credentials for this system? The connection goes back to “not connected”.')) return;
+      await del(`/api/clinics/${cid()}/connections/${id}`);
+      toast('Credentials removed.');
+    } else if (action === 'sign-out-everywhere') {
+      if (!confirm('Sign out everywhere? Your sessions on every device end, including this one — you will need to sign in again.')) return;
+      await post('/api/auth/sessions/revoke-all', {});
+      state.user = null;
+      state.clinics = [];
+      state.clinicId = null;
+      history.replaceState(null, '', location.pathname);
+      $('#appView').classList.add('hidden');
+      $('#whoBox').classList.add('hidden');
+      $('#logoutBtn').classList.add('hidden');
+      $('#clinicPicker').classList.add('hidden');
+      showLogin();
+      return;
+    } else if (action === 'delete-patient') {
       if (!confirm('Delete this patient? Their referrals are unlinked and closed.')) return;
       await del(`/api/clinics/${cid()}/patients/${id}`);
       toast('Patient deleted.');
@@ -1357,7 +1586,14 @@ document.addEventListener('click', async (e) => {
       toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
     } else if (action === 'scrub-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/scrub`, {});
-      toast(r.scrub.passed ? 'Scrub passed — claim is ready to submit.' : `Scrub failed: ${r.scrub.errors.filter((x) => x.severity === 'error').map((x) => x.message).join(' ')}`, !r.scrub.passed);
+      const warns = (r.scrub.errors || []).filter((x) => x.severity === 'warning');
+      if (!r.scrub.passed) {
+        toast(`Scrub failed: ${r.scrub.errors.filter((x) => x.severity === 'error').map((x) => x.message).join(' ')}`, true);
+      } else if (warns.length) {
+        toast(`Scrub passed with warnings — ${warns.map((x) => x.message).join(' ')}`);
+      } else {
+        toast('Scrub passed — claim is ready to submit.');
+      }
     } else if (action === 'score-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/risk`, {});
       toast(`Denial risk ${r.risk.score}/100 (${r.risk.band}) — ${r.risk.factors.length} factor(s).`, r.risk.band === 'high');

@@ -35,7 +35,13 @@
           <span class="pill sim">Simulation mode</span>
           <span class="muted"> — Clearinghouse submits, vendor connections and Sara calls run on the built-in simulator until the real vendor accounts and approvals are in place. Nothing here talks to a real payer yet.</span>
         </div>
-        <div id="tabContent"></div>
+        <div id="tabContent">
+          <div class="card skeleton" aria-busy="true">
+            <span class="skel skel-title"></span>
+            <div class="skel-statgrid"><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span></div>
+            <span class="skel skel-line"></span>
+          </div>
+        </div>
       </div>
     </main>
     <footer>© Zenvy Digitals — ABA Billing, Handled Properly. · Questions? billing@zenvydigitals.online · <a href="/terms.html">Terms</a> · <a href="/privacy.html">Privacy</a> · <a href="/refund.html">Refund Policy</a></footer>
@@ -43,5 +49,13 @@
 </div>
 <div id="toast"></div>
 <script src="/app.js"></script>
+<script src="/screens/credentialing.js"></script>
+<script src="/screens/analytics.js"></script>
+<script src="/screens/era-auto.js"></script>
+<script src="/screens/batch-eligibility.js"></script>
+<script src="/screens/copay.js"></script>
+<script src="/screens/locations.js"></script>
+<script src="/screens/branding.js"></script>
+<script src="/screens/self-service-integrations.js"></script>
 </body>
 </html>

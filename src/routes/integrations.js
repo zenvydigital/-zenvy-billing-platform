@@ -4,8 +4,11 @@
  * Integrations (Pass 4): vendor connections + EDI.
  *
  *   GET  /api/integrations
- *        — the 7 vendors, their mode, and the exact authorization steps
- *          the clinic must complete before live is even possible.
+ *        — the 11 vendors, their mode, two-way sync mapping (syncIn /
+ *          syncOut), lastSyncAt (always null — no live sync has ever
+ *          run), and the exact authorization steps the clinic must
+ *          complete before live is even possible. Also returns `split`
+ *          (the honest split) and `bridge` (the file-upload bridge note).
  *   POST /api/integrations/:vendor/mode { mode }
  *        — Zenvy owner only. 'off' / 'simulation' allowed; 'live' is
  *          REFUSED, always (see src/integrations.js).
@@ -26,7 +29,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, toMoney, isoDate } = require('../util');
 const { requireAuth, requireWrite, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
-const { VENDORS, VENDOR_ORDER, setConnectionMode } = require('../integrations');
+const { VENDORS, VENDOR_ORDER, SPLIT, BRIDGE, setConnectionMode } = require('../integrations');
 
 // ------------------------------------------------------- platform-level
 
@@ -46,15 +49,23 @@ platform.get('/', async (req, res, next) => {
         kind: meta.kind,
         what: meta.what,
         edi: meta.edi,
+        authKind: meta.authKind,
+        credentialFields: meta.credentialFields,
+        syncIn: meta.syncIn,
+        syncOut: meta.syncOut,
         steps: meta.steps,
         mode: row ? row.mode : 'simulation',
         simulation: row ? row.mode !== 'live' : true,
+        // No live sync has ever run — never a date, never faked.
+        lastSyncAt: null,
       };
     });
     res.json({
       ok: true,
       integrations: vendors,
       simulation: true,
+      split: SPLIT,
+      bridge: BRIDGE,
       note: 'Everything runs in Simulation mode until the real vendor account, credentials and approvals exist. A connection is never shown as live when it is not.',
     });
   } catch (err) {

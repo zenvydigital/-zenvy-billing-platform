@@ -1,0 +1,181 @@
+'use strict';
+/* Clinic branding screen — white-label settings for this clinic.
+ *
+ * Loaded after public/app.js; uses its helpers (get/post/patch/del,
+ * esc(), toast(), cid(), isClinicOwner()) and the same card /
+ * grid-form markup as the other screens.
+ *
+ * Exposes one function the coordinator wires in (into Settings):
+ *   async function renderBranding()
+ * It renders into #view when that element exists; otherwise it returns
+ * the HTML string, so the coordinator can also drop it into TAB_RENDER
+ * like every other screen and let renderTab() assign it to #tabContent.
+ *
+ * Section name: 'Clinic branding' — tab key (if wired as a tab):
+ * 'branding'.
+ *
+ * What it does: clinic name, tagline (max 120 chars), accent colour
+ * picker with a live preview, logo upload (file input -> data URL,
+ * client-side type/size pre-check, server validates prefix + magic
+ * bytes + 200KB cap), logo preview + remove, and the small
+ * "Powered by Zenvy Digitals" line in the footer area. The logo is
+ * stored as a data URL in the database — the app runs on Vercel
+ * serverless where the filesystem is ephemeral, so a DB-stored logo
+ * survives deploys.
+ *
+ * Only the clinic owner can change branding (the API enforces it with
+ * requireClinicOwner); other roles see a read-only preview. The login
+ * page keeps the Zenvy brand — pre-auth the app cannot know which
+ * clinic is signing in, so per-clinic login branding is not faked.
+ */
+
+const BRAND_MAX_LOGO_BYTES = 200 * 1024; // 200KB decoded — must match the server cap
+const BRAND_DEFAULT_ACCENT = '#1a73e8';
+
+async function renderBranding() {
+  const { branding } = await get(`/api/clinics/${cid()}/branding`);
+  const canEdit = isClinicOwner();
+  const accent = branding.accentColor || BRAND_DEFAULT_ACCENT;
+
+  const html = `
+  <div class="card">
+    <h2>Clinic branding</h2>
+    <p>Brand the software as your own clinic — your name, tagline, accent colour and logo appear in the app header, reports and Clinic Portal. Zenvy stays credited with a small “Powered by Zenvy Digitals” line.</p>
+    <div class="card" id="brandPreview" style="border-left: 4px solid ${esc(accent)};">
+      <div style="display: flex; align-items: center; gap: 12px;">
+        ${branding.hasLogo ? `<img src="${esc(branding.logoDataUrl)}" alt="Clinic logo" style="max-height: 48px; max-width: 160px; object-fit: contain;">` : ''}
+        <div>
+          <strong style="font-size: 1.15em; color: ${esc(accent)};">${esc(branding.name)}</strong>
+          ${branding.tagline ? `<div class="muted">${esc(branding.tagline)}</div>` : ''}
+        </div>
+      </div>
+      <p class="muted" style="margin-bottom: 0;">Preview — this is how your clinic name, logo and accent colour will look at the top of the app and your reports.</p>
+    </div>
+    ${canEdit ? `
+    <form class="grid" data-form="branding">
+      <label>Clinic name<input name="name" required value="${esc(branding.name)}"></label>
+      <label>Tagline (max 120 characters)<input name="tagline" maxlength="120" value="${esc(branding.tagline || '')}" placeholder="e.g. Compassionate ABA therapy for every child"></label>
+      <label>Accent colour
+        <span style="display: flex; align-items: center; gap: 8px;">
+          <input type="color" name="accentColor" value="${esc(accent)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
+          <code id="brandHexLabel">${esc(accent)}</code>
+        </span>
+      </label>
+      <span></span><span></span>
+      <button class="btn" type="submit">Save branding</button>
+      <button class="btn ghost" type="button" data-action="brand-clear-accent">Clear accent colour</button>
+    </form>
+    <div class="card">
+      <h3 style="margin-top: 0;">Logo</h3>
+      ${branding.hasLogo ? `
+      <p><img src="${esc(branding.logoDataUrl)}" alt="Current clinic logo" style="max-height: 96px; max-width: 320px; object-fit: contain; border: 1px solid #e0e0e0; padding: 8px; background: #fff;"></p>
+      <div class="btnrow"><button class="btn danger small" data-action="brand-remove-logo">Remove logo</button></div>` : '<p class="muted">No logo yet — upload one below.</p>'}
+      <label>Upload a logo (PNG or JPEG, max 200KB)
+        <input type="file" data-input="brand-logo-file" accept="image/png,image/jpeg">
+      </label>
+      <p class="muted">The logo is stored in the database (not as a file), so it survives app updates and deploys.</p>
+    </div>` : '<p>Only the clinic owner can change branding.</p>'}
+    <p class="muted" style="text-align: center; margin-bottom: 0;">Powered by Zenvy Digitals</p>
+  </div>`;
+
+  const view = document.querySelector('#view');
+  if (view) {
+    view.innerHTML = html;
+    wireBranding(view);
+    return;
+  }
+  // No #view element (the app uses #tabContent via renderTab): return the
+  // HTML and wire it once the coordinator drops it into the page.
+  setTimeout(() => {
+    const host = document.querySelector('#tabContent');
+    if (host) wireBranding(host);
+  }, 0);
+  return html;
+}
+
+function wireBranding(root) {
+  if (!root || root._brandWired) return;
+  root._brandWired = true;
+
+  // Live preview: colour picker -> hex label + preview border/name colour.
+  root.addEventListener('input', (e) => {
+    if (!e.target || e.target.name !== 'accentColor') return;
+    const hex = e.target.value;
+    const label = root.querySelector('#brandHexLabel');
+    if (label) label.textContent = hex;
+    const preview = root.querySelector('#brandPreview');
+    if (preview) preview.style.borderLeftColor = hex;
+    const nameEl = preview && preview.querySelector('strong');
+    if (nameEl) nameEl.style.color = hex;
+  });
+
+  root.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (!form.dataset || form.dataset.form !== 'branding') return;
+    e.preventDefault();
+    const data = {};
+    for (const el of new FormData(form).entries()) data[el[0]] = el[1];
+    try {
+      await patch(`/api/clinics/${cid()}/branding`, data);
+      toast('Branding saved.');
+      renderTab();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  root.addEventListener('change', async (e) => {
+    const input = e.target;
+    if (!input.dataset || input.dataset.input !== 'brand-logo-file') return;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    // Client-side pre-check (the server validates again: prefix, magic
+    // bytes and the 200KB cap — never trust the client alone).
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      toast('Logo must be a PNG or JPEG image.', true);
+      input.value = '';
+      return;
+    }
+    if (file.size > BRAND_MAX_LOGO_BYTES) {
+      toast('Logo must be 200KB or smaller — please use a smaller image.', true);
+      input.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('Could not read that file.'));
+        fr.readAsDataURL(file);
+      });
+      await post(`/api/clinics/${cid()}/branding/logo`, { logoDataUrl: dataUrl });
+      toast('Logo uploaded.');
+      renderTab();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    input.value = '';
+  });
+
+  root.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    try {
+      if (action === 'brand-remove-logo') {
+        if (!confirm('Remove the clinic logo?')) return;
+        await del(`/api/clinics/${cid()}/branding/logo`);
+        toast('Logo removed.');
+        renderTab();
+      } else if (action === 'brand-clear-accent') {
+        const form = root.querySelector('form[data-form="branding"]');
+        const name = form ? form.elements.name.value : '';
+        await patch(`/api/clinics/${cid()}/branding`, { name, accentColor: null });
+        toast('Accent colour cleared.');
+        renderTab();
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+}

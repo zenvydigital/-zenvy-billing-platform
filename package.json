@@ -27,7 +27,17 @@
     "test:pass4": "node test/pass4.test.js",
     "test:pass5": "node test/pass5.test.js",
     "test:pass5-emails": "node test/pass5-emails.test.js",
-    "test:pass6": "node test/pass6.test.js"
+    "test:pass6": "node test/pass6.test.js",
+    "test:pass7": "node test/pass7-credentialing.test.js && node test/pass7-appeals.test.js && node test/pass7-analytics.test.js && node test/pass7-copay-locations.test.js && node test/pass7-era-batch.test.js && node test/pass7-branding.test.js && node test/pass7-integrations.test.js && node test/pass7-self-service.test.js && node test/pass7-security.test.js",
+    "test:pass7-credentialing": "node test/pass7-credentialing.test.js",
+    "test:pass7-appeals": "node test/pass7-appeals.test.js",
+    "test:pass7-analytics": "node test/pass7-analytics.test.js",
+    "test:pass7-copay-locations": "node test/pass7-copay-locations.test.js",
+    "test:pass7-era-batch": "node test/pass7-era-batch.test.js",
+    "test:pass7-branding": "node test/pass7-branding.test.js",
+    "test:pass7-integrations": "node test/pass7-integrations.test.js",
+    "test:pass7-self-service": "node test/pass7-self-service.test.js",
+    "test:pass7-security": "node test/pass7-security.test.js"
   },
   "type": "commonjs",
   "version": "0.1.0"

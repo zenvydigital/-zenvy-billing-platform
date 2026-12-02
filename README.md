@@ -5,7 +5,7 @@ ABA therapy billing for US clinics. Node.js + Express + Postgres, deployed on
 Muse fullstack artifact `zenvy-digitals-billing-platform` (which cannot be
 exported or made public). Same features, same Zenvy navy + gold branding.
 
-**Status: Pass 5 — public trial signup + pro auth screens + clinic-scoped access built + verified (pass2 66 + pass3 70 + pass4 63 + pass5 44 = 243 checks pass).** Auth,
+**Status: Pass 7 — advanced build (reconciliation fix + credentialing, ERA auto-post, batch eligibility, appeal templates for 6 payers × 8 codes, payer analytics, copay collection, multi-location, 11-vendor integrations + self-service connections, clinic branding, security hardening + design polish).** Tests: **1,388 checks, all passing** — migrations (14 files, 23 tables) + pass2 66 + pass3 70 + pass4 63 + pass5 59 + pass5-emails 41 + pass6 19 + pass7 1,070 (credentialing 52, appeals 614, analytics 35, copay + locations 61, ERA + batch 45, branding 56, integrations 68, self-service 69, security 70). Auth,
 clinics + flags, patients/referrals + BAA gate, verifications, authorizations
 + expiry scan, sessions → draft claims, claims + scrubber + submit gate,
 clearinghouse submit (simulation), denials, payer calls (opt-in enforced),
@@ -13,19 +13,79 @@ ERA import/match/post, AR aging + reports + dashboard, audit log, CSV
 import/export, demo data loader, full app UI — plus: Paddle subscriptions
 ($500/mo, 7-day trial, lifecycle + webhook), email alert digests (Resend,
 delivery recorded honestly), 5 automation rules + daily sweep, Costs & Model
-(Zenvy owner only) — plus: Integrations page (7 vendors, live mode refused
+(Zenvy owner only) — plus: Integrations page (11 vendors, live mode refused
 honestly), denial-risk score 0–100 with named factors, auto-appeal drafts
-(Aetna CO-97 + generic), Sara dialer bridge (queue CSV export + call-result
+(55 templates: 6 payers × 8 denial codes + payer-generic + generic), Sara dialer bridge (queue CSV export + call-result
 import), Clinic Portal (own clinic only), audit-log DB trigger — plus now:
 public 7-day trial signup (no login) at `https://app.zenvydigitals.online/#trial`,
 clinic-scoped owner accounts, split-screen auth with product showcase,
 dashboard Quick-Start checklist + trial banner — see [PLAN.md](PLAN.md)
 for the build order and the verification log. Live on Vercel at
 **app.zenvydigitals.online** (Hobby); pending only Rza's steps: Supabase
-SQL Editor migrations (001–006), Vercel env vars, daily-sweep cron.
+SQL Editor migrations (001–014), Vercel env vars (including
+`CREDENTIALS_ENCRYPTION_KEY`), daily-sweep cron.
 (Render is BLOCKED — Rza's account is asked for a card at service creation;
 Koyeb free tier is dead since Feb 2026 and Zeabur's free hosted tier is gone.
 See DEPLOY.md.)
+
+## Pass 7 — advanced features (what is live, what is simulation)
+
+**Numbers reconcile.** One definition of Open AR is used everywhere (dashboard, AR aging, weekly report, locations summary, Clinic Portal, CSV AR export): submitted, partial or denied claims. Draft / ready claims are not open AR yet — no payer owes anything until the claim goes out — so their balance is shown separately as "draft claims awaiting submission". The sample set reconciles exactly: total billed $1,120 = recovered $240 + open AR $160 + drafts $720. The demo ERA line for the paid claim (posted, $240) makes ERA "collected" agree with the dashboard's "recovered". A scrub that passes with warnings now says so ("passed with warnings") and lists the warnings plainly, instead of showing "passed" next to "1 issue(s)".
+
+**Automation screen for every clinic.** The sidebar Automation tab is no longer Zenvy-owner only: clinic users see their own clinic's automation status (auth-expiry alerts, appeal-deadline alerts, daily digest, scrubber, Sara opt-in) and recent digests. The 5 platform rules, run history and Run-now stay Zenvy-owner only.
+
+**Credentialing tracker.** Providers table (name, role, credential/license, payer, expiry date) with add/edit/renew, 90/60/30-day expiry bands plus a lapsed band, dashboard alerts and digest sections. A lapsed credential warns clearly: do not bill under it until renewed.
+
+**ERA auto-posting.** `POST /era/import` accepts `auto_post` (default off): matched lines post immediately, unmatched lines are never auto-posted and stay in the review queue. The import summary and `GET /era/summary` report the match rate and cash collected (posted lines only). Manual match/post stays as the fallback; a posted line is immutable.
+
+**Batch eligibility.** Select multiple patients and create one pending verification per patient (already-pending patients are skipped, never duplicated). Results are recorded per patient — eligible / not eligible / needs info (needs info stays `pending` with a note, so it stays in the work queue). Honest limit: there is no live payer check — batch creates `pending` rows and the biller records the payer's answer; live auto-check needs an Availity 270/271 connection.
+
+**Appeal templates.** 55 templates: 6 payers (BCBS, UHC, Aetna, Cigna, Humana, Medicaid) × 8 denial codes (CO-97, CO-16, CO-22, CO-29, CO-50, PR-1, CO-109, CO-197) plus payer-generic and generic fallbacks. The auto-appeal draft picks the right payer + code template; drafts use only the claim's own facts plus `[bracketed]` placeholders — no invented addresses, fax numbers, portal URLs or deadlines (the biller uses the denial notice).
+
+**Payer performance analytics.** Denial rate by payer, by CPT and by denial reason, plus average days to pay per payer — computed from the clinic's real claim/payment/denial rows, never invented. Days-to-pay is an approximation (`updated_at − date of service`, because no separate payment-received date is stored) and every response carrying it says so. Empty clinics show zeros plus "Not enough data yet".
+
+**Copay collection.** Copay due per patient is derived from authorizations (Σ copay − Σ payments, floored at $0); staff record payments manually (cash / card / phone / check). The screen says "Pay by phone — call the clinic": there is deliberately no online copay pay link, because the only Paddle price is the $500/month subscription — a separate one-time Paddle price is needed before any live copay checkout can exist (owner step).
+
+**Multi-location.** Clinics can have several locations (name, city, state, timezone); patients, claims and authorizations carry a location (NULL = main location); lists filter with `?location_id=`; the Locations screen shows per-location totals. One primary location per clinic; the primary cannot be deleted.
+
+### Integrations — connect your own systems (self-service)
+
+Each clinic connects its own EHR, clearinghouse and payer systems itself, in about 5 minutes per system, with no waiting on Zenvy:
+
+1. Open **My Connections**, pick a system (CentralReach, Rethink BH, Catalyst, Availity, Office Ally, Waystar, Change Healthcare, Optum, Trizetto, WPS EDI, Twilio).
+2. Enter the credentials for that system — an API key, or a client ID + client secret where the vendor uses OAuth. Credentials are encrypted on the server (AES-256-GCM, key from `CREDENTIALS_ENCRYPTION_KEY`) and are never shown back.
+3. Press **Test connection**. The test only checks that what was saved is shaped like a real credential — it never calls the vendor and never moves any data.
+4. Choose what syncs (sessions, authorizations, claims, ERA) and turn sync on. Status becomes **Connected** once credentials are saved, the test has passed and sync is on.
+
+What syncs where: sessions, attendance, authorizations and the client roster flow in from the clinic's EHR; claim status, payments, denials and AR flow back out. For clearinghouses the flows are the EDI transactions (837 claims out; 276/277 status and 835 ERA in). Scheduling, session notes and clinical work stay in the clinic's own system — we do not replace it. This platform is the billing/money hub: eligibility, claims, denials, AR and payments.
+
+Everything runs in Simulation mode until the real vendor account, credentials and approvals exist. A connection is never shown as live when it is not, and **live mode cannot be switched on from the app** — it stays refused until the vendor enrollment and approvals are genuinely in place. Until a live connection exists, the working path is file upload: ERA file, aging report and CSV import — the bridge, not a failure.
+
+Zenvy staff never see or handle a clinic's vendor passwords. There is no manual onboarding step: the clinic does it all on the My Connections page.
+
+| System | Kind | What syncs in | What syncs out | What the owner must obtain for live |
+|---|---|---|---|---|
+| CentralReach | Practice management / EHR | Sessions and attendance; authorizations; client/patient roster | Claim status updates; payments and ERA applied; denials and AR updates | CentralReach partner-API approval; clinic API key; data-use authorization naming Zenvy Digitals as billing vendor (under the BAA) |
+| Rethink BH | Practice management / EHR | Sessions and attendance; authorizations; client/patient roster | Claim status updates; payments and ERA applied; denials and AR updates | Rethink BH API/integration access enabled; clinic API credentials; data-use authorization (BAA) |
+| Catalyst (Therapy Brands) | Data collection / practice software | Sessions and attendance; authorizations; client/patient roster | Claim status updates; payments and ERA applied; denials and AR updates | Catalyst (Therapy Brands) API access enabled; clinic API key; data-use authorization (BAA) |
+| Availity | Clearinghouse / payer portal network | Eligibility responses (271); claim status responses (277); ERA (835) | Eligibility requests (270); claim status requests (276) | Availity enrollment + trading-partner agreement; 270/271, 276/277, 835 enabled per payer; Availity organization ID; OAuth client ID + client secret |
+| Office Ally | Clearinghouse | ERA (835) — payments and adjustments | Claim submissions (837) | Office Ally clearinghouse enrollment; payer enrollment per payer; clinic sender ID |
+| Waystar | Clearinghouse / revenue cycle | Claim status responses (277); ERA (835) | Claim submissions (837); claim status requests (276) | Waystar enrollment + payer enrollments; Zenvy authorized as submitter; submitter approval |
+| Change Healthcare | Clearinghouse | Claim status responses (277); ERA (835) | Claim submissions (837); claim status requests (276) | Change Healthcare enrollment + trading-partner agreement; payer enrollment per payer; submitter/sender credentials; OAuth client ID + client secret |
+| Optum | Clearinghouse / EDI network | Claim status responses (277); ERA (835) | Claim submissions (837); claim status requests (276) | Optum EDI enrollment + trading-partner agreement; payer enrollment per payer; submitter/sender credentials; OAuth client ID + client secret |
+| Trizetto (Cognizant) | Clearinghouse | Claim status responses (277); ERA (835) | Claim submissions (837); claim status requests (276) | Trizetto enrollment + trading-partner agreement; payer enrollment per payer; submitter/sender credentials; API key |
+| WPS EDI | Clearinghouse | Claim status responses (277); ERA (835) | Claim submissions (837); claim status requests (276) | WPS EDI enrollment + trading-partner agreement; payer enrollment per payer; submitter ID + password |
+| Twilio | Phone — Sara payer calls | Call delivery status; payer-call outcomes against the call queue | Outbound payer calls (voice) | Twilio account + verified US number; approved Business Primary Customer Profile; Account SID + Auth Token stored server-side only (.env) |
+
+Honest flags: the exact enrollment/approval processes for Change Healthcare, Optum, Trizetto and WPS EDI, and for Catalyst / Therapy Brands, were not confirmed against each vendor's own documentation — their steps above are the generic true requirement (enrollment + trading-partner agreement + payer enrollment per payer + submitter/sender credentials + approval) and must be confirmed with the vendor before a clinic is told they are exact. The same applies to the exact auth mechanism for Waystar, Trizetto, Office Ally and WPS EDI. The OAuth redirect/callback flow is NOT built and NOT faked: OAuth vendors store client ID + secret the same encrypted way, but there is no "Sign in with Availity" redirect, no callback endpoint and no token exchange yet. No vendor API was ever called — a passed connection test means "shaped correctly", not "the vendor accepted them".
+
+### Clinic branding / white-label
+
+Each clinic brands the software as its own: clinic name, logo upload (PNG/JPEG, max 200KB, stored as a data URL in the database because Vercel's filesystem is ephemeral), tagline (max 120 characters) and an accent colour. The branding appears in the app header (logo + name + accent border), the Clinic Portal, reports and the email headers; a small "Powered by Zenvy Digitals" line stays in the footer — our credit is never hidden and never the other way round. Each clinic sees only its own branding. The login page keeps the Zenvy brand — pre-auth the app cannot know which clinic is signing in, so per-clinic login branding is not faked.
+
+### Security — see SECURITY.md
+
+Login rate limit (5 failed logins in 15 minutes → 15-minute lockout, per IP and per account), security headers (CSP, X-Frame-Options DENY, HSTS, nosniff, Referrer-Policy), session revoke ("Sign out everywhere", via `users.token_version`), vendor credentials encrypted at rest (AES-256-GCM, `CREDENTIALS_ENCRYPTION_KEY`), no sensitive data in logs, all queries parameterised, patients initials-only everywhere, BAA gate hard, audit log append-only and covering login/logout, password change, credential save/test/delete, BAA signing, clinic/user create/delete, subscription changes and data exports. `npm audit` could not run on the build machine (the registry proxy blocks the audit endpoint) — run it on a machine with normal registry access before deploy and record the result in SECURITY.md. Owner duties (rotate keys, weekly backups until Supabase Pro, Vercel Pro once the first clinic pays, never share JWT/CRON secrets) and incident basics are in [SECURITY.md](SECURITY.md).
 
 ## Paddle checkout (live catalogue, client token still needed)
 
@@ -42,7 +102,8 @@ email, password (min 8 chars) and creates the clinic (status `trial`,
 trial_ends_at = today + 7 days, $500/month plan) + a clinic-scoped owner
 account (role `clinic`), then signs them in and lands them on the dashboard
 with the Quick-Start checklist and sample data already loaded (3 sample
-patients, 4 claims, 1 open denial — clearly marked SAMPLE DATA, removable in
+patients, 4 claims, 1 open denial, 1 sample referral and a demo ERA line
+for the paid claim — clearly marked SAMPLE DATA, removable in
 one click; the dashboard is never empty for a new trial). One trial
 per email; max 5 signup attempts/hour per IP. The hard BAA gate still blocks
 real patient entry until the clinic records its BAA. Two emails are attempted
@@ -99,11 +160,13 @@ Without `DATABASE_URL` the server still starts and `/health` reports
 
 ## Deploy (Vercel Hobby — current route)
 
-1. Supabase SQL Editor → run `db/all-migrations.sql` once (see DEPLOY.md A1),
+1. Supabase SQL Editor → run `db/all-migrations.sql` once (migrations 001–014, see DEPLOY.md A1),
    then verify the audit-log trigger.
 2. Vercel → Sign Up with GitHub → Add New → Project → Import this repo.
 3. In Vercel set `DATABASE_URL` (Supabase **session pooler** string),
-   `JWT_SECRET`, `NODE_ENV=production`, `APP_BASE_URL`, `CRON_SECRET`.
+   `JWT_SECRET`, `NODE_ENV=production`, `APP_BASE_URL`, `CRON_SECRET`,
+   `RESEND_API_KEY`, `CREDENTIALS_ENCRYPTION_KEY` (generate with
+   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` — required before any clinic can save vendor credentials).
 4. Deploy → `https://<project>.vercel.app` → check `/health` (`db: "up"`).
 5. Custom domain: `app.zenvydigitals.online` → Vercel (CNAME in Cloudflare;
    Vercel provisions free SSL). Full steps in PLAN.md §5b and DEPLOY.md.

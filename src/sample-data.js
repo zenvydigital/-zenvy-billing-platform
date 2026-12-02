@@ -8,9 +8,15 @@
  *   - 2 authorizations (one expiring in 9 days), 3 verifications
  *   - 2 completed sessions, 4 claims (one clean, one the scrubber
  *     catches, one paid, one denied with an open appeal deadline)
- *   - 1 open denial (CO-97)
- * No ERA lines are created — ERA lines are financial records with no
- * delete path, so sample data never creates any.
+ *   - 1 open denial (CO-97), 1 sample referral (L.M., from a pediatrician)
+ *   - 1 demo ERA line for the paid claim (posted, $240, is_demo) so the
+ *     ERA screen's "collected" agrees with the dashboard's "recovered"
+ *     — the reconciliation rule is that every dollar is accounted for:
+ *     total billed $1,120 = recovered $240 + open AR $160 + draft
+ *     claims awaiting submission $720.
+ * Real ERA lines are financial records with no delete path; the demo
+ * ERA line is the ONLY exception (is_demo = TRUE) and only the
+ * demo-remove path deletes it — see db/migrations/014_reconciliation.sql.
  *
  * Every patient and claim is marked is_demo; verifications,
  * authorizations, sessions and denials are tied to the sample
@@ -77,10 +83,21 @@ async function loadClinicSampleData(q, clinicId) {
     [clinicId, tk.id, auth2.id, s2.id, daysFromNow(-4)]
   )).rows[0];
   // C3: paid claim (recovered money on the dashboard).
-  await q(
+  const c3 = (await q(
     `INSERT INTO claims (clinic_id, patient_id, authorization_id, date_of_service, cpt_code, units, billed_amount, paid_amount, status, scrub_status, is_demo)
-     VALUES ($1, $2, $3, $4, '97153', 4, 240, 240, 'paid', 'passed', TRUE)`,
+     VALUES ($1, $2, $3, $4, '97153', 4, 240, 240, 'paid', 'passed', TRUE) RETURNING *`,
     [clinicId, lm.id, auth1.id, daysFromNow(-10)]
+  )).rows[0];
+  // Demo ERA line for the paid claim — posted, $240. This is the record
+  // of the payment already on C3 (it does NOT change the claim: the
+  // $240 is already in paid_amount). ERA "collected" now equals the
+  // dashboard's "recovered this month" ($240). is_demo = TRUE so only
+  // the demo-remove path can ever delete it; real ERA lines are never
+  // deleted.
+  await q(
+    `INSERT INTO era_lines (clinic_id, claim_id, payer_claim_number, patient_initials, date_of_service, cpt_code, paid_amount, status, raw_ref, is_demo)
+     VALUES ($1, $2, $3, 'L.M.', $4, '97153', 240, 'posted', 'DEMO-ERA-1', TRUE)`,
+    [clinicId, c3.id, c3.payer_claim_number || null, daysFromNow(-10)]
   );
   // C4: denied claim with an open denial + appeal deadline in 10 days.
   const c4 = (await q(
@@ -96,7 +113,15 @@ async function loadClinicSampleData(q, clinicId) {
   await q("UPDATE sessions SET claim_id = $1, status = 'billed' WHERE id = $2", [c1.id, s1.id]);
   await q("UPDATE sessions SET claim_id = $1, status = 'billed' WHERE id = $2", [c2.id, s2.id]);
 
-  return { patients: 3, verifications: 3, authorizations: 2, sessions: 2, claims: 4, denials: 1 };
+  // One sample referral so the Referrals screen is not empty: L.M.
+  // came in from a pediatrician and is already a patient (converted).
+  await q(
+    `INSERT INTO referrals (clinic_id, patient_id, referral_initials, source, notes, status, is_demo)
+     VALUES ($1, $2, 'L.M.', 'Pediatrician', 'Sample referral — already converted to a patient.', 'converted', TRUE)`,
+    [clinicId, lm.id]
+  );
+
+  return { patients: 3, verifications: 3, authorizations: 2, sessions: 2, claims: 4, denials: 1, referrals: 1, era_lines: 1 };
 }
 
 module.exports = { loadClinicSampleData, daysFromNow };

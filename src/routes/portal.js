@@ -17,8 +17,9 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { ApiError, cleanRow, toMoney, isoDate, daysUntil } = require('../util');
+const { ApiError, cleanRow, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth } = require('../middleware');
+const { brandingFor, poweredByLine } = require('../branding');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -43,7 +44,7 @@ router.get('/', async (req, res, next) => {
     );
     const openAr = await q(
       `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready', 'submitted', 'partial', 'denied')`,
+         FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}`,
       [cid]
     );
     const openDenials = await q(
@@ -68,7 +69,7 @@ router.get('/', async (req, res, next) => {
     const arRows = await q(
       `SELECT c.*, p.initials AS patient_initials FROM claims c
         JOIN patients p ON p.id = c.patient_id
-       WHERE c.clinic_id = $1 AND c.status IN ('submitted', 'partial', 'denied')
+       WHERE c.clinic_id = $1 AND c.${OPEN_AR_SQL}
        ORDER BY c.date_of_service ASC`,
       [cid]
     );
@@ -98,6 +99,8 @@ router.get('/', async (req, res, next) => {
       ok: true,
       portal: {
         clinic: cleanRow(clinic, [], ['trial_ends_at']),
+        branding: brandingFor(clinic),
+        poweredBy: poweredByLine(),
         dashboard: {
           recoveredThisMonth: toMoney(recovered[0].total),
           paidClaimsThisMonth: recovered[0].n,
