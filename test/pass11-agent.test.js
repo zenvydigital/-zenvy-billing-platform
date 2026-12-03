@@ -97,7 +97,7 @@ async function main() {
       if (geminiMode === 'fail') {
         return { ok: false, status: 500, json: async () => ({ error: { message: 'mock Gemini failure' } }) };
       }
-      if (geminiMode === 'fail-first' && u.includes('gemini-3.8-flash')) {
+      if (geminiMode === 'fail-first' && u.includes('gemini-4-hydrogen')) {
         return { ok: false, status: 404, json: async () => ({ error: { message: 'mock model not found' } }) };
       }
       return {
@@ -355,6 +355,8 @@ async function main() {
   check('chat with a mocked Gemini key returns mode ai + the canned answer',
     r.status === 200 && r.json.mode === 'ai' && r.json.aiConnected === true
     && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.');
+  check('chat response names the model that answered (first in the list: hydrogen)',
+    r.json.model === 'gemini-4-hydrogen');
   check('Gemini was actually called once',
     geminiCalls.length === geminiBefore + 1);
   check('Gemini prompt carries the clinic’s real facts (open AR 550, denial CO-97)',
@@ -372,11 +374,12 @@ async function main() {
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
   check('first model 404 falls through to the next model, still mode ai',
     r.status === 200 && r.json.mode === 'ai' && r.json.aiConnected === true
-    && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.');
+    && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.'
+    && r.json.model === 'gemini-3.8-flash');
   check('model fallback tried the first model then the next one',
     geminiCalls.length === geminiBeforeFirst + 2
-    && geminiCalls[geminiBeforeFirst].url.includes('gemini-3.8-flash')
-    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-4-hydrogen'));
+    && geminiCalls[geminiBeforeFirst].url.includes('gemini-4-hydrogen')
+    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-3.8-flash'));
   geminiMode = 'ok';
   delete process.env.GEMINI_API_KEY;
 

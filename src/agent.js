@@ -69,7 +69,7 @@ const { createBatchVerifications } = require('./routes/batch-eligibility');
 const { getWeeklyReport } = require('./routes/clinics');
 const { composeDigest, renderDigestEmail } = require('./digest');
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 const GEMINI_TIMEOUT_MS = 20000;
 
 function geminiUrl(model) {
@@ -543,10 +543,11 @@ function geminiConfigured() {
  * names all return 404 ("model not found") for this key under v1beta
  * even with a valid key and the API enabled — so we try the models
  * that actually exist for the account, in order, and use the first one
- * that answers. (Verified 2 Dec 2026 via the AI Studio model picker:
- * gemini-3.8-flash, gemini-4-hydrogen and gemini-3.5-flash-lite are
- * the free-tier text models.) One shared 20s timeout covers all
- * attempts.
+ * that answers. (Verified via the AI Studio model picker: gemini-4-hydrogen
+ * is tried first — the strongest free model, "Frontier-level intelligence"
+ * (3 Dec 2026); gemini-3.8-flash is the strongest free Flash; gemini-3.5-flash-lite
+ * is the last fallback. Gemini 4 Carbon is stronger still but Paid/billing-only,
+ * so it is not tried.) One shared 20s timeout covers all attempts.
  */
 async function geminiChat({ message, facts, lang }) {
   const key = process.env.GEMINI_API_KEY;
@@ -574,7 +575,7 @@ async function geminiChat({ message, facts, lang }) {
         const text = data && data.candidates && data.candidates[0]
           && data.candidates[0].content && data.candidates[0].content.parts
           && data.candidates[0].content.parts.map((p) => p.text || '').join('').trim();
-        if (text) return text;
+        if (text) return { text, model };
       } catch (err) {
         if (err && err.name === 'AbortError') throw err;
         continue;
@@ -597,13 +598,14 @@ async function chatWithAgent({ message, facts }) {
   const lang = detectLang(message);
   const ai = await geminiChat({ message, facts, lang });
   if (ai) {
-    return { answer: ai, lang, mode: 'ai', aiConnected: true };
+    return { answer: ai.text, lang, mode: 'ai', aiConnected: true, model: ai.model };
   }
   return {
     answer: groundedAnswer(message, facts, lang),
     lang,
     mode: 'grounded',
     aiConnected: geminiConfigured(),
+    model: null,
     note: geminiConfigured()
       ? 'AI chat is not connected right now — here is what your data shows.'
       : 'AI chat is not connected yet — here is what your data shows.',

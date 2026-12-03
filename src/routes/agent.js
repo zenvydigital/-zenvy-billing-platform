@@ -82,7 +82,7 @@ router.post('/chat', async (req, res, next) => {
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'chat', detail: { lang: turn.lang, mode: turn.mode, message_preview: message.slice(0, 200) },
     });
-    res.json({ ok: true, answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, note: turn.note || null });
+    res.json({ ok: true, answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, model: turn.model || null, note: turn.note || null });
   } catch (err) {
     next(err);
   }
