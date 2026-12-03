@@ -2570,6 +2570,15 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
+  // Pass 14.3: an anchor (<a href="#">) handled here must never take
+  // its default navigation. Without preventDefault the click sets the
+  // hash to "#" and the hashchange listener re-renders the sign-in
+  // screen — wiping the screen this handler just showed. That made
+  // "Forgot password?" look dead on both preview and production (the
+  // reset form flashed open, then the login form came straight back),
+  // and it broke "Send a new code" the same way. Buttons have no
+  // default navigation, so this only changes anchor clicks.
+  if (btn.tagName === 'A') e.preventDefault();
   // Actions owned by screen fragments (credentialing, branding) wire
   // themselves on #tabContent — the global handler must not re-render
   // over them (it would close the inline editor they just opened).
@@ -2887,7 +2896,12 @@ document.addEventListener('click', async (e) => {
       if (state.clinicId) $('#clinicSelect').value = String(state.clinicId);
     }
     state.cache = {};
-    renderTab();
+    // Logged-out screens (sign-in, forgot password, verify, subscribe)
+    // have no tab bar, and renderTab() reads state.user (null here) —
+    // re-rendering would throw an unhandled rejection on every
+    // logged-out action click. The branch above already showed the
+    // right screen, so only re-render the tab when signed in.
+    if (state.user) renderTab();
   } catch (err) {
     toast(err.message, true);
   }
