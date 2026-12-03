@@ -18,7 +18,7 @@
  *   (c) Verification / password-reset code email (Pass 8.1 + 8.2).
  *
  * Pass 9: every email is built on the shared branded layout
- * (src/email-layout.js) — navy Zenvy header with the logo, gold rule,
+ * (src/email-layout.js) — Google-style white header with the logo,
  * clean white body, footer with billing@zenvydigitals.online and
  * zenvydigitals.online — and carries a plain-text fallback with the
  * same facts (code, dates, links). The render functions
@@ -195,9 +195,10 @@ async function sendTrialEmails({ clinic, user, sampleDataLoaded }) {
  * Returns { subject, html, text }. The 6-digit code is shown large and
  * clear, expires in 30 minutes, and the email says to ignore it if it
  * was not requested. Purpose 'password_reset' gets its own subject
- * and wording. Subjects unchanged from Pass 8. Pass 10 adds the gold
+ * and wording. Subjects unchanged from Pass 8. Pass 10 adds the
  * call-to-action button ("Verify my account" / "Reset my password")
- * that opens the app — the code stays the only 6-digit run in the HTML.
+ * that opens the app — Pass 14.5 makes it Google blue; the code
+ * stays the only 6-digit run in the HTML.
  */
 function renderCodeEmail({ code, purpose }) {
   const isReset = purpose === 'password_reset';
@@ -208,7 +209,7 @@ function renderCodeEmail({ code, purpose }) {
   const reason = isReset
     ? 'You received this email because someone asked to reset the password for a Zenvy Billing Platform account with this email address.'
     : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
-  // Meta/Google style (Pass 10): labelled code box + gold button that
+  // Meta/Google style (Pass 10): labelled code box + blue button that
   // opens the app, where the code is entered. The button URL carries
   // no digits, so the code stays the first (and only) 6-digit run in
   // the HTML — Gmail's code card and /(\d{6})/ extraction keep working.
