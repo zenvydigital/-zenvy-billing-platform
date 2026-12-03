@@ -70,10 +70,33 @@ const { getWeeklyReport } = require('./routes/clinics');
 const { composeDigest, renderDigestEmail } = require('./digest');
 
 const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-const GEMINI_TIMEOUT_MS = 20000;
+// Per-model budget (ms). The old code shared ONE 20s timeout across all
+// three models, so a single hanging model starved the whole fallback
+// chain; each model now gets its own short budget instead.
+const GEMINI_TIMEOUT_MS = 6000;
+// Models called via the Interactions API (POST /v1beta/interactions) —
+// Google's recommended API (GA since June 2026); both are listed as
+// supported ModelOptions there, and gemini-4-hydrogen is "Free of charge"
+// on the Free tier per the official pricing page. gemini-3.5-flash-lite
+// stays on classic :generateContent, where it already answers.
+const GEMINI_INTERACTIONS_MODELS = new Set(['gemini-4-hydrogen', 'gemini-3.8-flash']);
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 
 function geminiUrl(model) {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
+
+// Per-model timeout, read at call time so tests can shorten it via
+// GEMINI_TIMEOUT_MS (default 6000ms).
+function geminiTimeoutMs() {
+  const v = Number(process.env.GEMINI_TIMEOUT_MS);
+  return Number.isFinite(v) && v > 0 ? v : GEMINI_TIMEOUT_MS;
+}
+
+// One log line per Gemini attempt: model, outcome, latency. Never logs
+// the key, the URL, or any request/response body.
+function geminiLog(model, outcome, ms) {
+  console.log(`[gemini] ${model} ${outcome} in ${ms}ms`);
 }
 
 /** Arabic-script characters (Urdu) — a message containing them is Urdu. */
@@ -547,46 +570,94 @@ function geminiConfigured() {
  * is tried first — the strongest free model, "Frontier-level intelligence"
  * (3 Dec 2026); gemini-3.8-flash is the strongest free Flash; gemini-3.5-flash-lite
  * is the last fallback. Gemini 4 Carbon is stronger still but Paid/billing-only,
- * so it is not tried.) One shared 20s timeout covers all attempts.
+ * so it is not tried.) Each model gets its own ~6s timeout, so a hanging
+ * model cannot starve the fallback chain, and every attempt is logged.
+ *
+ * Route: gemini-4-hydrogen and gemini-3.8-flash go through the
+ * Interactions API (POST /v1beta/interactions, API key in the
+ * x-goog-api-key header, snake_case body, model in the body; the
+ * answer is the text of the model_output steps) — the API Google
+ * recommends, and the route those models are listed for. The last
+ * fallback, gemini-3.5-flash-lite, keeps the classic :generateContent
+ * call that already answers for it.
  */
+async function callGenerateContent({ model, key, system, prompt, signal }) {
+  const res = await fetch(`${geminiUrl(model)}?key=${encodeURIComponent(key)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 600 },
+    }),
+  });
+  if (!res.ok) return { ok: false, status: res.status, text: null };
+  const data = await res.json();
+  const text = data && data.candidates && data.candidates[0]
+    && data.candidates[0].content && data.candidates[0].content.parts
+    && data.candidates[0].content.parts.map((p) => p.text || '').join('').trim();
+  return { ok: true, status: res.status, text: text || null };
+}
+
+async function callInteractions({ model, key, system, prompt, signal }) {
+  const res = await fetch(GEMINI_INTERACTIONS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    signal,
+    body: JSON.stringify({
+      model,
+      input: prompt,
+      system_instruction: system,
+      generation_config: { max_output_tokens: 600, thinking_level: 'low' },
+    }),
+  });
+  if (!res.ok) return { ok: false, status: res.status, text: null };
+  const data = await res.json();
+  const steps = (data && Array.isArray(data.steps)) ? data.steps : [];
+  const text = steps
+    .filter((s) => s && s.type === 'model_output' && Array.isArray(s.content))
+    .flatMap((s) => s.content)
+    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join('')
+    .trim();
+  return { ok: true, status: res.status, text: text || null };
+}
+
 async function geminiChat({ message, facts, lang }) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const system = lang === 'ur'
     ? 'You are Zenvy Agent, a billing assistant for one ABA therapy clinic. Answer ONLY from the clinic facts below (real numbers, patient initials only). Never invent a number, a date, a payer or a patient. If the facts do not cover the question, say so plainly in Urdu. Answer in Urdu. Keep it short and plain.'
     : 'You are Zenvy Agent, a billing assistant for one ABA therapy clinic. Answer ONLY from the clinic facts below (real numbers, patient initials only). Never invent a number, a date, a payer or a patient. If the facts do not cover the question, say so plainly. Answer in English. Keep it short and plain.';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
-  try {
-    for (const model of GEMINI_MODELS) {
-      try {
-        const res = await fetch(`${geminiUrl(model)}?key=${encodeURIComponent(key)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: system }] },
-            contents: [{ role: 'user', parts: [{ text: `Clinic facts (JSON):\n${JSON.stringify(facts)}\n\nOwner's question: ${message}` }] }],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 600 },
-          }),
-        });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const text = data && data.candidates && data.candidates[0]
-          && data.candidates[0].content && data.candidates[0].content.parts
-          && data.candidates[0].content.parts.map((p) => p.text || '').join('').trim();
-        if (text) return { text, model };
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
+  const prompt = `Clinic facts (JSON):\n${JSON.stringify(facts)}\n\nOwner's question: ${message}`;
+  for (const model of GEMINI_MODELS) {
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), geminiTimeoutMs());
+    try {
+      const call = GEMINI_INTERACTIONS_MODELS.has(model) ? callInteractions : callGenerateContent;
+      const result = await call({ model, key, system, prompt, signal: controller.signal });
+      const ms = Date.now() - started;
+      if (!result.ok) {
+        geminiLog(model, `http ${result.status}`, ms);
         continue;
       }
+      if (result.text) {
+        geminiLog(model, 'ok', ms);
+        return { text: result.text, model };
+      }
+      geminiLog(model, 'empty', ms);
+    } catch (err) {
+      const ms = Date.now() - started;
+      if (err && err.name === 'AbortError') geminiLog(model, 'timeout', ms);
+      else geminiLog(model, `error ${err && err.name ? err.name : 'Error'}`, ms);
+    } finally {
+      clearTimeout(timer);
     }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
+  return null;
 }
 
 /**

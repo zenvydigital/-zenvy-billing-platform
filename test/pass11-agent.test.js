@@ -89,16 +89,44 @@ async function main() {
 
   // --- stub fetch: Gemini mocked + recorded, localhost real -----------
   const geminiCalls = [];
-  let geminiMode = 'ok'; // 'ok' | 'fail' | 'fail-first'
+  let geminiMode = 'ok'; // 'ok' | 'fail' | 'fail-first' | 'hang-first'
   global.fetch = async (url, opts) => {
     const u = String(url);
     if (u.startsWith('https://generativelanguage.googleapis.com/')) {
-      geminiCalls.push({ url: u, body: opts && opts.body ? JSON.parse(opts.body) : undefined });
+      const parsed = opts && opts.body ? JSON.parse(opts.body) : undefined;
+      geminiCalls.push({ url: u, body: parsed });
+      const isInteractions = u.includes('/v1beta/interactions');
+      const model = isInteractions
+        ? (parsed && parsed.model)
+        : ((u.match(/models\/([^:]+):generateContent/) || [])[1]);
       if (geminiMode === 'fail') {
         return { ok: false, status: 500, json: async () => ({ error: { message: 'mock Gemini failure' } }) };
       }
-      if (geminiMode === 'fail-first' && u.includes('gemini-4-hydrogen')) {
+      if (geminiMode === 'fail-first' && model === 'gemini-4-hydrogen') {
         return { ok: false, status: 404, json: async () => ({ error: { message: 'mock model not found' } }) };
+      }
+      if (geminiMode === 'hang-first' && model === 'gemini-4-hydrogen') {
+        // Never answers unless the per-model timeout aborts it.
+        return new Promise((resolve, reject) => {
+          const sig = opts && opts.signal;
+          if (!sig) return; // no signal: hangs forever (production always passes one)
+          if (sig.aborted) {
+            reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+            return;
+          }
+          sig.addEventListener('abort', () => {
+            reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+      }
+      if (isInteractions) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Mocked Gemini answer: your clinic has 2 open denials.' }] }],
+          }),
+        };
       }
       return {
         ok: true, status: 200,
@@ -367,8 +395,8 @@ async function main() {
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
   check('Gemini failing falls back to grounded mode with a real answer',
     r.status === 200 && r.json.mode === 'grounded' && /2 open denial/.test(r.json.answer));
-  // First model 404s (the unversioned-alias failure seen live) → the
-  // agent falls through to the next model and still answers with AI.
+  // First model 404s on the Interactions API (the failure seen live) →
+  // the agent falls through to the next model and still answers with AI.
   geminiMode = 'fail-first';
   const geminiBeforeFirst = geminiCalls.length;
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
@@ -376,10 +404,33 @@ async function main() {
     r.status === 200 && r.json.mode === 'ai' && r.json.aiConnected === true
     && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.'
     && r.json.model === 'gemini-3.8-flash');
-  check('model fallback tried the first model then the next one',
+  check('model fallback tried the first model then the next one, both via Interactions',
     geminiCalls.length === geminiBeforeFirst + 2
-    && geminiCalls[geminiBeforeFirst].url.includes('gemini-4-hydrogen')
-    && geminiCalls[geminiBeforeFirst + 1].url.includes('gemini-3.8-flash'));
+    && geminiCalls[geminiBeforeFirst].url.includes('/v1beta/interactions')
+    && geminiCalls[geminiBeforeFirst].body.model === 'gemini-4-hydrogen'
+    && geminiCalls[geminiBeforeFirst + 1].url.includes('/v1beta/interactions')
+    && geminiCalls[geminiBeforeFirst + 1].body.model === 'gemini-3.8-flash');
+  // First model hangs (the live flake: a stalled Hydrogen used to eat the
+  // whole shared 20s budget) → the per-model timeout fires and the next
+  // model still answers with AI, quickly, and the attempts are logged.
+  geminiMode = 'hang-first';
+  process.env.GEMINI_TIMEOUT_MS = '200';
+  const hangLogs = [];
+  const origLog = console.log;
+  console.log = (...args) => { hangLogs.push(args.join(' ')); };
+  const hangStart = Date.now();
+  r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'How many denials do we have?' }, ownerCookie);
+  const hangMs = Date.now() - hangStart;
+  console.log = origLog;
+  delete process.env.GEMINI_TIMEOUT_MS;
+  check('hanging first model times out per-model and the next model answers with AI',
+    r.status === 200 && r.json.mode === 'ai' && r.json.model === 'gemini-3.8-flash'
+    && r.json.answer === 'Mocked Gemini answer: your clinic has 2 open denials.');
+  check('hanging first model did not eat the whole budget (answered in under 3s)',
+    hangMs < 3000);
+  check('per-model attempts are logged (hydrogen timeout, 3.8-flash ok)',
+    hangLogs.some((l) => /\[gemini\] gemini-4-hydrogen timeout/.test(l))
+    && hangLogs.some((l) => /\[gemini\] gemini-3.8-flash ok/.test(l)));
   geminiMode = 'ok';
   delete process.env.GEMINI_API_KEY;
 
