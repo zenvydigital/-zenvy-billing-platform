@@ -2,23 +2,26 @@
 
 /**
  * Pass 13 verification test — backend: themes + cover photo + revenue
- * chart + recent activity.
+ * chart + recent activity. (Pass 14: the theme system is now exactly
+ * two Google modes — 'light' (Day) and 'dark' (Night). The old presets
+ * purple / zenvy / teal / custom are gone; resolveTheme() falls back
+ * to 'light' for any legacy id, and the branding PATCH rejects them.)
  *
  * Runs the branding + analytics + clinics routers over HTTP against an
  * in-memory Postgres (pg-mem). No live DB, no network, no real data.
  *
  * Covers:
  *   - migration 021 columns (theme_preset/sidebar/accent/mode, cover_data)
- *     + the theme_preset CHECK (invalid preset rejected by the DB);
+ *     + the theme_preset CHECK (invalid preset rejected by the DB —
+ *     Pass 14: only 'light' / 'dark', per migration 024);
  *   - src/themes.js resolveTheme: the exact 17-field resolved shape for
- *     every preset, custom derivation by relative luminance (dark sidebar
- *     -> white rgba overlays, light sidebar -> dark rgba overlays),
- *     invalid preset -> purple, missing input -> purple defaults;
- *   - branding GET defaults (themePreset 'purple', resolved purple theme,
- *     hasCover false, themes picker list of 5);
- *   - PATCH each preset -> GET shows it with matching resolved values;
- *     custom values are STORED while a preset is active and restored
- *     when returning to Custom;
+ *     both modes; invalid / legacy preset -> light, missing input ->
+ *     light defaults;
+ *   - branding GET defaults (themePreset 'light', resolved light theme,
+ *     hasCover false, themes picker list of 2);
+ *   - PATCH each mode -> GET shows it with matching resolved values;
+ *     themeSidebar / themeAccent / themeMode are still STORED but no
+ *     longer change the resolved theme (Custom is gone);
  *   - PATCH invalid preset / bad hex / bad mode -> 400, stored value
  *     unchanged;
  *   - cover upload accept (small valid PNG) and reject (wrong type,
@@ -145,62 +148,49 @@ async function main() {
   };
 
   // --- themes helper (unit) ---------------------------------------------
+  // Pass 14: exactly TWO modes — 'light' (Google Day) and 'dark'
+  // (Google Night). No presets, no custom/manual colours.
   const { THEME_PRESETS, resolveTheme } = require('../src/themes');
-  check('THEME_PRESETS has 5 entries (purple, zenvy, teal, dark, custom) — Purple first, it is the default',
-    THEME_PRESETS.length === 5
-    && THEME_PRESETS.map((p) => p.id).join(',') === 'purple,zenvy,teal,dark,custom'
+  check("THEME_PRESETS has 2 entries (light/Day, dark/Night) — Light first, it is the default",
+    THEME_PRESETS.length === 2
+    && THEME_PRESETS.map((p) => p.id).join(',') === 'light,dark'
+    && THEME_PRESETS.map((p) => p.name).join(',') === 'Day,Night'
     && THEME_PRESETS.every((p) => ['id', 'name', 'sidebar', 'accent', 'mode'].every((k) => k in p)));
-  check('purple picker entry keeps the gradient sidebar',
-    THEME_PRESETS.find((p) => p.id === 'purple').sidebar === 'linear-gradient(180deg,#4c1d95,#6d28d9)');
-  for (const preset of ['zenvy', 'purple', 'teal', 'dark', 'custom']) {
+  check('light picker entry is the white Day sidebar, dark is the dark Night sidebar',
+    THEME_PRESETS.find((p) => p.id === 'light').sidebar === '#ffffff'
+    && THEME_PRESETS.find((p) => p.id === 'dark').sidebar === '#303134');
+  for (const preset of ['light', 'dark']) {
     const t = resolveTheme({ preset });
     check(`resolveTheme(${preset}) returns exactly the 17 contract fields`,
       JSON.stringify(Object.keys(t).sort()) === JSON.stringify(THEME_KEYS) && t.preset === preset);
   }
-  const zenvy = resolveTheme({ preset: 'zenvy' });
-  check('zenvy resolved theme is navy + gold, light',
-    zenvy.sidebar === '#0b1f3a' && zenvy.sidebarText === '#ffffff' && zenvy.sidebarMuted === '#b9c4d6'
-    && zenvy.sidebarHover === 'rgba(255,255,255,.08)' && zenvy.sidebarActive === 'rgba(255,255,255,.13)'
-    && zenvy.sidebarBorder === 'rgba(255,255,255,.10)' && zenvy.accent === '#c9a227'
-    && zenvy.mode === 'light' && zenvy.bg === '#f8f9fa' && zenvy.lineSoft === '#e8eaed' && zenvy.hover === '#f1f3f4');
-  const purple = resolveTheme({ preset: 'purple' });
-  check('purple resolved theme: gradient sidebar, violet page colours',
-    purple.sidebar === 'linear-gradient(180deg,#4c1d95,#6d28d9)' && purple.sidebarMuted === '#d8b4fe'
-    && purple.accent === '#7c3aed' && purple.bg === '#f5f3ff' && purple.line === '#ddd6fe'
-    && purple.lineSoft === '#ede9fe' && purple.hover === '#ede9fe'
-    && purple.sidebarHover === 'rgba(255,255,255,.08)');
-  const teal = resolveTheme({ preset: 'teal' });
-  check('teal resolved theme: white sidebar, dark text, light tints',
-    teal.sidebar === '#ffffff' && teal.sidebarText === '#202124' && teal.sidebarMuted === '#5f6368'
-    && teal.sidebarHover === '#f1f3f4' && teal.sidebarActive === '#ccfbf1' && teal.sidebarBorder === '#dadce0'
-    && teal.accent === '#0d9488' && teal.mode === 'light');
+  const light = resolveTheme({ preset: 'light' });
+  check('light resolved theme is Google Day (white, Google blue)',
+    light.sidebar === '#ffffff' && light.sidebarText === '#202124' && light.sidebarMuted === '#5f6368'
+    && light.sidebarHover === '#f1f3f4' && light.sidebarActive === '#e8f0fe'
+    && light.sidebarBorder === '#dadce0' && light.accent === '#1a73e8'
+    && light.mode === 'light' && light.bg === '#ffffff' && light.surface === '#f8f9fa'
+    && light.ink === '#202124' && light.inkSoft === '#3c4043' && light.muted === '#5f6368'
+    && light.line === '#dadce0' && light.lineSoft === '#e8eaed' && light.hover === '#f1f3f4');
   const dark = resolveTheme({ preset: 'dark' });
-  check('dark resolved theme: dark page, gold accent',
-    dark.mode === 'dark' && dark.sidebar === '#0f1113' && dark.sidebarText === '#e8eaed'
-    && dark.accent === '#c9a227' && dark.bg === '#121417' && dark.surface === '#1e2126'
-    && dark.lineSoft === '#2a2e35' && dark.hover === '#2a2e35');
-  const customDark = resolveTheme({ preset: 'custom', sidebar: '#123456', accent: '#abcdef', mode: 'dark' });
-  check('custom dark sidebar: stored colours used, white rgba overlays, dark page',
-    customDark.sidebar === '#123456' && customDark.accent === '#abcdef' && customDark.mode === 'dark'
-    && customDark.sidebarText === '#ffffff' && customDark.sidebarHover === 'rgba(255,255,255,.08)'
-    && customDark.sidebarActive === 'rgba(255,255,255,.13)' && customDark.sidebarBorder === 'rgba(255,255,255,.10)'
-    && customDark.bg === '#121417' && customDark.lineSoft === '#2a2e35');
-  const customLight = resolveTheme({ preset: 'custom', sidebar: '#ffffff', accent: '#111111', mode: 'light' });
-  check('custom light sidebar: dark text + dark rgba overlays, light page',
-    customLight.sidebarText === '#202124' && customLight.sidebarMuted === '#5f6368'
-    && customLight.sidebarHover === 'rgba(0,0,0,.06)' && customLight.sidebarActive === 'rgba(0,0,0,.09)'
-    && customLight.sidebarBorder === '#dadce0' && customLight.mode === 'light' && customLight.bg === '#f8f9fa');
-  check('custom with nothing stored falls back to zenvy defaults',
-    resolveTheme({ preset: 'custom' }).sidebar === '#0b1f3a'
-    && resolveTheme({ preset: 'custom' }).accent === '#c9a227'
-    && resolveTheme({ preset: 'custom' }).mode === 'light');
-  check('invalid preset resolves as purple, missing input resolves as purple (Purple is the default)',
-    resolveTheme({ preset: 'neon' }).preset === 'purple'
-    && resolveTheme(null).preset === 'purple' && resolveTheme({}).preset === 'purple');
-  check('zenvy still resolves explicitly (navy + gold) when a clinic picks it',
-    resolveTheme({ preset: 'zenvy' }).preset === 'zenvy'
-    && resolveTheme({ preset: 'zenvy' }).sidebar === '#0b1f3a'
-    && resolveTheme({ preset: 'zenvy' }).accent === '#c9a227');
+  check('dark resolved theme is Google Night (dark, light Google blue)',
+    dark.sidebar === '#303134' && dark.sidebarText === '#e8eaed' && dark.sidebarMuted === '#9aa0a6'
+    && dark.sidebarHover === 'rgba(255,255,255,.08)' && dark.sidebarActive === 'rgba(255,255,255,.13)'
+    && dark.sidebarBorder === '#5f6368' && dark.accent === '#8ab4f8'
+    && dark.mode === 'dark' && dark.bg === '#202124' && dark.surface === '#303134'
+    && dark.ink === '#e8eaed' && dark.inkSoft === '#c8cdd2' && dark.muted === '#9aa0a6'
+    && dark.line === '#5f6368' && dark.lineSoft === '#3c4043' && dark.hover === '#35363a');
+  // Every legacy id falls back to light — the old presets are gone,
+  // not renamed: 'zenvy', 'purple', 'teal', 'custom', 'neon', missing.
+  for (const legacy of ['zenvy', 'purple', 'teal', 'custom', 'neon']) {
+    check(`legacy preset '${legacy}' resolves as light (the preset is gone)`,
+      resolveTheme({ preset: legacy }).preset === 'light'
+      && resolveTheme({ preset: legacy }).sidebar === '#ffffff'
+      && resolveTheme({ preset: legacy }).accent === '#1a73e8');
+  }
+  check('missing input resolves as light (Light is the default)',
+    resolveTheme(null).preset === 'light' && resolveTheme({}).preset === 'light'
+    && resolveTheme().preset === 'light');
 
   // --- test images ------------------------------------------------------
   // Real 1x1 transparent PNG (magic bytes 89 50 4E 47).
@@ -243,32 +233,30 @@ async function main() {
 
   // --- GET: theme defaults ----------------------------------------------
   r = await req('GET', `/api/clinics/${clinicA}/branding`, undefined, ownerCookie);
-  check('GET defaults: themePreset purple, purple theme, hasCover false, 5 themes (Purple first)',
-    r.status === 200 && r.json.branding.themePreset === 'purple'
+  check('GET defaults: themePreset light, light theme, hasCover false, 2 themes (Light first)',
+    r.status === 200 && r.json.branding.themePreset === 'light'
     && r.json.branding.themeSidebar === null && r.json.branding.themeAccent === null
     && r.json.branding.themeMode === null
     && r.json.branding.hasCover === false && r.json.branding.coverDataUrl === null
-    && r.json.branding.theme.sidebar === 'linear-gradient(180deg,#4c1d95,#6d28d9)' && r.json.branding.theme.accent === '#7c3aed'
-    && r.json.branding.theme.mode === 'light'
+    && r.json.branding.theme.sidebar === '#ffffff' && r.json.branding.theme.accent === '#1a73e8'
+    && r.json.branding.theme.mode === 'light' && r.json.branding.theme.bg === '#ffffff'
     && JSON.stringify(Object.keys(r.json.branding.theme).sort()) === JSON.stringify(THEME_KEYS)
-    && Array.isArray(r.json.branding.themes) && r.json.branding.themes.length === 5
-    && r.json.branding.themes.map((t) => t.id).join(',') === 'purple,zenvy,teal,dark,custom');
+    && Array.isArray(r.json.branding.themes) && r.json.branding.themes.length === 2
+    && r.json.branding.themes.map((t) => t.id).join(',') === 'light,dark');
   check('GET defaults keep the old branding fields',
     r.json.branding.name === 'Clinic A' && r.json.branding.tagline === null
     && r.json.branding.accentColor === null && r.json.branding.hasLogo === false);
 
-  // --- PATCH each preset --------------------------------------------------
+  // --- PATCH each mode --------------------------------------------------
   const presetExpect = {
-    purple: { sidebar: 'linear-gradient(180deg,#4c1d95,#6d28d9)', accent: '#7c3aed', bg: '#f5f3ff', lineSoft: '#ede9fe' },
-    teal: { sidebar: '#ffffff', accent: '#0d9488', sidebarText: '#202124', sidebarHover: '#f1f3f4' },
-    dark: { sidebar: '#0f1113', accent: '#c9a227', mode: 'dark', bg: '#121417' },
-    zenvy: { sidebar: '#0b1f3a', accent: '#c9a227', mode: 'light', bg: '#f8f9fa' },
+    light: { sidebar: '#ffffff', accent: '#1a73e8', bg: '#ffffff', lineSoft: '#e8eaed', mode: 'light' },
+    dark: { sidebar: '#303134', accent: '#8ab4f8', mode: 'dark', bg: '#202124' },
   };
-  for (const preset of ['purple', 'teal', 'dark', 'zenvy']) {
+  for (const preset of ['light', 'dark']) {
     r = await req('PATCH', `/api/clinics/${clinicA}/branding`, { name: 'Clinic A', themePreset: preset }, ownerCookie);
     const want = presetExpect[preset];
     const t = r.json.branding && r.json.branding.theme;
-    check(`PATCH preset ${preset} -> GET shows it with matching resolved values`,
+    check(`PATCH mode ${preset} -> GET shows it with matching resolved values`,
       r.status === 200 && r.json.branding.themePreset === preset
       && t && t.preset === preset && t.sidebar === want.sidebar && t.accent === want.accent
       && (want.bg === undefined || t.bg === want.bg)
@@ -278,38 +266,32 @@ async function main() {
       && (want.sidebarHover === undefined || t.sidebarHover === want.sidebarHover));
   }
 
-  // --- custom values stored while a preset is active ---------------------
+  // --- stored custom colours no longer change the resolved theme -------
+  // themeSidebar / themeAccent / themeMode are still accepted and
+  // stored (the columns are kept, nullable) but the Custom preset is
+  // gone, so they must NOT move the resolved theme off the Google mode.
   r = await req('PATCH', `/api/clinics/${clinicA}/branding`,
-    { name: 'Clinic A', themePreset: 'purple', themeSidebar: '#112233', themeAccent: '#445566', themeMode: 'dark' },
+    { name: 'Clinic A', themePreset: 'light', themeSidebar: '#112233', themeAccent: '#445566', themeMode: 'dark' },
     ownerCookie);
-  check('custom values stored while purple is active (preset still resolves)',
-    r.status === 200 && r.json.branding.themePreset === 'purple'
+  check('stored custom colours do not change the resolved Light theme',
+    r.status === 200 && r.json.branding.themePreset === 'light'
     && r.json.branding.themeSidebar === '#112233' && r.json.branding.themeAccent === '#445566'
-    && r.json.branding.themeMode === 'dark' && r.json.branding.theme.accent === '#7c3aed');
-  r = await req('PATCH', `/api/clinics/${clinicA}/branding`, { name: 'Clinic A', themePreset: 'custom' }, ownerCookie);
-  check('returning to Custom restores the stored values',
-    r.status === 200 && r.json.branding.themePreset === 'custom'
-    && r.json.branding.theme.sidebar === '#112233' && r.json.branding.theme.accent === '#445566'
-    && r.json.branding.theme.mode === 'dark' && r.json.branding.theme.bg === '#121417');
-
-  // --- PATCH custom (brief's exact example) ------------------------------
-  r = await req('PATCH', `/api/clinics/${clinicA}/branding`,
-    { name: 'Clinic A', themePreset: 'custom', themeSidebar: '#123456', themeAccent: '#abcdef', themeMode: 'dark' },
-    ownerCookie);
-  check("PATCH custom {sidebar #123456, accent #abcdef, mode dark} resolves to them",
-    r.status === 200 && r.json.branding.theme.sidebar === '#123456'
-    && r.json.branding.theme.accent === '#abcdef' && r.json.branding.theme.mode === 'dark'
-    && r.json.branding.theme.bg === '#121417' && r.json.branding.theme.sidebarText === '#ffffff'
-    && r.json.branding.theme.sidebarHover === 'rgba(255,255,255,.08)');
+    && r.json.branding.themeMode === 'dark' && r.json.branding.theme.accent === '#1a73e8'
+    && r.json.branding.theme.bg === '#ffffff' && r.json.branding.theme.mode === 'light');
   r = await req('GET', `/api/clinics/${clinicA}/branding`, undefined, ownerCookie);
-  check('GET after custom PATCH shows the stored custom theme',
-    r.json.branding.themePreset === 'custom' && r.json.branding.themeSidebar === '#123456'
-    && r.json.branding.themeAccent === '#abcdef' && r.json.branding.themeMode === 'dark');
+  check('GET after storing custom colours still shows the Light theme',
+    r.json.branding.themePreset === 'light' && r.json.branding.themeSidebar === '#112233'
+    && r.json.branding.themeAccent === '#445566' && r.json.branding.themeMode === 'dark'
+    && r.json.branding.theme.accent === '#1a73e8');
 
   // --- PATCH validation: invalid theme values -----------------------------
   const beforeBad = (await req('GET', `/api/clinics/${clinicA}/branding`, undefined, ownerCookie)).json.branding;
   const badPatches = [
     ['invalid preset', { name: 'Clinic A', themePreset: 'neon' }],
+    ['legacy preset purple', { name: 'Clinic A', themePreset: 'purple' }],
+    ['legacy preset zenvy', { name: 'Clinic A', themePreset: 'zenvy' }],
+    ['legacy preset teal', { name: 'Clinic A', themePreset: 'teal' }],
+    ['legacy preset custom', { name: 'Clinic A', themePreset: 'custom' }],
     ['bad themeSidebar hex', { name: 'Clinic A', themeSidebar: '#xyz' }],
     ['short themeSidebar hex', { name: 'Clinic A', themeSidebar: '#12345' }],
     ['bad themeAccent hex', { name: 'Clinic A', themeAccent: 'red' }],
@@ -325,13 +307,14 @@ async function main() {
     && r.json.branding.themeSidebar === beforeBad.themeSidebar
     && r.json.branding.themeAccent === beforeBad.themeAccent
     && r.json.branding.themeMode === beforeBad.themeMode);
-  // Null clears a custom colour / mode (preset stays custom, resolves to defaults).
+  // Null clears a stored custom colour / mode (preset stays light,
+  // resolved theme is still the Google Light theme).
   r = await req('PATCH', `/api/clinics/${clinicA}/branding`,
     { name: 'Clinic A', themeSidebar: null, themeAccent: null, themeMode: null }, ownerCookie);
   check('PATCH null themeSidebar/themeAccent/themeMode clears them',
     r.status === 200 && r.json.branding.themeSidebar === null && r.json.branding.themeAccent === null
-    && r.json.branding.themeMode === null && r.json.branding.theme.sidebar === '#0b1f3a'
-    && r.json.branding.theme.mode === 'light');
+    && r.json.branding.themeMode === null && r.json.branding.theme.sidebar === '#ffffff'
+    && r.json.branding.theme.mode === 'light' && r.json.branding.theme.accent === '#1a73e8');
 
   // --- cover upload: accept ----------------------------------------------
   r = await req('POST', `/api/clinics/${clinicA}/branding/cover`, { coverDataUrl: PNG_1X1 }, ownerCookie);
@@ -399,7 +382,7 @@ async function main() {
   r = await req('GET', `/api/clinics/${clinicA}/branding`, undefined, ownerCookie);
   check("clinic B changes did not leak into clinic A",
     r.json.branding.logoDataUrl === PNG_1X1 && r.json.branding.hasCover === false
-    && r.json.branding.themePreset === 'custom');
+    && r.json.branding.themePreset === 'light');
   // A's logo/cover are the same tiny PNG bytes as B's here, so prove
   // isolation by content: give A a distinct cover, then B's GET must
   // not contain it.

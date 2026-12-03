@@ -323,14 +323,15 @@ async function main() {
     };
 
     /* --- issue 2: theme save race ------------------------------------- */
+    // Pass 14: the two modes are Light (Day) and Dark (Night).
     T.state.user = clinicUserObj; T.state.clinicId = clinicId; T.state.clinics = [clinicObj];
-    T.state.branding = { name: 'Render Clinic', themePreset: 'purple' };
-    docEl.dataset.theme = 'purple';
-    check('theme: server starts on purple', (await getServerBranding()).themePreset === 'purple');
+    T.state.branding = { name: 'Render Clinic', themePreset: 'light' };
+    docEl.dataset.theme = 'light';
+    check('theme: server starts on light', (await getServerBranding()).themePreset === 'light');
 
     function makePresetRoot() {
       const rootEl = new FakeEl('div');
-      for (const [id, label] of [['purple', 'Purple (Default)'], ['dark', 'Dark']]) {
+      for (const [id, label] of [['light', 'Light'], ['dark', 'Dark']]) {
         const btn = new FakeEl('button');
         btn.dataset.action = 'brand-theme-preset';
         btn.dataset.preset = id;
@@ -350,7 +351,7 @@ async function main() {
     const rootEl = makePresetRoot();
     T.wireBranding(rootEl);
     const darkBtn = presetBtn(rootEl, 'dark');
-    const purpleBtn = presetBtn(rootEl, 'purple');
+    const lightBtn = presetBtn(rootEl, 'light');
     const darkName = darkBtn.querySelector('.pname');
     // Dispatch on the ROOT (the listener lives there; a real DOM
     // bubbles the click from the button up to it).
@@ -358,11 +359,11 @@ async function main() {
     // Synchronously after the click (the PATCH is still in flight):
     check('theme race: optimistic paint applies Dark at once', docEl.dataset.theme === 'dark');
     check('theme race: preset buttons are disabled while the save is in flight',
-      darkBtn.disabled === true && purpleBtn.disabled === true);
+      darkBtn.disabled === true && lightBtn.disabled === true);
     check('theme race: clicked preset shows a Saving… state', darkName.textContent === 'Saving…');
     check('theme race: NO success toast before the save resolves', toastEl.textContent !== 'Theme updated.');
     // Navigate to Dashboard immediately, and refresh branding mid-save
-    // (the exact read that used to revert the theme to Purple).
+    // (the exact read that used to revert the theme to Light).
     T.state.tab = 'dashboard';
     const navP = T.renderTab();
     const brandP = T.applyBranding();
@@ -374,23 +375,23 @@ async function main() {
     // Failure case: the PATCH rejects — theme rolls back, error toast, never a success toast.
     await realFetch(`${base}/api/clinics/${clinicId}/branding`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: clinicCookie },
-      body: JSON.stringify({ name: 'Render Clinic', themePreset: 'purple' }),
+      body: JSON.stringify({ name: 'Render Clinic', themePreset: 'light' }),
     });
-    check('theme failure: server reset to purple', (await getServerBranding()).themePreset === 'purple');
+    check('theme failure: server reset to light', (await getServerBranding()).themePreset === 'light');
     patchDelayMs = 0;
     patchShouldFail = true;
     T.state.tab = 'settings';
-    T.state.branding = { name: 'Render Clinic', themePreset: 'purple' };
-    docEl.dataset.theme = 'purple';
+    T.state.branding = { name: 'Render Clinic', themePreset: 'light' };
+    docEl.dataset.theme = 'light';
     toastEl.textContent = '';
     const rootEl2 = makePresetRoot();
     T.wireBranding(rootEl2);
     const darkBtn2 = presetBtn(rootEl2, 'dark');
     await rootEl2.dispatch('click', { target: darkBtn2 });
-    check('theme failure: optimistic Dark rolls back to the server-saved Purple', docEl.dataset.theme === 'purple');
+    check('theme failure: optimistic Dark rolls back to the server-saved Light', docEl.dataset.theme === 'light');
     check('theme failure: error toast shows, never a success toast',
       toastEl.className === 'err' && /Theme save failed/.test(toastEl.textContent) && toastEl.textContent !== 'Theme updated.');
-    check('theme failure: server still on purple', (await getServerBranding()).themePreset === 'purple');
+    check('theme failure: server still on light', (await getServerBranding()).themePreset === 'light');
     patchShouldFail = false;
 
     /* --- issue 5: /brief no longer claims chat status (server) -------- */

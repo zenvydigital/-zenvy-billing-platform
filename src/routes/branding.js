@@ -27,12 +27,11 @@
  * accentColor may be sent as null to clear them. Omitted fields keep
  * their stored value (merge, never blank).
  *
- * Theme (Pass 13): themePreset must be one of 'zenvy', 'purple',
- * 'teal', 'dark', 'custom'; themeSidebar / themeAccent must be a
- * 6-digit hex colour or null; themeMode must be 'light', 'dark' or
- * null. Custom values are STORED even while a preset is active, so
- * returning to Custom restores them; the resolved theme only uses them
- * when the preset is 'custom' (see src/themes.js).
+ * Theme (Pass 14 — Google colours): themePreset must be 'light'
+ * (Google Day) or 'dark' (Google Night); there are no other presets.
+ * themeSidebar / themeAccent / themeMode are still accepted and stored
+ * (the columns are kept, nullable) but no longer used by the theme
+ * system — the Custom/manual preset was removed with the old presets.
  *
  * Logo upload: JSON { logoDataUrl } — a PNG or JPEG data URL only,
  * decoded size at most 500KB. Cover upload: JSON { coverDataUrl } —
@@ -69,7 +68,7 @@ const MAX_LOGO_BYTES = 500 * 1024; // 500KB decoded
 const MAX_COVER_BYTES = 1024 * 1024; // 1MB decoded
 const IMAGE_PREFIX = /^data:image\/(png|jpeg);base64,/;
 
-const THEME_PRESETS = ['zenvy', 'purple', 'teal', 'dark', 'custom'];
+const THEME_PRESETS = ['light', 'dark'];
 const THEME_MODES = ['light', 'dark'];
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
@@ -140,27 +139,28 @@ function validateBrandingPatch(body) {
     }
     accentColor = accentColor.trim();
   }
-  // Theme (Pass 13). Omitted fields keep their stored value; null clears
-  // a custom colour / mode. Custom values are stored even while a preset
-  // is active, so returning to Custom restores them.
+  // Theme (Pass 14 — Google colours: 'light' / 'dark' only). Omitted
+  // fields keep their stored value; null clears a custom colour / mode.
+  // themeSidebar / themeAccent / themeMode are stored but unused now
+  // that the Custom preset is gone.
   let themePreset = body.themePreset;
   if (themePreset !== undefined && themePreset !== null) {
     if (typeof themePreset !== 'string' || !THEME_PRESETS.includes(themePreset.trim())) {
-      throw new ApiError(400, "Theme must be one of 'zenvy', 'purple', 'teal', 'dark' or 'custom'.");
+      throw new ApiError(400, "Theme must be 'light' or 'dark'.");
     }
     themePreset = themePreset.trim();
   }
   let themeSidebar = body.themeSidebar;
   if (themeSidebar !== undefined && themeSidebar !== null) {
     if (typeof themeSidebar !== 'string' || !HEX_COLOR.test(themeSidebar.trim())) {
-      throw new ApiError(400, 'Theme sidebar colour must be a 6-digit hex colour, e.g. #0b1f3a.');
+      throw new ApiError(400, 'Theme sidebar colour must be a 6-digit hex colour, e.g. #1a73e8.');
     }
     themeSidebar = themeSidebar.trim();
   }
   let themeAccent = body.themeAccent;
   if (themeAccent !== undefined && themeAccent !== null) {
     if (typeof themeAccent !== 'string' || !HEX_COLOR.test(themeAccent.trim())) {
-      throw new ApiError(400, 'Theme accent colour must be a 6-digit hex colour, e.g. #c9a227.');
+      throw new ApiError(400, 'Theme accent colour must be a 6-digit hex colour, e.g. #8ab4f8.');
     }
     themeAccent = themeAccent.trim();
   }
@@ -200,7 +200,7 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
     if (themePreset !== undefined) {
       sets.push(`theme_preset = $${i}`);
       // theme_preset is NOT NULL: a null clears back to the default preset.
-      params.push(themePreset === null ? 'purple' : themePreset);
+      params.push(themePreset === null ? 'light' : themePreset);
       i += 1;
     }
     if (themeSidebar !== undefined) {

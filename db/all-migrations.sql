@@ -12,9 +12,13 @@
 -- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
 -- Pass 13 (branch pass12): themes + cover photo (021).
 -- Pass 13.1 (branch pass12): owner profile picture, separate from the clinic logo (022).
+-- Pass 14 (branch pass12): Google colours — Light / Dark only (024).
+--   Supersedes 023 (Purple default): 'dark' stays 'dark', everything else -> 'light',
+--   default 'light', CHECK re-added for ('light', 'dark'). Run the whole file
+--   (023 then 024) — the net result is the Pass 14 state.
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 022_avatar.sql, in order, with exactly FIVE adjustments so this
+-- 024_google_themes.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -1053,6 +1057,36 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT;
 ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'purple';
 UPDATE clinics SET theme_preset = 'purple' WHERE theme_preset = 'zenvy';
 
+-- ----------------------------------------------------------------------------
+-- 024_google_themes.sql (Pass 14)
+-- ----------------------------------------------------------------------------
+-- 024_google_themes.sql — Pass 14 (Google colours: Light / Dark only)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- The theme system is now exactly two modes: 'light' (Google Day) and
+-- 'dark' (Google Night). The old presets are gone: 'dark' stays 'dark',
+-- EVERYTHING else ('zenvy', 'purple', 'teal', 'custom', anything) becomes
+-- 'light', and the column default becomes 'light'. This SUPERSEDES
+-- migration 023 (Purple default) — 023 must NOT be run on its own.
+-- The CHECK constraint from 021 only allowed the old preset ids, so it
+-- is dropped and re-added for ('light', 'dark') BEFORE the UPDATE —
+-- otherwise updating rows to 'light' would violate the old CHECK.
+-- Two DROP statements, because the two engines name the original inline
+-- CHECK differently (same convention as 006_pass5.sql / 010_integrations.sql):
+-- real Postgres calls it clinics_theme_preset_check (its
+-- <table>_<column>_check convention), while pg-mem (test only) calls it
+-- clinics_constraint_3. Each DROP is IF EXISTS, so on either engine the
+-- name that does not exist is a harmless no-op.
+-- theme_sidebar / theme_accent / theme_mode are KEPT (nullable, unused):
+-- no columns are dropped.
+
+ALTER TABLE clinics DROP CONSTRAINT IF EXISTS clinics_theme_preset_check;
+ALTER TABLE clinics DROP CONSTRAINT IF EXISTS clinics_constraint_3;
+ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
+UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
+ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1076,5 +1110,6 @@ INSERT INTO schema_migrations (filename) VALUES
   ('020_agent_tasks.sql'),
   ('021_themes.sql'),
   ('022_avatar.sql'),
-  ('023_purple_default.sql')
+  ('023_purple_default.sql'),
+  ('024_google_themes.sql')
 ON CONFLICT (filename) DO NOTHING;

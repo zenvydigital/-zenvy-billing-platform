@@ -328,7 +328,7 @@ async function main() {
         console.log(`  [shot] pass13-4-cover-preview-${label}.png  ${JSON.stringify(prev)}`);
         await ctx.close();
       };
-      await shotFresh('zenvy', 'light');
+      await shotFresh('light', 'light');
       await shotFresh('dark', 'dark');
 
       /* --- stale v1 service worker ---------------------------------- */
@@ -343,7 +343,7 @@ async function main() {
       check('stale seed: OLD_CSS really lacks the fix (strip hit both rules)',
         OLD_CSS !== css && bannerOld && !/padding:\s*14px 0/.test(bannerOld[0])
         && previewOld && !/padding:\s*10px 0/.test(previewOld[0]));
-      await setTheme('zenvy');
+      await setTheme('light');
       const staleCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       await staleCtx.addCookies([{ name: 'zenvy_session', value: cookieValue, domain: '127.0.0.1', path: '/' }]);
       // While seeding, /sw.js answers with the reconstructed v1 worker.

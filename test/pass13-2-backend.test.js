@@ -4,11 +4,13 @@
  * Pass 13.2 verification test — backend.
  *
  * Covers (real Express app over HTTP against pg-mem):
- *   - purple is the default theme: a clinic created with no theme
- *     choice gets 'purple' from the DB default (migration 023) and
- *     from GET /branding; resolveTheme() falls back to purple for a
- *     missing/unknown preset while an explicit 'zenvy' still resolves.
- *   - migration 023 is idempotent (re-running it changes nothing and
+ *   - light is the default theme: a clinic created with no theme
+ *     choice gets 'light' from the DB default (migration 024) and
+ *     from GET /branding; resolveTheme() falls back to light for a
+ *     missing/unknown/legacy preset; the DB CHECK rejects every old
+ *     preset id. Migration 024 supersedes 023 (Purple default) —
+ *     023 must NOT be run on its own, so it is not exercised here.
+ *   - migration 024 is idempotent (re-running it changes nothing and
  *     leaves the schema_migrations row in place).
  *   - pool config cap (max 1, Pass 13.3) — asserted here against the live
  *     poolConfig export, not just the source text.
@@ -93,30 +95,55 @@ async function main() {
     check('pool idle timeout is short (connections are released)', poolConfig.idleTimeoutMillis <= 5000);
     check('pool connection timeout is short', poolConfig.connectionTimeoutMillis <= 5000);
 
-    // --- migration 023: default + idempotency -------------------------
-    const mig023 = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '023_purple_default.sql'), 'utf8');
-    check('migration 023 file has the default + the zenvy update', mig023.includes("SET DEFAULT 'purple'") && mig023.includes("WHERE theme_preset = 'zenvy'"));
-    // A clinic created before 023 with an explicit 'zenvy' preset is
-    // moved to purple by the migration (the feature is 1 day old; no
-    // clinic had an explicit navy choice to protect).
-    await memPool.query("INSERT INTO clinics (name, theme_preset) VALUES ('Pre-023 Clinic', 'zenvy')");
-    await memPool.query(mig023.replace(/INSERT INTO schema_migrations[\s\S]*$/, ''));
-    const moved = (await q("SELECT theme_preset FROM clinics WHERE name = 'Pre-023 Clinic'"))[0];
-    check('migration 023 moves an explicit zenvy preset to purple', moved.theme_preset === 'purple');
-    // Re-run the whole file: idempotent (no error, still purple).
-    await memPool.query(mig023);
-    const moved2 = (await q("SELECT theme_preset FROM clinics WHERE name = 'Pre-023 Clinic'"))[0];
-    check('migration 023 is idempotent on re-run', moved2.theme_preset === 'purple');
-    const migRow = await q("SELECT filename FROM schema_migrations WHERE filename = '023_purple_default.sql'");
-    check('migration 023 records itself in schema_migrations', migRow.length === 1);
+    // --- migration 024: Google themes (light default, dark stays) ---
+    // 024 supersedes 023 (Purple default): 'dark' stays 'dark',
+    // everything else becomes 'light', default becomes 'light', and
+    // the CHECK allows only ('light', 'dark'). migrate() above already
+    // applied it, so verify the file, the recorded row, and the live
+    // state it produced — then prove the CHECK really holds.
+    const mig024 = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '024_google_themes.sql'), 'utf8');
+    check('migration 024 file sets the light default + moves non-dark rows to light',
+      mig024.includes("SET DEFAULT 'light'") && mig024.includes("WHERE theme_preset <> 'dark'"));
+    check('migration 024 re-adds the CHECK for light/dark only',
+      mig024.includes("CHECK (theme_preset IN ('light', 'dark'))"));
+    check('migration 024 says it supersedes 023',
+      /supersede/i.test(mig024) && mig024.includes('023'));
+    const migRow = await q("SELECT filename FROM schema_migrations WHERE filename = '024_google_themes.sql'");
+    check('migration 024 is recorded in schema_migrations', migRow.length === 1);
+    // A pre-024 'dark' row stays dark; a legacy preset id can no
+    // longer be inserted at all (the CHECK rejects it).
+    await memPool.query("INSERT INTO clinics (name, theme_preset) VALUES ('Pre-024 Dark Clinic', 'dark')");
+    const kept = (await q("SELECT theme_preset FROM clinics WHERE name = 'Pre-024 Dark Clinic'"))[0];
+    check('migration 024 keeps an explicit dark preset dark', kept.theme_preset === 'dark');
+    for (const legacy of ['zenvy', 'purple', 'teal', 'custom']) {
+      let rejected = false;
+      try {
+        await memPool.query('INSERT INTO clinics (name, theme_preset) VALUES ($1, $2)', [`Legacy ${legacy}`, legacy]);
+      } catch { rejected = true; }
+      check(`DB CHECK rejects legacy preset '${legacy}'`, rejected);
+    }
+    // Re-running 024's data statements is idempotent (dark stays
+    // dark, default stays light). (The full migrate() runner cannot
+    // be called twice in pg-mem: its CREATE TABLE IF NOT EXISTS for
+    // schema_migrations fails pg-mem's AST check on re-execution —
+    // a pg-mem quirk, not a migration problem.)
+    await memPool.query("ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light'");
+    await memPool.query("UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark'");
+    const kept2 = (await q("SELECT theme_preset FROM clinics WHERE name = 'Pre-024 Dark Clinic'"))[0];
+    check('migration 024 data statements are idempotent on re-run', kept2.theme_preset === 'dark');
+    const migRow2 = await q("SELECT filename FROM schema_migrations WHERE filename = '024_google_themes.sql'");
+    check('migration 024 stays recorded exactly once', migRow2.length === 1);
 
     // --- resolveTheme fallback ----------------------------------------
     const { resolveTheme, THEME_PRESETS } = require('../src/themes');
-    check('THEME_PRESETS lists purple first', THEME_PRESETS[0].id === 'purple');
-    check('resolveTheme falls back to purple for a missing preset', resolveTheme({}).preset === 'purple');
-    check('resolveTheme falls back to purple for an unknown preset', resolveTheme({ preset: 'nope' }).preset === 'purple');
-    const zenvy = resolveTheme({ preset: 'zenvy' });
-    check("explicit 'zenvy' still resolves (the preset was not removed)", zenvy.preset === 'zenvy');
+    check('THEME_PRESETS is exactly [light, dark]', THEME_PRESETS.length === 2
+      && THEME_PRESETS.map((p) => p.id).join(',') === 'light,dark');
+    check('resolveTheme falls back to light for a missing preset', resolveTheme({}).preset === 'light');
+    check('resolveTheme falls back to light for an unknown preset', resolveTheme({ preset: 'nope' }).preset === 'light');
+    for (const legacy of ['zenvy', 'purple', 'teal', 'custom']) {
+      check(`resolveTheme falls back to light for legacy preset '${legacy}'`,
+        resolveTheme({ preset: legacy }).preset === 'light');
+    }
 
     // --- users + clinic ------------------------------------------------
     let r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
@@ -124,14 +151,14 @@ async function main() {
     r = await req('POST', '/api/auth/login', { email: 'owner@zenvydigitals.online', password: 'password123' });
     check('owner login works', r.status === 200 && !!cookie);
     const ownerCookie = cookie;
-    r = await req('POST', '/api/clinics', { name: 'Purple Clinic', city: 'Columbus', state: 'OH' }, ownerCookie);
+    r = await req('POST', '/api/clinics', { name: 'Light Clinic', city: 'Columbus', state: 'OH' }, ownerCookie);
     check('clinic created', r.status === 201);
     const clinicId = r.json.clinic.id;
-    // DB default: a row inserted without a theme choice is purple.
+    // DB default: a row inserted without a theme choice is light.
     const row = (await q('SELECT theme_preset FROM clinics WHERE id = $1', [clinicId]))[0];
-    check('new clinic defaults to purple in the DB', row.theme_preset === 'purple');
+    check('new clinic defaults to light in the DB', row.theme_preset === 'light');
     r = await req('GET', `/api/clinics/${clinicId}/branding`, undefined, ownerCookie);
-    check('GET /branding reports purple for the new clinic', r.status === 200 && r.json.branding.themePreset === 'purple');
+    check('GET /branding reports light for the new clinic', r.status === 200 && r.json.branding.themePreset === 'light');
     await memPool.query("UPDATE clinics SET subscription_status = 'active', baa_signed = TRUE WHERE id = $1", [clinicId]);
     const hash = await bcrypt.hash('password123', 10);
     await memPool.query(

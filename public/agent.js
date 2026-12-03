@@ -14,10 +14,10 @@
  * drops into #tabContent). Listeners are attached on the next tick,
  * after renderTab has set innerHTML.
  *
- * Navy/gold Zenvy branding, BEST/smooth standard, mobile verified
+ * Google-colours Zenvy branding, BEST/smooth standard, mobile verified
  * (single-column cards, wrapping buttons, chat input that stays
- * usable on a narrow screen). Header shows OUR logo —
- * /logo-light.png on navy, consistent with the branded emails.
+ * usable on a narrow screen). Header shows OUR logo — the navy
+ * logo in Day, the white logo-light variant in Night.
  *
  * What the panel does (all clinic-scoped, all audited server-side):
  *   - Daily brief button (POST /agent/brief)
@@ -127,7 +127,7 @@ function agentResultHtml(title, bodyHtml, approvalNote) {
   return `<div class="card" id="agentResultCard">
     <h2>${esc(title)}</h2>
     ${bodyHtml}
-    ${approvalNote ? `<p style="background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:8px;padding:10px 12px"><strong>Needs your approval:</strong> ${esc(approvalNote)}</p>` : ''}
+    ${approvalNote ? `<p style="background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:10px 12px"><strong>Needs your approval:</strong> ${esc(approvalNote)}</p>` : ''}
   </div>`;
 }
 
@@ -183,16 +183,21 @@ async function renderAgent() {
     agentPanelTasks = p.tasks || [];
   } catch { /* watch is a nicety — the panel still loads without it */ }
 
+  // Pass 14: the hero card is a light primary tint in Day and a flat
+  // dark surface in Night — white text on the Night blue would not
+  // read, so the card uses theme ink, and the logo variant follows
+  // the mode (navy logo on the light tint, white logo on dark).
+  const heroLogo = document.documentElement.dataset.theme === 'dark' ? '/logo-light.png' : '/logo.png';
   const html = `
-  <div class="card" style="background:var(--navy);border-color:var(--navy);color:#fff">
+  <div class="card" style="background:var(--primary-50);border-color:var(--line-soft);color:var(--ink)">
     <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-      <img src="/logo-light.png" alt="Zenvy Digitals logo" style="height:44px;object-fit:contain">
+      <img src="${heroLogo}" alt="Zenvy Digitals logo" style="height:44px;object-fit:contain">
       ${agentAvatar(48)}
       <div style="flex:1;min-width:200px">
-        <h2 style="color:#fff;margin:0">Zenvy Agent</h2>
-        <p style="color:#dbe4ef;margin:4px 0 0">Your clinic's own AI agent — it watches your denials, AR and authorizations, answers from your real data, and does the prep work. Nothing is ever sent to a payer or paid without your approval.</p>
+        <h2 style="margin:0">Zenvy Agent</h2>
+        <p style="color:var(--muted);margin:4px 0 0">Your clinic's own AI agent — it watches your denials, AR and authorizations, answers from your real data, and does the prep work. Nothing is ever sent to a payer or paid without your approval.</p>
       </div>
-      <span class="pill" style="background:var(--gold);color:var(--navy);border:none">Zenvy Agent</span>
+      <span class="pill" style="background:var(--primary);color:var(--surface);border:none">Zenvy Agent</span>
     </div>
   </div>
 
@@ -260,7 +265,7 @@ function agentChatBubble(role, text, mode, extras) {
   const mine = role === 'me';
   const div = document.createElement('div');
   if (mine) {
-    div.style.cssText = 'align-self:flex-end;max-width:85%;background:var(--navy);color:#fff;border-radius:12px 12px 4px 12px;padding:10px 14px;white-space:pre-wrap';
+    div.style.cssText = 'align-self:flex-end;max-width:85%;background:var(--primary);color:var(--surface);border-radius:12px 12px 4px 12px;padding:10px 14px;white-space:pre-wrap';
     div.textContent = text;
   } else {
     // Agent messages get the blinking avatar face beside the bubble.
@@ -269,7 +274,7 @@ function agentChatBubble(role, text, mode, extras) {
     av.className = 'agent-chat-avatar';
     av.innerHTML = agentAvatar(32);
     const bubble = document.createElement('div');
-    bubble.style.cssText = 'background:var(--navy-50);border:1px solid var(--line-soft);border-radius:12px 12px 12px 4px;padding:10px 14px;flex:1;min-width:0';
+    bubble.style.cssText = 'background:var(--primary-50);border:1px solid var(--line-soft);border-radius:12px 12px 12px 4px;padding:10px 14px;flex:1;min-width:0';
     const txt = document.createElement('div');
     txt.style.whiteSpace = 'pre-wrap';
     txt.textContent = text;
@@ -508,7 +513,7 @@ function agentActionResultHtml(r) {
     const rows = (res.prioritized || []).map((p) =>
       `<li>Claim #${p.claimId} (${esc(p.patientInitials)}) — ${money(p.balance)}, ${p.ageDays} days old (${esc(p.bucket)} days)</li>`).join('');
     body = `<p>Open AR: <strong>${money(res.totalOpenAr)}</strong>. Oldest first:</p><ul>${rows || '<li>No open AR.</li>'}</ul>
-      ${res.draft ? `<h3>Draft follow-up — oldest claim first</h3><p style="white-space:pre-wrap;background:var(--navy-50);border-radius:8px;padding:12px">${esc(res.draft.script)}</p>` : ''}`;
+      ${res.draft ? `<h3>Draft follow-up — oldest claim first</h3><p style="white-space:pre-wrap;background:var(--primary-50);border-radius:8px;padding:12px">${esc(res.draft.script)}</p>` : ''}`;
   } else if (r.action === 'scrub-claims') {
     const rows = (res.claims || []).map((c) =>
       `<li>Claim #${c.claimId} (${esc(c.patientInitials || '')}) — ${c.passed ? '<strong>passed</strong>' : '<strong>needs fixes</strong>'}${c.passed ? '' : `: ${esc(c.errors.map((e) => e.message).join('; '))}`}</li>`).join('');
@@ -524,7 +529,7 @@ function agentActionResultHtml(r) {
     } else {
       body = `<p><strong>${esc(s.title)}</strong></p>
       <p class="muted">${esc(s.phoneNote)}</p>
-      <p style="white-space:pre-wrap;background:var(--navy-50);border-radius:8px;padding:12px">${esc(s.script)}</p>
+      <p style="white-space:pre-wrap;background:var(--primary-50);border-radius:8px;padding:12px">${esc(s.script)}</p>
       ${(s.checklist || []).length ? `<h3>Before you hang up</h3><ul>${s.checklist.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
       <p class="muted">The agent prepared this script — it cannot phone anyone. You make the call yourself.</p>`;
     }
@@ -537,7 +542,7 @@ function agentActionResultHtml(r) {
         <div class="stat"><div class="n">${t.openDenials}</div><div class="l">Open denials</div></div>
       </div>
       <h3>Digest preview — ${esc(res.digestSubject || '')}</h3>
-      <p style="white-space:pre-wrap;background:var(--navy-50);border-radius:8px;padding:12px">${esc(res.digestPreview || '')}</p>`;
+      <p style="white-space:pre-wrap;background:var(--primary-50);border-radius:8px;padding:12px">${esc(res.digestPreview || '')}</p>`;
   } else {
     body = `<pre style="white-space:pre-wrap">${esc(JSON.stringify(res, null, 2))}</pre>`;
   }
@@ -581,13 +586,13 @@ function agentTaskReportHtml(result) {
     ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
   const caps = (result.capabilities || []).length
     ? `<h3>What I can do</h3><ul>${result.capabilities.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : '';
-  return `<div style="background:var(--navy-50);border:1px solid var(--line-soft);border-radius:8px;padding:12px;margin-top:10px">
+  return `<div style="background:var(--primary-50);border:1px solid var(--line-soft);border-radius:8px;padding:12px;margin-top:10px">
     <p style="margin:0 0 8px"><strong>${esc(result.summary || '')}</strong></p>
     ${result.checked && result.checked.length ? `<h3 style="margin:8px 0 4px">What I checked</h3>${list(result.checked)}` : ''}
     ${result.did && result.did.length ? `<h3 style="margin:8px 0 4px">What I did</h3>${list(result.did)}` : ''}
     ${result.needsOwnerDecision && result.needsOwnerDecision.length ? `<h3 style="margin:8px 0 4px">Needs your decision</h3>${list(result.needsOwnerDecision)}` : ''}
     ${caps}
-    ${result.approvalNote ? `<p style="background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Needs your approval:</strong> ${esc(result.approvalNote)}</p>` : ''}
+    ${result.approvalNote ? `<p style="background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Needs your approval:</strong> ${esc(result.approvalNote)}</p>` : ''}
   </div>`;
 }
 
@@ -613,7 +618,7 @@ function agentTaskItemHtml(t) {
     <div class="task-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Task progress"><i style="width:${pct}%"></i></div>
     ${open ? `<ul style="margin:10px 0 0;padding-left:8px;list-style:none">${stepRows}</ul>
       ${t.status === 'failed' && t.error ? `<p style="color:var(--red);margin:8px 0 0">${esc(t.error)}</p>` : ''}
-      ${t.draftMissing ? `<p style="background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Draft removed:</strong> ${esc(t.draftMissingNote || 'The draft this task made was removed with the sample data — run the task again.')}</p>` : ''}
+      ${t.draftMissing ? `<p style="background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:10px 12px;margin:8px 0 0"><strong>Draft removed:</strong> ${esc(t.draftMissingNote || 'The draft this task made was removed with the sample data — run the task again.')}</p>` : ''}
       ${t.status === 'done' ? agentTaskReportHtml(t.result) : ''}` : ''}
   </div>`;
 }

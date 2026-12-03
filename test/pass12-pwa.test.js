@@ -13,8 +13,8 @@
  * Covers:
  *   - manifest parses as JSON with the required fields (name,
  *     short_name, start_url, display standalone, theme +
- *     background #0b1f3a) and both icons exist at the right pixel
- *     sizes (192x192, 512x512).
+ *     background #ffffff — Google Day) and both icons exist at the
+ *     right pixel sizes (192x192, 512x512).
  *   - sw.js exists, caches the app shell, and has a push handler
  *     (showNotification) + notificationclick handler.
  *   - pwa.js registers the service worker, subscribes via the
@@ -78,8 +78,8 @@ async function main() {
   check('manifest short_name is "Zenvy"', manifest.short_name === 'Zenvy');
   check('manifest start_url is "/"', manifest.start_url === '/');
   check('manifest display is standalone', manifest.display === 'standalone');
-  check('manifest theme + background are navy #0b1f3a',
-    manifest.theme_color === '#0b1f3a' && manifest.background_color === '#0b1f3a');
+  check('manifest theme + background are white #ffffff (Google Day)',
+    manifest.theme_color === '#ffffff' && manifest.background_color === '#ffffff');
   check('manifest lists a 192x192 and a 512x512 PNG icon',
     Array.isArray(manifest.icons)
     && manifest.icons.some((i) => i.sizes === '192x192' && i.src === '/icon-192.png')
@@ -111,7 +111,7 @@ async function main() {
   check('index.html links the manifest', indexHtml.includes('rel="manifest"') && indexHtml.includes('/manifest.webmanifest'));
   check('index.html loads pwa.js after app.js',
     indexHtml.indexOf('/app.js') !== -1 && indexHtml.indexOf('/pwa.js') > indexHtml.indexOf('/app.js'));
-  check('index.html theme-color is navy #0b1f3a', indexHtml.includes('name="theme-color" content="#0b1f3a"'));
+  check('index.html theme-color is white #ffffff (Google Day)', indexHtml.includes('name="theme-color" content="#ffffff"'));
 
   // --- in-memory DB + minimal app (push router mounted here) ---------
   const db = newDb();

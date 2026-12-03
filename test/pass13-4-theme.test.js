@@ -11,23 +11,28 @@
  *
  *   A stale applyBranding() repaint. applyBranding() had NO
  *   generation guard: a branding read whose GET was SENT before the
- *   Dark PATCH landed returns the pre-save theme (Purple) — and if
+ *   Dark PATCH landed returns the pre-save theme (Light) — and if
  *   that response arrives AFTER the save's own paint, it repaints
- *   Purple over the confirmed Dark. The server holds Dark, the toast
- *   says "Theme updated.", the page shows Purple: the save is lost
+ *   Light over the confirmed Dark. The server holds Dark, the toast
+ *   says "Theme updated.", the page shows Light: the save is lost
  *   from the user's point of view. Reproduced deterministically here
- *   ("stale applyBranding repaints Purple") — it FAILS on the 13.3
- *   code and PASSES on the fix.
+ *   ("stale applyBranding repaints Light") — it FAILS on the 13.3
+ *   code and PASSES on the fix. (Pass 14: the two modes are Light
+ *   (Google Day) and Dark (Google Night); the old Purple preset is
+ *   gone, so every "Purple" in this test is now "Light".)
  *
  * The fix (Pass 13.4):
  *   - applyBranding() takes a generation number; a superseded read
  *     discards its result instead of painting stale branding.
  *   - The preset handler holds the pending theme in state.branding
  *     from click time, so renders mid-save read the picked theme.
- *   - The preset / custom-theme handlers apply the PATCH response's
- *     branding directly (no re-GET — a re-GET is a second chance to
- *     read a stale theme, and seconds slower on live) and toast only
- *     once the confirmed theme is actually on screen.
+ *   - The preset handler applies the PATCH response's branding
+ *     directly (no re-GET — a re-GET is a second chance to read a
+ *     stale theme, and seconds slower on live) and toasts only once
+ *     the confirmed theme is actually on screen. (The old custom-
+ *     theme form is gone in Pass 14 — its section is replaced here
+ *     by a check that exactly two preset buttons exist and no custom
+ *     form does.)
  *   - The preset PATCH takes the clinic name from the branding form
  *     on the page first (state.branding can be stale; sending a stale
  *     name would re-save the old name over a rename).
@@ -433,23 +438,23 @@ async function main() {
     T.state.user = clinicUserObj; T.state.clinicId = clinicId; T.state.clinics = [clinicObj];
     T.state.tab = 'dashboard';
     await T.applyBranding();
-    check('boot: state.branding starts on purple', T.state.branding && T.state.branding.themePreset === 'purple');
-    check('boot: server starts on purple', (await getServerBranding()).themePreset === 'purple');
+    check('boot: state.branding starts on light', T.state.branding && T.state.branding.themePreset === 'light');
+    check('boot: server starts on light', (await getServerBranding()).themePreset === 'light');
     await T.renderTab();
     await sleep(10);
     check('boot: dashboard tab button exists after first render', !!tabButton('dashboard'));
 
-    /* --- 1. stale applyBranding must NOT repaint Purple (the 13.4 bug) */
+    /* --- 1. stale applyBranding must NOT repaint Light (the 13.4 bug) */
     // A branding read whose GET was SENT before the Dark PATCH landed
-    // returns Purple — but its response arrives AFTER the save's paint.
-    // On 13.3 code the page ends on Purple (save "lost"); on fixed
+    // returns Light — but its response arrives AFTER the save's paint.
+    // On 13.3 code the page ends on Light (save "lost"); on fixed
     // code the superseded read is discarded and Dark holds.
     delays.patch = 100; delays.branding = 0; delays.dashboard = 0; patchShouldFail = false;
-    await setServerTheme('purple');
-    resetLocalTheme('purple');
+    await setServerTheme('light');
+    resetLocalTheme('light');
     await goToSettings();
     brandingDelayQueue.push(800); // the pre-click GET /branding is slow to answer
-    const staleP = T.applyBranding(); // sent BEFORE the click; server still Purple
+    const staleP = T.applyBranding(); // sent BEFORE the click; server still Light
     const darkBtn1 = presetButton('dark');
     const clickP1 = darkBtn1.dispatch('click', { target: darkBtn1 });
     // Immediate navigation, exactly as in the live test.
@@ -458,7 +463,7 @@ async function main() {
     await clickP1.catch(() => {});
     await staleP.catch(() => {});
     await sleep(1200); // quiescence — the stale response has long arrived
-    check('stale read: page still shows Dark after the stale Purple response arrives',
+    check('stale read: page still shows Dark after the stale Light response arrives',
       docEl.dataset.theme === 'dark');
     check('stale read: state.branding still holds the confirmed Dark',
       T.state.branding && T.state.branding.themePreset === 'dark');
@@ -468,11 +473,11 @@ async function main() {
     /* --- 2. slow PATCH + immediate navigation, REPEATED 5 times ------- */
     delays.patch = 500; delays.branding = 500; delays.dashboard = 500; patchShouldFail = false;
     for (let round = 1; round <= 5; round++) {
-      await setServerTheme('purple');
-      resetLocalTheme('purple');
+      await setServerTheme('light');
+      resetLocalTheme('light');
       await goToSettings();
-      check(`round ${round}: settings shows Purple active before the click`,
-        presetLabel('purple').includes('✓') && !presetLabel('dark').includes('✓'));
+      check(`round ${round}: settings shows Light active before the click`,
+        presetLabel('light').includes('✓') && !presetLabel('dark').includes('✓'));
       const darkBtn = presetButton('dark');
       const clickP = darkBtn.dispatch('click', { target: darkBtn });
       check(`round ${round}: optimistic paint applies Dark at once`, docEl.dataset.theme === 'dark');
@@ -494,17 +499,17 @@ async function main() {
       // Back to Settings for real: the preset card must show Dark active.
       await goToSettings();
       check(`round ${round}: settings re-render shows Dark active`,
-        presetLabel('dark').includes('✓') && !presetLabel('purple').includes('✓'));
+        presetLabel('dark').includes('✓') && !presetLabel('light').includes('✓'));
     }
 
     /* --- 3. toast only after the confirmed theme is ON SCREEN -------- */
     // Fast PATCH (50ms) but a slow branding re-read (500ms): on 13.3
     // code the toast fires after the PATCH while state.branding is
-    // still Purple awaiting the re-GET. On fixed code the PATCH
+    // still Light awaiting the re-GET. On fixed code the PATCH
     // response is applied first, so state is Dark at toast time.
     delays.patch = 50; delays.branding = 500; delays.dashboard = 0; patchShouldFail = false;
-    await setServerTheme('purple');
-    resetLocalTheme('purple');
+    await setServerTheme('light');
+    resetLocalTheme('light');
     await goToSettings();
     const darkBtn3 = presetButton('dark');
     darkBtn3.dispatch('click', { target: darkBtn3 });
@@ -519,37 +524,45 @@ async function main() {
     await sleep(1200);
     check('toast timing: server stored Dark', (await getServerBranding()).themePreset === 'dark');
 
-    /* --- 4. custom theme: same response-apply + toast-after-paint ----- */
+    /* --- 4. Pass 14: the custom theme is GONE — exactly two buttons, no form --- */
+    // DELETED (Pass 14): the old section 4 submitted the manual-colours
+    // form and asserted a 'custom' preset + 'Custom theme saved.'
+    // toast. The form no longer exists — the Custom preset was removed
+    // with the old presets — so that test is genuinely obsolete. What
+    // replaces it: the Settings render must show EXACTLY the two
+    // Day/Night preset buttons and no custom form at all, and a
+    // legacy 'custom' PATCH must be rejected by the server.
     delays.patch = 50; delays.branding = 500; delays.dashboard = 0; patchShouldFail = false;
-    await setServerTheme('purple');
-    resetLocalTheme('purple');
+    await setServerTheme('light');
+    resetLocalTheme('light');
     await goToSettings();
-    const customForm = tabContent.querySelector('[data-form="theme-custom"]');
-    check('custom theme: the manual-colours form exists', !!customForm);
-    customForm._formData = [['themeSidebar', '#0b1f3a'], ['themeAccent', '#c9a227'], ['themeMode', 'dark']];
-    customForm.dispatch('submit', { target: customForm });
-    for (let i = 0; i < 200 && toastEl.textContent !== 'Custom theme saved.'; i++) await sleep(5);
-    check('custom theme: success toast appears', toastEl.textContent === 'Custom theme saved.');
-    check('custom theme: state.branding is Custom when the toast appears',
-      T.state.branding && T.state.branding.themePreset === 'custom');
-    check('custom theme: the custom paint is on screen when the toast appears',
-      docEl.dataset.theme === 'custom');
-    await sleep(1200);
-    check('custom theme: server stored Custom', (await getServerBranding()).themePreset === 'custom');
+    const presetBtns = tabContent.querySelectorAll('[data-action="brand-theme-preset"]');
+    check('two-mode picker: exactly two preset buttons render in Settings',
+      presetBtns.length === 2);
+    check('two-mode picker: the buttons are Light and Dark, nothing else',
+      presetBtns.map((b) => b.dataset.preset).sort().join(',') === 'dark,light');
+    check('two-mode picker: no manual-colours custom form exists',
+      tabContent.querySelector('[data-form="theme-custom"]') === null);
+    r = await realFetch(base + `/api/clinics/${clinicId}/branding`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: clinicCookie },
+      body: JSON.stringify({ name: 'Render Clinic', themePreset: 'custom' }),
+    });
+    check("two-mode picker: server rejects a legacy 'custom' PATCH (400)",
+      r.status === 400 && (await getServerBranding()).themePreset === 'light');
 
     /* --- 5. failure: optimistic Dark rolls back, never a success toast */
     delays.patch = 0; delays.branding = 0; delays.dashboard = 0; patchShouldFail = true;
-    await setServerTheme('purple');
-    resetLocalTheme('purple');
+    await setServerTheme('light');
+    resetLocalTheme('light');
     await goToSettings();
     const darkBtn5 = presetButton('dark');
     await darkBtn5.dispatch('click', { target: darkBtn5 });
-    check('failure: optimistic Dark rolls back to Purple on screen', docEl.dataset.theme === 'purple');
-    check('failure: state.branding rolls back to Purple',
-      T.state.branding && T.state.branding.themePreset === 'purple');
+    check('failure: optimistic Dark rolls back to Light on screen', docEl.dataset.theme === 'light');
+    check('failure: state.branding rolls back to Light',
+      T.state.branding && T.state.branding.themePreset === 'light');
     check('failure: error toast shows, never a success toast',
       toastEl.className === 'err' && /Theme save failed/.test(toastEl.textContent) && toastEl.textContent !== 'Theme updated.');
-    check('failure: server still on purple', (await getServerBranding()).themePreset === 'purple');
+    check('failure: server still on light', (await getServerBranding()).themePreset === 'light');
     patchShouldFail = false;
 
     /* --- 6. server merge: a branding PATCH with no theme keeps it ---- */

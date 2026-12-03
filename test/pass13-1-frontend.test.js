@@ -14,12 +14,12 @@
  *     stays) and is changed ONLY in Settings.
  *   - the theme picker survives in exactly one place: the Settings
  *     Appearance & theme section (screens/branding.js preset cards).
- *   - theme clarity audit: explicit readable brand colours per theme
- *     (purple + teal + custom overrides), no blur/backdrop-filter
- *     anywhere, no sub-1 opacity on any logo/text selector, and the
- *     measured WCAG contrast of every brand word against its sidebar
- *     is >= 4.5:1 (purple gold-on-purple was 1.25:1, teal gold-on-white
- *     was 3.74:1 before this pass).
+ *   - theme clarity audit: the brand word uses the theme primary in
+ *     both modes (no per-preset overrides left — the old presets are
+ *     gone), no blur/backdrop-filter anywhere, no sub-1 opacity on
+ *     any logo/text selector, and the measured WCAG contrast of every
+ *     brand word / sidebar muted text against its sidebar is
+ *     >= 4.5:1 in both Day and Night.
  *   - dashboard header: clinic name big + "City, State" location line
  *     built only from saved city/state, no location element when
  *     neither is saved, meta line kept, no duplicated controls.
@@ -94,8 +94,11 @@ async function main() {
   // --- 2. the picker lives ONLY in Settings Appearance ---------------
   check('Settings Appearance section still has its preset picker',
     brandingJs.includes('Appearance &amp; theme') && brandingJs.includes('brand-theme-preset') && brandingJs.includes('preset-grid'));
-  check('Settings Appearance still has the manual custom form',
-    brandingJs.includes('theme-custom') && brandingJs.includes('themeSidebar') && brandingJs.includes('themeMode'));
+  check('Settings Appearance has NO manual custom form (Custom preset removed in Pass 14)',
+    !brandingJs.includes('theme-custom') && !brandingJs.includes('themeSidebar') && !brandingJs.includes('themeMode')
+    && !brandingJs.includes('data-form="theme-custom"'));
+  check('Settings Appearance offers exactly the Day / Night choice',
+    brandingJs.includes('Day (light) or Night (dark)') && brandingJs.includes('brand-theme-preset'));
   check('branding.js never used the dot picker classes', !brandingJs.includes('themePicker') && !brandingJs.includes('theme-pick') && !brandingJs.includes('class="swatch"'));
 
   // --- 3. theme clarity audit (CSS text) ------------------------------
@@ -110,29 +113,32 @@ async function main() {
     const before = cssNoKeyframes.slice(Math.max(0, m.index - 200), m.index);
     return before.includes('.btn:disabled') || before.includes('.tab svg');
   }));
-  check('cover fallback hint is fully opaque white', css.includes('.cover-banner.fallback span') && /\.cover-banner\.fallback span \{[^}]*color:\s*#ffffff/.test(css));
-  // Explicit readable brand-word colours per theme.
-  const brandOverride = (theme, colour) => new RegExp(`\\[data-theme="${theme}"\\] \\.brand span \\{ color: ${colour.replace('#', '\\#')};`).test(css);
-  check('purple brand word is light lavender (not gold)', brandOverride('purple', '#e9d5ff'));
-  check('teal brand word is dark teal (not gold)', brandOverride('teal', '#0f766e'));
-  check('custom brand word falls back to luminance-derived side text', css.includes('[data-theme="custom"] .brand span { color: var(--side-text); }'));
-  check('purple sidebar muted text is lightened for the gradient', css.includes('--side-muted: #e9d5ff'));
-  // Measured contrast: every brand word vs its sidebar >= 4.5:1.
+  // The cover fallback hint uses the theme ink on the flat band (it
+  // reads in both modes); it is NOT fixed white any more — the old
+  // white-on-gradient hint is gone with the old themes.
+  check('cover fallback hint uses the theme ink (fully opaque, readable on the flat band)',
+    css.includes('.cover-banner.fallback span') && /\.cover-banner\.fallback span \{[^}]*color:\s*var\(--ink\)/.test(css));
+  // No per-preset brand-word overrides survive: the brand word is the
+  // theme primary in both modes (Google blue on white in Day, light
+  // blue on dark in Night), and no dead preset block remains.
+  check('brand word uses the theme primary (no per-preset overrides)',
+    css.includes('.brand span { color: var(--primary); }'));
+  for (const dead of ['purple', 'teal', 'zenvy', 'custom']) {
+    check(`no [data-theme="${dead}"] block survives in the CSS`, !css.includes(`[data-theme="${dead}"]`));
+  }
+  // Measured contrast: every brand word / sidebar muted text vs its
+  // sidebar >= 4.5:1, in both Google modes.
   const brandPairs = [
-    ['default gold on navy', '#c9a227', '#0b1f3a'],
-    ['purple lavender on purple (dark end)', '#e9d5ff', '#4c1d95'],
-    ['purple lavender on purple (light end)', '#e9d5ff', '#6d28d9'],
-    ['teal dark-teal on white sidebar', '#0f766e', '#ffffff'],
-    ['dark gold on near-black sidebar', '#c9a227', '#0f1113'],
+    ['Day brand word (Google blue on white sidebar)', '#1a73e8', '#ffffff'],
+    ['Night brand word (light blue on dark sidebar)', '#8ab4f8', '#303134'],
   ];
   for (const [name, fg, bg] of brandPairs) {
     const r = ratio(fg, bg);
     check(`brand word contrast ${name} is ${r.toFixed(2)}:1 (>= 4.5:1)`, r >= 4.5);
   }
   const mutedPairs = [
-    ['purple muted on purple (light end)', '#e9d5ff', '#6d28d9'],
-    ['teal muted on white sidebar', '#5f6368', '#ffffff'],
-    ['dark muted on near-black sidebar', '#9aa0a6', '#0f1113'],
+    ['Day sidebar muted on white sidebar', '#5f6368', '#ffffff'],
+    ['Night sidebar muted on dark sidebar', '#9aa0a6', '#303134'],
   ];
   for (const [name, fg, bg] of mutedPairs) {
     const r = ratio(fg, bg);

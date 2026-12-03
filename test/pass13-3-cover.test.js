@@ -273,7 +273,7 @@ async function main() {
     check('vm: Settings cover preview img carries the EXACT stored logo.png data URL',
       settingsHtml.includes(`<img class="cover-preview" src="${logoDataUrl}"`));
 
-    /* --- Playwright: real browser, real render, three themes --------- */
+    /* --- Playwright: real browser, real render, two themes (Day/Night) - */
     let playwright = null;
     for (const p of [
       path.join(process.env.HOME, 'workspace', 'zenvy-platform-test-shots', 'node_modules', 'playwright'),
@@ -348,9 +348,8 @@ async function main() {
         console.log(`  [shot] pass13-3-cover-settings-${label}.png  ${JSON.stringify(prev)}`);
         await ctx.close();
       };
-      await shot('zenvy', 'light');
+      await shot('light', 'light');
       await shot('dark', 'dark');
-      await shot('purple', 'purple');
       await browser.close();
     }
   } finally {

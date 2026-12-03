@@ -40,17 +40,24 @@ const BRAND_DEFAULT_ACCENT = '#1a73e8';
 // apply its server result; a superseded click stops silently.
 let brandThemeSeq = 0;
 
-/** Appearance & theme card (Pass 13): theme presets + manual custom
- *  colours + cover photo upload. Rendered inside Settings next to the
- *  branding card. Only the clinic owner can change it; other roles
- *  see which theme is active. */
+/** Appearance & theme card (Pass 14 — Google colours): a simple Day /
+ *  Night choice — Light or Dark. Rendered inside Settings next to the
+ *  branding card, plus the cover photo upload. Only the clinic owner
+ *  can change it; other roles see which theme is active. The two
+ *  buttons use the SAME save path as the old preset cards (the
+ *  brand-theme-preset click handler below: PATCH + trackThemeSave gate
+ *  + toast only after the server confirms — Pass 13.4), only the
+ *  picker UI and the values sent ('light' / 'dark') changed.
+ *  Cover preview fallback: with no cover photo the preview band shows
+ *  the Zenvy logo — the white variant (logo-light.png) in Dark mode so
+ *  it stays visible, the navy logo (logo.png) in Light mode. */
 function appearanceHtml(branding, canEdit) {
   const themes = Array.isArray(branding.themes) ? branding.themes : [];
-  const preset = branding.themePreset || 'purple';
-  const customSide = branding.themeSidebar || '#0b1f3a';
-  const customAccent = branding.themeAccent || '#c9a227';
-  const customMode = branding.themeMode || 'light';
-  const presetCards = themes.length === 0
+  const preset = branding.themePreset || 'light';
+  // Fallback cover band logo: white variant on the dark band, navy logo
+  // on the light band (the band background itself lives in style.css).
+  const fallbackLogo = preset === 'dark' ? '/logo-light.png' : '/logo.png';
+  const themeCards = themes.length === 0
     ? '<p class="muted">Theme options are loading with the next update.</p>'
     : `<div class="preset-grid">${themes.map((t) => `
       <button type="button" class="preset-card ${preset === t.id ? 'active' : ''}" data-action="brand-theme-preset" data-preset="${esc(t.id)}" ${canEdit ? '' : 'disabled'}>
@@ -58,49 +65,25 @@ function appearanceHtml(branding, canEdit) {
           <span class="mini-side" style="background:${esc(t.accent)}"></span>
           <span class="mini-lines"><i></i><i></i><i></i></span>
         </span>
-        <span class="pname">${esc(t.name)}${t.id === 'purple' ? ' (Default)' : ''}${preset === t.id ? ' ✓' : ''}</span>
-        <span class="pnote">${t.id === 'custom' ? 'Pick your own colours' : (t.mode === 'dark' ? 'Dark mode' : 'Light mode')}</span>
+        <span class="pname">${esc(t.name)}${preset === t.id ? ' ✓' : ''}</span>
+        <span class="pnote">${t.mode === 'dark' ? 'Dark mode' : 'Light mode'}</span>
       </button>`).join('')}</div>`;
   return `
   <div class="card" id="appearance">
     <h2>Appearance &amp; theme</h2>
-    <p>Choose how the app looks for your clinic. The theme applies to everyone in your clinic and stays until you change it. Your clinic logo and cover photo appear at the top of the dashboard.</p>
-    ${presetCards}
+    <p>Choose how the app looks for your clinic — Day (light) or Night (dark). The theme applies to everyone in your clinic and stays until you change it. Your clinic logo and cover photo appear at the top of the dashboard.</p>
+    ${themeCards}
     ${canEdit ? `
-    <div id="customThemeBox" class="${preset === 'custom' ? '' : 'hidden'}" style="margin-top: 16px;">
-      <h3 style="margin-top: 0;">Manual colours</h3>
-      <p class="muted">Pick your own sidebar colour, accent colour and light or dark mode.</p>
-      <form class="grid" data-form="theme-custom">
-        <label>Sidebar colour
-          <span style="display: flex; align-items: center; gap: 8px;">
-            <input type="color" name="themeSidebar" value="${esc(customSide)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
-            <code>${esc(customSide)}</code>
-          </span>
-        </label>
-        <label>Accent colour
-          <span style="display: flex; align-items: center; gap: 8px;">
-            <input type="color" name="themeAccent" value="${esc(customAccent)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
-            <code>${esc(customAccent)}</code>
-          </span>
-        </label>
-        <label>Mode
-          <select name="themeMode">
-            <option value="light" ${customMode === 'light' ? 'selected' : ''}>Light</option>
-            <option value="dark" ${customMode === 'dark' ? 'selected' : ''}>Dark</option>
-          </select>
-        </label>
-        <span></span><span></span>
-        <button class="btn" type="submit">Save custom theme</button>
-      </form>
-    </div>
     <h3 style="margin-top: 18px;">Cover photo</h3>
     ${branding.hasCover ? `
     <img class="cover-preview" src="${esc(branding.coverDataUrl)}" alt="Clinic cover photo">
-    <div class="btnrow"><button class="btn danger small" data-action="brand-remove-cover">Remove cover photo</button></div>` : '<p class="muted">No cover photo yet — it appears as the banner at the top of your dashboard.</p>'}
+    <div class="btnrow"><button class="btn danger small" data-action="brand-remove-cover">Remove cover photo</button></div>` : `
+    <img class="cover-preview" src="${fallbackLogo}" alt="Zenvy Digitals logo">
+    <p class="muted">No cover photo yet — it appears as the banner at the top of your dashboard.</p>`}
     <label>Upload a cover photo (PNG or JPEG, max 1MB)
       <input type="file" data-input="brand-cover-file" accept="image/png,image/jpeg">
     </label>
-    <p class="muted">A wide banner photo works best (about 1600 × 400). A square logo sits centred on a gradient band — it is never cropped, but it will look small.</p>
+    <p class="muted">A wide banner photo works best (about 1600 × 400). A square logo sits centred on a flat band — it is never cropped, but it will look small.</p>
     <p class="muted">The cover photo is stored in the database (not as a file), so it survives app updates and deploys.</p>` : '<p>Only the clinic owner can change the appearance.</p>'}
   </div>`;
 }
@@ -186,43 +169,6 @@ function wireBranding(root) {
   root.addEventListener('submit', async (e) => {
     const form = e.target;
     if (!form.dataset) return;
-    if (form.dataset.form === 'theme-custom') {
-      e.preventDefault();
-      const data = {};
-      for (const el of new FormData(form).entries()) data[el[0]] = el[1];
-      let prevBranding = null;
-      try {
-        const nameForm = root.querySelector('form[data-form="branding"]');
-        const name = (nameForm && nameForm.elements && nameForm.elements.name ? nameForm.elements.name.value : '')
-          || (state.branding && state.branding.name) || '';
-        // Hold the pending custom theme locally (as with presets) and
-        // apply the PATCH response directly — no re-GET, toast only
-        // once the confirmed theme is on screen (Pass 13.4).
-        prevBranding = state.branding;
-        if (state.branding) {
-          state.branding = { ...state.branding, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode };
-        }
-        const saved = await trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: 'custom', themeSidebar: data.themeSidebar, themeAccent: data.themeAccent, themeMode: data.themeMode }));
-        if (saved && saved.branding) {
-          state.branding = saved.branding;
-          document.documentElement.style.setProperty('--clinic-accent', saved.branding.accentColor || '#1a73e8');
-          applyTheme(saved.branding);
-          renderSideBrand(saved.branding);
-        } else {
-          await applyBranding();
-        }
-        toast('Custom theme saved.');
-        renderTab();
-      } catch (err) {
-        if (prevBranding) {
-          state.branding = prevBranding;
-          applyTheme(prevBranding);
-          renderSideBrand(prevBranding);
-        }
-        toast(err.message, true);
-      }
-      return;
-    }
     if (form.dataset.form !== 'branding') return;
     e.preventDefault();
     const data = {};
@@ -294,7 +240,7 @@ function wireBranding(root) {
         fr.readAsDataURL(file);
       });
       // Warn (never block) when the image is square or small: it will
-      // sit centred on a gradient band, never cropped — but a wide
+      // sit centred on a flat band, never cropped — but a wide
       // banner photo looks much better. (Follow-up 4, defect 1.)
       try {
         const dims = await new Promise((resolve) => {
@@ -306,9 +252,9 @@ function wireBranding(root) {
         if (dims) {
           const ratio = dims.w / dims.h;
           if (ratio > 0.7 && ratio < 1.4) {
-            toast('That image is square — it will sit centred on a gradient band, not fill the banner. A wide banner photo (about 1600 × 400) looks best.');
+            toast('That image is square — it will sit centred on a flat band, not fill the banner. A wide banner photo (about 1600 × 400) looks best.');
           } else if (dims.w < 800) {
-            toast('That image is small — it will sit centred on a gradient band. A wide banner photo (about 1600 × 400) looks best.');
+            toast('That image is small — it will sit centred on a flat band. A wide banner photo (about 1600 × 400) looks best.');
           }
         }
       } catch { /* dimension check is advisory only — upload anyway */ }
@@ -360,10 +306,10 @@ function wireBranding(root) {
         const nameEl = btn.querySelector('.pname');
         if (nameEl) nameEl.textContent = 'Saving…';
         // Pass 13.4 — hold the pending theme locally from click time:
-        // state.branding carries the picked preset until the server
+        // state.branding carries the picked theme until the server
         // confirms it, so any render mid-save reads Dark, never the
-        // pre-save Purple. The resolved `theme` sub-object still
-        // describes the old preset until the PATCH response replaces
+        // pre-save Light. The resolved `theme` sub-object still
+        // describes the old theme until the PATCH response replaces
         // the whole object below — only the top-level themePreset is
         // read mid-save, and applyTheme() is only ever called with
         // confirmed branding. Keep the last confirmed branding so a
@@ -372,7 +318,6 @@ function wireBranding(root) {
         if (state.branding) state.branding = { ...state.branding, themePreset: preset };
         // Optimistic paint only — the server is still the source of truth.
         document.documentElement.dataset.theme = preset;
-        if (preset !== 'custom') clearCustomThemeVars();
         // Register the in-flight PATCH with the shared gate (app.js):
         // applyBranding() and renderTab() wait for it before reading
         // branding, so no render can see the stale server theme mid-save.

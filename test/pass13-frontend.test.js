@@ -10,10 +10,11 @@
  *     (no tab renders without an icon) and every ICONS key is a real tab.
  *   - renderTabs emits the icon + a group label for Workspace/Tools/
  *     Platform; applyTheme exists (theme still applies on load).
- *   - style.css carries the theme system: --side-bg + the purple, teal
- *     and dark [data-theme] blocks, and the Design 4 layout classes
- *     (.dash-head, .cover-banner, .statrow, .chart-card, .dash-grid-2,
- *     .checklist-2col, .activity-list, .preset-grid).
+ *   - style.css carries the theme system: --side-bg + the Google Day
+ *     (:root) and Night ([data-theme="dark"]) blocks only — the old
+ *     purple / teal / zenvy / custom blocks are gone — and the Design 4
+ *     layout classes (.dash-head, .cover-banner, .statrow, .chart-card,
+ *     .dash-grid-2, .checklist-2col, .activity-list, .preset-grid).
  *   - Pass 13.1: the quick theme picker is GONE from the top bar and
  *     the dashboard header (no themePickerInner, no renderThemePicker,
  *     no theme-pick action) — the picker lives ONLY in Settings →
@@ -22,8 +23,9 @@
  *     revenue chart (real-data endpoint + honest "No payments yet"
  *     empty state) and Recent Activity from the audit log.
  *   - screens/branding.js carries the Appearance & theme section
- *     (preset picker, manual custom form, cover upload at 1MB, logo
- *     cap raised to 500KB).
+ *     (Day / Night picker, cover upload at 1MB, logo cap raised to
+ *     500KB) — and NO manual custom-colours form any more (Pass 14
+ *     removed the Custom preset).
  *   - the mobile 390px rules exist (single-column stats, shorter
  *     banner, stacked header) and the nav strip keeps its icons.
  *   - regression: no top-level require('web-push') anywhere in src/
@@ -80,10 +82,17 @@ async function main() {
     appJs.includes('iconFor(k)') && appJs.includes('TAB_GROUPS') && appJs.includes("dashboard: 'Workspace'") && appJs.includes("import: 'Tools'") && appJs.includes("subscribe: 'Platform'"));
 
   // --- theme system in CSS -------------------------------------------
+  // Pass 14: exactly two modes — Google Day (:root) and Google Night
+  // ([data-theme="dark"]). No other [data-theme] block may exist.
   check('CSS defines the --side-bg theme variable', css.includes('--side-bg:'));
-  check('CSS has the purple preset block', css.includes('[data-theme="purple"]'));
-  check('CSS has the teal preset block', css.includes('[data-theme="teal"]'));
-  check('CSS has the dark preset block', css.includes('[data-theme="dark"]'));
+  for (const dead of ['purple', 'teal', 'zenvy', 'custom']) {
+    check(`CSS has no [data-theme="${dead}"] block (preset removed)`, !css.includes(`[data-theme="${dead}"]`));
+  }
+  check('CSS has the dark (Night) preset block', css.includes('[data-theme="dark"]'));
+  check('CSS :root is Google Day (white bg, Google ink + blue)',
+    /:root\s*\{[^}]*--bg:\s*#ffffff/.test(css) && css.includes('--ink: #202124') && css.includes('--primary: #1a73e8'));
+  check('CSS dark block is Google Night (dark bg, light ink + light blue)',
+    /\[data-theme="dark"\]\s*\{[^}]*--bg:\s*#202124/.test(css) && css.includes('--ink: #e8eaed') && css.includes('--primary: #8ab4f8'));
   check('dark theme keeps light text on charcoal (ink override)', css.includes('[data-theme="dark"]') && css.includes('--ink: #e8eaed'));
   check('sidebar uses the theme background', css.includes('background: var(--side-bg)'));
   check('cards use the theme surface', css.includes('background: var(--surface)'));
@@ -92,7 +101,7 @@ async function main() {
   for (const cls of ['.dash-head', '.cover-banner', '.statrow', '.chart-card', '.dash-grid-2', '.checklist-2col', '.activity-list', '.preset-grid']) {
     check(`CSS defines ${cls}`, css.includes(cls));
   }
-  check('chart bars use the contrast-tuned theme accent (Pass 13.2: --gold-dark, not --accent — brand gold is 2.42:1 on white)', css.includes('.chart .bar') && css.includes('background: var(--gold-dark)'));
+  check('chart bars use the theme primary (Pass 14: Google blue, not --gold-dark)', css.includes('.chart .bar') && css.includes('background: var(--primary)') && !css.includes('--gold-dark'));
 
   // --- dashboard: header, cover, revenue, activity -------------------
   check('dashboard fetches revenue + recent activity', appJs.includes('/analytics/revenue') && appJs.includes('/recent-activity'));
@@ -102,14 +111,17 @@ async function main() {
   check('revenue chart has the honest empty state', appJs.includes('No payments yet'));
   check('revenue chart never invents bars (zero months render flat)', appJs.includes("class=\"bar ${m.total === 0 ? 'zero' : ''}\""));
   check('recent activity renders plain audit sentences', appJs.includes('recentActivityHtml') && appJs.includes('activity-list'));
-  check('theme application exists (presets via data-theme, custom inline)', appJs.includes('function applyTheme') && appJs.includes("root.dataset.theme") && appJs.includes('clearCustomThemeVars'));
+  check('theme application exists (two modes via data-theme, stale inline vars cleared)', appJs.includes('function applyTheme') && appJs.includes("root.dataset.theme") && appJs.includes('clearCustomThemeVars') && appJs.includes("dataset.theme = preset"));
   check('top bar has no theme picker (Pass 13.1)', !appJs.includes('themePicker') && !appJs.includes('ThemePicker'));
   check('no theme-pick action remains (Pass 13.1: theme changes only in Settings)', !appJs.includes("action === 'theme-pick'"));
 
   // --- Appearance section (Settings) ---------------------------------
   check('branding screen has the Appearance & theme section', brandingJs.includes('appearanceHtml') && brandingJs.includes('Appearance &amp; theme'));
-  check('branding screen offers the preset picker', brandingJs.includes('brand-theme-preset') && brandingJs.includes('preset-grid'));
-  check('branding screen has the manual custom form', brandingJs.includes('theme-custom') && brandingJs.includes('themeSidebar') && brandingJs.includes('themeMode'));
+  check('branding screen offers the Day / Night picker', brandingJs.includes('brand-theme-preset') && brandingJs.includes('preset-grid') && brandingJs.includes('Day (light) or Night (dark)'));
+  check('branding screen has NO manual custom form (Custom preset removed)',
+    !brandingJs.includes('theme-custom') && !brandingJs.includes('themeSidebar') && !brandingJs.includes('themeMode') && !brandingJs.includes('data-form="theme-custom"'));
+  check('branding screen picks the logo variant by mode (navy Day / white Night)',
+    brandingJs.includes("preset === 'dark' ? '/logo-light.png' : '/logo.png'"));
   check('branding screen has the cover upload (1MB)', brandingJs.includes('brand-cover-file') && brandingJs.includes('BRAND_MAX_COVER_BYTES') && brandingJs.includes('1024 * 1024'));
   check('logo cap is 500KB (Pass 13)', brandingJs.includes('500 * 1024') && brandingJs.includes('max 500KB'));
   check('cover remove action exists', brandingJs.includes('brand-remove-cover'));

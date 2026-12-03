@@ -227,8 +227,8 @@ function showLogin() {
   // The floating agent button is for signed-in users only.
   document.getElementById('agentFab').classList.add('hidden');
   document.getElementById('agentFloat').classList.add('hidden');
-  // Logged-out screens keep the Zenvy brand: reset any clinic theme.
-  document.documentElement.dataset.theme = 'zenvy';
+  // Logged-out screens use Day (light): reset any clinic theme.
+  document.documentElement.dataset.theme = 'light';
   clearCustomThemeVars();
   $('#authView').innerHTML = `
     <div class="auth-split">
@@ -547,7 +547,7 @@ async function showApp() {
  * Pass 13.4: awaiting the save is NOT enough. An applyBranding()
  * whose GET was SENT before the save landed (e.g. a slow branding
  * read still in flight when the user clicks a preset) returns the
- * pre-save theme — and, with no guard, it would repaint Purple over
+ * pre-save theme — and, with no guard, it would repaint Light over
  * the Dark the save just confirmed (proven by
  * test/pass13-4-theme.test.js, scenario "stale applyBranding").
  * Every applyBranding() therefore takes a generation number and a
@@ -605,50 +605,40 @@ async function applyBranding() {
   } catch { /* branding is cosmetic — keep the default accent */ }
 }
 
-/** Apply a resolved theme (from GET /branding) to the page. Presets
- *  are pure CSS ([data-theme] on <html>); the Custom theme sets the
- *  same variables inline from the clinic's own colours. */
-const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--accent', '--gold-dark', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
+/** Apply a resolved theme (from GET /branding) to the page. Pass 14:
+ *  exactly two modes — 'light' (Google Day) and 'dark' (Google Night).
+ *  Any unknown / missing / legacy preset id falls back to 'light'. Themes are pure CSS
+ *  ([data-theme] on <html>); no inline custom colours any more, so
+ *  clearCustomThemeVars() only ever removes stale inline values. */
+const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--primary', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
 function clearCustomThemeVars() {
   for (const v of THEME_VARS) document.documentElement.style.removeProperty(v);
 }
 function applyTheme(branding) {
   const root = document.documentElement;
   const t = (branding && branding.theme) || null;
-  if (!t) { root.dataset.theme = 'purple'; clearCustomThemeVars(); return; }
-  root.dataset.theme = t.preset || 'purple';
-  if (t.preset === 'custom') {
-    const map = {
-      '--side-bg': t.sidebar, '--side-text': t.sidebarText, '--side-muted': t.sidebarMuted,
-      '--side-hover-bg': t.sidebarHover, '--side-active-bg': t.sidebarActive, '--side-active-text': t.sidebarText,
-      '--side-active-bar': t.accent, '--side-border': t.sidebarBorder, '--accent': t.accent,
-      // Custom themes pick their own accent, so the contrast-tuned
-      // graphics colour (--gold-dark) is the accent itself — presets
-      // get their tuned variant from the CSS theme blocks instead.
-      '--gold-dark': t.accent,
-      '--bg': t.bg, '--surface': t.surface, '--topbar-bg': t.surface,
-      '--ink': t.ink, '--ink-soft': t.inkSoft, '--muted': t.muted, '--line': t.line, '--line-soft': t.lineSoft, '--hover': t.hover,
-    };
-    for (const [k, v] of Object.entries(map)) {
-      if (v) root.style.setProperty(k, v);
-    }
-  } else {
-    clearCustomThemeVars();
-  }
+  // Only 'light' and 'dark' exist — anything else is 'light'.
+  const preset = t && (t.preset === 'dark' || t.preset === 'light') ? t.preset : 'light';
+  root.dataset.theme = preset;
+  clearCustomThemeVars();
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta && t.sidebar && !String(t.sidebar).startsWith('linear')) meta.setAttribute('content', t.sidebar);
+  if (meta) meta.setAttribute('content', preset === 'dark' ? '#202124' : '#ffffff');
 }
 
 /** Sidebar brand block: the clinic's own round logo + name when it has
- *  one, else the Zenvy mark. The "Powered by Zenvy Digitals" footer
- *  line stays in the page footer either way. */
+ *  one, else the Zenvy mark. Pass 14 logo rule: the navy logo in Day,
+ *  the white logo-light variant in Night (the navy Z is unreadable on
+ *  the dark sidebar). The "Powered by Zenvy Digitals" footer line
+ *  stays in the page footer either way. */
 function renderSideBrand(branding) {
   const sb = document.querySelector('.side-brand');
   if (!sb) return;
   if (branding && branding.hasLogo) {
     sb.innerHTML = `<img class="logo-mark round" src="${esc(branding.logoDataUrl)}" alt="Clinic logo"><span><span class="brand">${esc(branding.name)}</span><span class="brand-sub">ABA Billing Platform</span></span>`;
   } else {
-    sb.innerHTML = `<img class="logo-mark" src="/logo.png" alt="Zenvy Digitals logo"><span><span class="brand">ZENVY <span>DIGITALS</span></span><span class="brand-sub">ABA Billing Platform</span></span>`;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    const logoSrc = dark ? '/logo-light.png' : '/logo.png';
+    sb.innerHTML = `<img class="logo-mark" src="${logoSrc}" alt="Zenvy Digitals logo"><span><span class="brand">ZENVY <span>DIGITALS</span></span><span class="brand-sub">ABA Billing Platform</span></span>`;
   }
 }
 

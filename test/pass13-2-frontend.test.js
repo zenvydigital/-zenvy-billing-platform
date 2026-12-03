@@ -4,15 +4,16 @@
  * Pass 13.2 verification test — frontend.
  *
  * Covers (static source checks, no server):
- *   - purple is the default theme (THEME_PRESETS order, resolveTheme
- *     fallback, branding default, picker marks Purple "(Default)").
+ *   - light is the default theme (THEME_PRESETS order, resolveTheme
+ *     fallback, branding default, picker names the modes Day / Night).
  *   - header bar (.dash-head white bar, logo + BIG name + location +
  *     slim meta), banner overlay + real BAA pill, stat accent bars +
  *     denials sub-line, checklist "N/5 completed" pill + sub-lines.
- *   - Dark hero number contrast, computed from the theme tokens (not
- *     eyeballed): --ink vs --surface >= 4.5:1 in every theme;
- *     --gold-dark (graphics: icons, bars, dots) >= 3:1 in every theme;
- *     --amber text >= 4.5:1 on white.
+ *   - Day/Night contrast, computed from the theme tokens (not
+ *     eyeballed): --ink vs --surface >= 4.5:1 in both modes;
+ *     --primary (graphics: icons, bars, links) >= 3:1 in both modes;
+ *     --amber-ink text >= 4.5:1 on the surface in both modes
+ *     (--amber itself is a fill, NOT for text — 1.93:1 on white).
  *   - mobile alert wrapping (.alert-item wraps, tail drops to its own
  *     line at <=640px), short sim banner at <=480px.
  *   - Automation tab hidden for clinic users (API already 403s them —
@@ -98,52 +99,84 @@ function themeVars(cssText, theme) {
 }
 
 async function main() {
-  /* --- purple default (item 6) -------------------------------------- */
+  /* --- light default (Pass 14: Google Day) -------------------------- */
   const themesSrc = fs.readFileSync(path.join(root, 'src', 'themes.js'), 'utf8');
-  check('THEME_PRESETS lists purple first', /THEME_PRESETS\s*=\s*\[[^\]]*'purple'/.test(themesSrc));
-  check('resolveTheme falls back to purple', /resolveTheme[\s\S]{0,400}purple/.test(themesSrc));
+  const presetList = /THEME_PRESETS\s*=\s*\[([\s\S]*?)\];/.exec(themesSrc);
+  check('THEME_PRESETS is exactly [light, dark]',
+    !!presetList && (presetList[1].match(/id:\s*'([a-z]+)'/g) || []).join(',') === "id: 'light',id: 'dark'");
+  check('THEME_PRESETS names the modes Day / Night',
+    !!presetList && presetList[1].includes("name: 'Day'") && presetList[1].includes("name: 'Night'"));
+  check('resolveTheme falls back to light', /resolveTheme[\s\S]{0,400}light/.test(themesSrc));
   const brandingSrc = fs.readFileSync(path.join(root, 'src', 'branding.js'), 'utf8');
-  check('branding default preset is purple', (brandingSrc.match(/'purple'/g) || []).length >= 2);
-  check('frontend applyTheme falls back to purple', /applyTheme[\s\S]{0,800}purple/.test(appJs));
-  check('picker marks Purple as (Default)', brandingJs.includes("t.id === 'purple' ? ' (Default)'")
-    && themesJs.includes("name: 'Purple'"));
-  check('migration 023 file exists and is pure SQL', fs.existsSync(path.join(root, 'db', 'migrations', '023_purple_default.sql')));
-  const mig023 = fs.readFileSync(path.join(root, 'db', 'migrations', '023_purple_default.sql'), 'utf8');
-  check('migration 023 sets the purple default + updates zenvy rows',
-    mig023.includes("ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'purple'")
-    && mig023.includes("UPDATE clinics SET theme_preset = 'purple' WHERE theme_preset = 'zenvy'"));
-  // The db/migrations file carries header comments by design; the
-  // zero-comment rule applies to the migrations-only deliverable below.
-  const migOnly = fs.readFileSync(path.join(process.env.HOME, 'workspace', 'your_files', 'pass13-2-migrations-only.sql'), 'utf8');
-  check('migrations-only file has exactly the 2 statements + the schema_migrations insert, zero comments',
-    migOnly.includes("SET DEFAULT 'purple'") && migOnly.includes("WHERE theme_preset = 'zenvy'")
-    && migOnly.includes("INSERT INTO schema_migrations (filename) VALUES ('023_purple_default.sql')")
-    && !migOnly.split('\n').some((l) => l.trim().startsWith('--')));
+  check('branding default preset is light',
+    brandingSrc.includes("themePreset = clinicRow.theme_preset || 'light'")
+    && brandingSrc.includes("themePreset: 'light'"));
+  const googleList = /GOOGLE_THEMES\s*=\s*\[([\s\S]*?)\];/.exec(brandingSrc);
+  check('branding picker list is exactly light/dark',
+    !!googleList && (googleList[1].match(/id:\s*'([a-z]+)'/g) || []).join(',') === "id: 'light',id: 'dark'");
+  check('frontend applyTheme falls back to light', /applyTheme[\s\S]{0,800}light/.test(appJs));
+  check('picker names the modes Day / Night in the UI',
+    themesJs.includes("name: 'Day'") && themesJs.includes("name: 'Night'")
+    && brandingJs.includes('Day (light) or Night (dark)'));
+  check('migration 024 file exists and is pure SQL', fs.existsSync(path.join(root, 'db', 'migrations', '024_google_themes.sql')));
+  const mig024 = fs.readFileSync(path.join(root, 'db', 'migrations', '024_google_themes.sql'), 'utf8');
+  check('migration 024 sets the light default + moves non-dark rows to light',
+    mig024.includes("ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light'")
+    && mig024.includes("UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark'"));
+  check('migration 024 says it supersedes 023 (Purple default)',
+    /supersede/i.test(mig024) && mig024.includes('023'));
+  // NOTE: the Pass 13.2 migrations-only deliverable file
+  // (your_files/pass13-2-migrations-only.sql) still carries the 023
+  // Purple statements — it is a user-facing deliverable, not a test
+  // file, so it is NOT asserted here; the Pass 14 coordinator owns
+  // updating or withdrawing it.
   const allMig = fs.readFileSync(path.join(root, 'db', 'all-migrations.sql'), 'utf8');
-  check('all-migrations.sql carries the 023 section', allMig.includes('023_purple_default.sql'));
+  check('all-migrations.sql carries the 024 section', allMig.includes('024_google_themes.sql'));
 
   /* --- header bar / banner / stats / checklist (items 2-5) ---------- */
   check('dash-head is a full-width header bar, not a card', /\.dash-head\s*\{[^}]*background:\s*var\(--surface\)/.test(css) && appJs.includes('class="dash-head"'));
   check('header bar shows logo + BIG name + location + meta', appJs.includes('clinic-name') && appJs.includes('clinic-location') && appJs.includes('clinic-meta'));
   check('banner overlay shows name + location and a real BAA pill', appJs.includes('cover-title') && appJs.includes('BAA signed') && appJs.includes('BAA not signed') && !/cover-title[\s\S]{0,200}Licensed/.test(appJs));
   check('banner never invents Licensed/Active', !appJs.includes("'Licensed'") && !appJs.includes("'Active'") || !/BAA[^']*Licensed/.test(appJs));
-  check('stat cards have a left accent bar', css.includes('.stat {') && /border-left:\s*3px solid var\(--gold-dark\)/.test(css));
+  check('stat cards have a left accent bar', css.includes('.stat {') && /border-left:\s*3px solid var\(--primary\)/.test(css));
   check('denials stat sub-line is Needs review / All clear', appJs.includes("'Needs review'") && appJs.includes("'All clear'"));
   check('checklist always renders with an N/5 completed pill', appJs.includes('completed') && appJs.includes('Quick-Start'));
   check('checklist steps carry real sub-descriptions', appJs.includes("'Not signed yet'") && appJs.includes('No payments yet'));
 
   /* --- contrast tokens, computed (item 7 + follow-up 4 defect 2) ---- */
+  // Pass 14: exactly two modes — Day is :root, Night is
+  // [data-theme="dark"]. No other theme block exists.
   check('.stat.hero .n uses theme-aware ink, never var(--navy)', /\.stat\.hero\s+\.n\s*\{\s*color:\s*var\(--ink\)/.test(css));
-  for (const theme of ['zenvy', 'purple', 'teal', 'dark']) {
-    // zenvy (Navy+Gold) is the :root default theme — there is no
-    // [data-theme="zenvy"] block; the other three have their own blocks.
-    const v = themeVars(css, theme === 'zenvy' ? 'root' : theme);
-    check(`theme ${theme}: --ink vs --surface >= 4.5:1`, !!v && !!v.ink && !!v.surface && ratio(v.ink, v.surface) >= 4.5);
-    check(`theme ${theme}: --gold-dark graphics vs --surface >= 3:1`, !!v && !!v['gold-dark'] && !!v.surface && ratio(v['gold-dark'], v.surface) >= 3);
+  check('no dead preset theme block survives in the CSS',
+    !/\[data-theme="(purple|teal|zenvy|custom)"\]/.test(css));
+  const dayVars = themeVars(css, 'root');
+  const nightVars = themeVars(css, 'dark');
+  for (const [label, v] of [['Day', dayVars], ['Night', nightVars]]) {
+    check(`${label}: --ink vs --surface >= 4.5:1`, !!v && !!v.ink && !!v.surface && ratio(v.ink, v.surface) >= 4.5);
+    check(`${label}: --primary graphics vs --surface >= 3:1`, !!v && !!v.primary && !!v.surface && ratio(v.primary, v.surface) >= 3);
+    // --amber-ink: Day was #b06000 (4.41:1 on --surface, 4.34:1 on
+    // --amber-bg — under the 4.5:1 bar) and is now #935900 (5.43:1 on
+    // --surface, 5.34:1 on --amber-bg). Night clears 4.5:1 on both
+    // its backgrounds. The >= 3:1 checks below still hold; the Day
+    // branch pins the >= 4.5:1 bar explicitly.
+    check(`${label}: --amber-ink text vs --surface >= 3:1`,
+      !!v && !!v['amber-ink'] && !!v.surface && ratio(v['amber-ink'], v.surface) >= 3);
+    check(`${label}: --amber-ink text vs --amber-bg >= 3:1`,
+      !!v && !!v['amber-ink'] && !!v['amber-bg'] && ratio(v['amber-ink'], v['amber-bg']) >= 3);
+    if (label === 'Day') {
+      check('Day: --amber-ink reads >= 4.5:1 on pure white (the CSS "light surfaces" claim)',
+        ratio(v['amber-ink'], '#ffffff') >= 4.5);
+      check('Day: --amber-ink reads >= 4.5:1 on --surface and --amber-bg (contrast fix)',
+        ratio(v['amber-ink'], v.surface) >= 4.5 && ratio(v['amber-ink'], v['amber-bg']) >= 4.5);
+    } else {
+      check('Night: --amber-ink reads >= 4.5:1 on --surface and --amber-bg',
+        ratio(v['amber-ink'], v.surface) >= 4.5 && ratio(v['amber-ink'], v['amber-bg']) >= 4.5);
+    }
+    check(`${label}: .pill.sim text (--ink-soft on --line-soft) >= 4.5:1`,
+      !!v && !!v['ink-soft'] && !!v['line-soft'] && ratio(v['ink-soft'], v['line-soft']) >= 4.5);
   }
-  const rootVars = themeVars(css, 'root');
-  check('--amber text reads >= 4.5:1 on white', !!rootVars && !!rootVars.amber && ratio(rootVars.amber, '#ffffff') >= 4.5);
-  check('dark .pill.sim is readable (opaque, light text)', /\[data-theme="dark"\][\s\S]{0,1200}\.pill\.sim\s*\{[^}]*#e8eaed/.test(css));
+  check('--amber is a fill, not text (reads < 3:1 on white — that is why --amber-ink exists)',
+    !!dayVars && !!dayVars.amber && ratio(dayVars.amber, '#ffffff') < 3);
 
   /* --- mobile overflow (item 8) ------------------------------------- */
   check('.alert-item wraps inside the card', /\.alert-item\s*\{[^}]*flex-wrap:\s*wrap/.test(css));
