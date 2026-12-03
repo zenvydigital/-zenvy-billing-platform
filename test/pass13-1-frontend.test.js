@@ -148,7 +148,13 @@ async function main() {
   check('brand word uses the sidebar text variable', css.includes('.brand {') && css.includes('color: var(--side-text)'));
   check('brand sub uses the sidebar muted variable', css.includes('.brand-sub {') && css.includes('color: var(--side-muted)'));
   check('stat numbers use the theme ink (no fixed colour)', css.includes('.stat .n {') && css.includes('color: var(--ink)'));
-  check('top-bar user text uses theme ink/muted', css.includes('.who-text {') && css.includes('color: var(--muted)') && css.includes('.who-text::first-line') && css.includes('color: var(--ink)'));
+  // Pass 14.4: the top bar is avatar-only — the who-text span is gone
+  // by design, and the name/email now live in the account menu header.
+  check('top bar is avatar-only (no who-text styles; round avatar button)',
+    !css.includes('.who-text') && /\.who \{[^}]*border-radius: 50%/.test(css));
+  check('account menu header carries the name + email styling',
+    css.includes('.user-menu-head {') && css.includes('.menu-head-name {') &&
+    css.includes('.menu-head-email {') && css.includes('color: var(--muted)'));
 
   // --- 4. dashboard header: name + location ---------------------------
   check('header builds location only from saved city/state',

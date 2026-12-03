@@ -167,18 +167,18 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
   padding: 12px 24px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
 }
 .spacer { flex: 1; }
-/* Signed-in user: primary initial avatar + name/email stacked right.
-   The whoBox is a <button> (Pass 13.2) — it opens the account menu
-   ("Edit profile" / "Settings" / "Sign out"). */
-.who { display: flex; align-items: center; gap: 10px; background: none; border: none; font: inherit; cursor: pointer; padding: 4px 6px; border-radius: 10px; text-align: left; }
+/* Signed-in user (Pass 14.4): avatar ONLY in the top bar — no name,
+   email or role text. The whoBox is a round <button> at the top-right
+   end of the header; it opens the account menu ("Edit profile" /
+   "Settings" / "Sign out"), whose header shows the name + email. */
+.who { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 2px; background: none; border: none; border-radius: 50%; font: inherit; cursor: pointer; }
 .who:hover { background: var(--hover); }
+.who:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .who-avatar {
   flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%;
   background: var(--primary); color: #fff; font-size: 15px; font-weight: 600;
   display: flex; align-items: center; justify-content: center;
 }
-.who-text { font-size: 13px; color: var(--muted); text-align: right; line-height: 1.45; }
-.who-text::first-line { font-weight: 600; color: var(--ink); }
 /* Top-bar photo (Pass 13.1): the owner's uploaded picture crops to
    the same 36px circle as the initial-letter avatar. */
 .who-avatar.photo { object-fit: cover; }
@@ -198,6 +198,13 @@ code { background: var(--hover); border-radius: 6px; padding: 1px 6px; font-size
 }
 .user-menu button:hover { background: var(--hover); }
 .user-menu .menu-sep { height: 1px; background: var(--line-soft); margin: 6px 4px; }
+/* Account menu header (Pass 14.4): the signed-in account, shown when
+   the menu opens — the top bar itself carries only the avatar. */
+.user-menu-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); margin-bottom: 4px; }
+.user-menu-head .who-avatar { flex: 0 0 36px; }
+.menu-head-text { display: flex; flex-direction: column; min-width: 0; }
+.menu-head-name { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-head-email { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- Sidebar-bottom user chip (Pass 13.2, Design 4) ---------- */
 /* The signed-in person again at the bottom of the sidebar — avatar +
@@ -677,7 +684,6 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   .auth-form { padding: 20px; }
   .price-hero { padding: 14px 16px; }
   .price-hero .price { font-size: 32px; }
-  .who-text { font-size: 12px; }
 }
 
 /* ==================================================================

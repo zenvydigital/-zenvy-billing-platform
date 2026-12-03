@@ -370,10 +370,13 @@ function showReset(email) {
     </div>`;
 }
 
-/** Top-bar signed-in user: the owner's uploaded profile photo when
- *  one is saved (state.user.avatarDataUrl), else the initial letter —
- *  never a broken image. The clinic logo is untouched by this: the
- *  photo belongs to the person, the logo belongs to the clinic. */
+/** Top-bar signed-in user (Pass 14.4): the avatar ONLY — no name,
+ *  email or role text in the header. The photo is the owner's
+ *  uploaded profile photo when one is saved (state.user.avatarDataUrl),
+ *  else the initial letter — never a broken image. The signed-in
+ *  account (name + email) still shows in the account menu header.
+ *  The clinic logo is untouched by this: the photo belongs to the
+ *  person, the logo belongs to the clinic. */
 function renderWhoBox() {
   const box = $('#whoBox');
   if (!box || !state.user) return;
@@ -381,7 +384,8 @@ function renderWhoBox() {
   const avatar = state.user.avatarDataUrl
     ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
     : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
-  box.innerHTML = `${avatar}<span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
+  box.innerHTML = avatar;
+  box.setAttribute('aria-label', `Account: ${state.user.name}`);
 }
 
 /** Sidebar-bottom user chip (Design 4): the same person as the top
@@ -395,6 +399,20 @@ function renderUserChip() {
     ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
     : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
   chip.innerHTML = `${avatar}<span class="chip-text"><span class="chip-name">${esc(state.user.name)}</span><span class="chip-sub">${esc(state.user.role)}</span></span><span class="chip-caret" aria-hidden="true">▾</span>`;
+}
+
+/** Account menu header (Pass 14.4): the top bar shows only the
+ *  avatar now, so the opened menu carries the account identity —
+ *  the same avatar + name + email — as its first row. Rendered fresh
+ *  every time the menu opens, so it never goes stale. */
+function renderUserMenuHead() {
+  const head = document.getElementById('userMenuHead');
+  if (!head || !state.user) return;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  const avatar = state.user.avatarDataUrl
+    ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
+    : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
+  head.innerHTML = `${avatar}<span class="menu-head-text"><span class="menu-head-name">${esc(state.user.name)}</span><span class="menu-head-email">${esc(state.user.email)}</span></span>`;
 }
 
 /** Account menu (top-bar whoBox + sidebar chip share it): "Edit
@@ -421,6 +439,7 @@ function toggleUserMenu(trigger) {
     menu.style.top = `${r.bottom + 8}px`;
     menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
   }
+  renderUserMenuHead();
   menu.classList.remove('hidden');
   for (const id of ['whoBox', 'sideUserChip']) {
     const el = document.getElementById(id);
