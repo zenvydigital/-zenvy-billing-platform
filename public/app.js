@@ -925,9 +925,16 @@ function moneyShort(n) {
   return '$' + Math.round(Number(n) || 0).toLocaleString('en-US');
 }
 
-/** Revenue chart (Pass 13): plain CSS bars from the clinic's own
- *  recovered amounts (GET /analytics/revenue). All-zero months render
- *  flat; an empty history says so honestly — never invented bars. */
+/** Revenue chart (Pass 13, Google-styled in Pass 14.7): plain CSS bars
+ *  from the clinic's own recovered amounts (GET /analytics/revenue).
+ *  Google Analytics style — light gridlines, a Y-axis with value ticks,
+ *  a value label over every bar (including $0 for empty months), and a
+ *  dark hover tooltip ("Month: $value") on each bar. All-zero months
+ *  render flat; an empty history says so honestly — never invented
+ *  bars. Bar heights scale to the 96px bar zone (the chart is 134px:
+ *  14px value label + 5px gap + 96px bars + 5px gap + 14px month
+ *  label); the axis ticks and gridlines are laid out to that same
+ *  geometry in style.css (.chart-wrap / .chart-axis / .chart). */
 function revenueChartHtml(revenue) {
   if (!revenue || !revenue.revenue || !Array.isArray(revenue.revenue.months)) {
     return '<div class="chart-empty">Revenue chart is unavailable right now.</div>';
@@ -937,10 +944,14 @@ function revenueChartHtml(revenue) {
     return '<div class="chart-empty">No payments yet — recovered amounts will appear here once claims are paid.</div>';
   }
   const max = Math.max(...months.map((m) => m.total), 0);
-  return `<div class="chart">${months.map((m) => {
-    const h = max > 0 ? Math.max(4, Math.round((m.total / max) * 88)) : 4;
-    return `<div class="bar-col"><span class="bar-val">${m.total > 0 ? moneyShort(m.total) : ''}</span><div class="bar ${m.total === 0 ? 'zero' : ''}" style="height:${h}px" title="${esc(m.label)}: ${money(m.total)}"></div><span class="bar-lab">${esc(m.label)}</span></div>`;
-  }).join('')}</div>`;
+  // Y-axis ticks: max, 3/4, 1/2, 1/4, $0 — centred on the gridlines
+  // (19/43/67/91/115px down the 134px chart; see style.css).
+  const ticks = [max, max * 0.75, max * 0.5, max * 0.25, 0];
+  const tops = [19, 43, 67, 91, 115];
+  return `<div class="chart-wrap"><div class="chart-axis" aria-hidden="true">${ticks.map((t, i) => `<span style="top:${tops[i]}px">${moneyShort(t)}</span>`).join('')}</div><div class="chart">${months.map((m) => {
+    const h = max > 0 ? Math.max(4, Math.round((m.total / max) * 96)) : 4;
+    return `<div class="bar-col"><span class="bar-val">${moneyShort(m.total)}</span><div class="bar ${m.total === 0 ? 'zero' : ''}" style="height:${h}px"><span class="bar-tip">${esc(m.label)}: ${money(m.total)}</span></div><span class="bar-lab">${esc(m.label)}</span></div>`;
+  }).join('')}</div></div>`;
 }
 
 /** Recent activity (Pass 13): plain sentences from the clinic's own

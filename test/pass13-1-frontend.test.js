@@ -107,11 +107,14 @@ async function main() {
   // Every opacity declaration must be one of the known-safe ones:
   // disabled buttons or nav icons — never a logo/text element. The
   // toast keyframe (from/to opacity) is animation, not an element.
+  // Pass 14.7 adds one more safe use: the chart hover tooltip
+  // (.bar-tip) — fully hidden (opacity 0) until hover, fully opaque
+  // (opacity 1) when shown, never a faded text element.
   const cssNoKeyframes = css.replace(/@keyframes[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/g, '');
   const opacityHits = [...cssNoKeyframes.matchAll(/opacity\s*:\s*([0-9.]+)/g)];
-  check(`only safe opacity declarations remain (${opacityHits.length} found)`, opacityHits.length === 2 && opacityHits.every((m) => {
+  check(`only safe opacity declarations remain (${opacityHits.length} found)`, opacityHits.length === 4 && opacityHits.every((m) => {
     const before = cssNoKeyframes.slice(Math.max(0, m.index - 200), m.index);
-    return before.includes('.btn:disabled') || before.includes('.tab svg');
+    return before.includes('.btn:disabled') || before.includes('.tab svg') || before.includes('.bar-tip');
   }));
   // The cover fallback hint uses the theme ink on the flat band (it
   // reads in both modes); it is NOT fixed white any more — the old
