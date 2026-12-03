@@ -133,6 +133,7 @@ app.use('/api/clinics', require('./routes/clinics'));
 app.use('/api/clinics/:clinicId/subscription', require('./routes/subscriptions'));
 app.use('/api/clinics/:clinicId', require('./routes/patients'));
 app.use('/api/clinics/:clinicId', require('./routes/billing'));
+app.use('/api/clinics/:clinicId', require('./routes/timesheet')); // Pass 15: Timesheet Converter
 app.use('/api/clinics/:clinicId', require('./routes/era'));
 app.use('/api/clinics/:clinicId', require('./routes/csv'));
 app.use('/api/clinics/:clinicId', require('./routes/alerts'));

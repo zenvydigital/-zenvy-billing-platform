@@ -245,8 +245,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
       hasSampleData: Number(counts[0].sample_patients) > 0,
     };
     // Pass 13.3 — combined dashboard: the sections below used to be
-    // 4 extra parallel calls from renderDashboard (alerts +
-    // credentials/expiring + analytics/revenue + recent-activity).
+    // 5 extra parallel calls from renderDashboard (alerts +
+    // credentials/expiring + analytics/revenue + recent-activity +
+    // AR aging, added in Pass 15).
     // Each call is a serverless invocation holding a pooler client,
     // so they now ride along in this ONE response. Each section is
     // computed independently with an empty fallback, so one failing
@@ -258,13 +259,13 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
     };
     const date30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const date14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
-    // Pass 13.4 — the four sections run concurrently (Promise.all),
+    // Pass 13.4 — the five sections run concurrently (Promise.all),
     // not one after another: with the pool at 1 they still serialise
     // server-side, but issuing them together means no section waits
     // on another section's JS work, and the alerts section's two
     // reads run together too. Total dashboard queries: 1 aggregate
-    // + 2 alerts + 1 credentials + 1 revenue + 1 activity = 6.
-    const [alerts, credentialsExpiring, revenue, activity] = await Promise.all([
+    // + 2 alerts + 1 credentials + 1 revenue + 1 activity + 1 aging = 7.
+    const [alerts, credentialsExpiring, revenue, activity, aging] = await Promise.all([
       safe(async () => {
       const [auths, denials] = await Promise.all([
         query(
@@ -364,12 +365,40 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
       }));
     }, []),
+    safe(async () => {
+      // Pass 15 — AR aging buckets for the dashboard chart: the SAME
+      // query + bucket logic as GET /:clinicId/ar above (same
+      // OPEN_AR_SQL, same age buckets from date_of_service, same
+      // balance = billed_amount - paid_amount), so the chart and the
+      // AR screen always agree. Future dates of service count as
+      // 0 days old. Shape: { buckets, total }.
+      const { rows } = await query(
+        `SELECT c.*, p.initials AS patient_initials
+           FROM claims c JOIN patients p ON p.id = c.patient_id
+          WHERE c.clinic_id = $1 AND c.${OPEN_AR_SQL}
+          ORDER BY c.date_of_service ASC`,
+        [cid]
+      );
+      const buckets = { '0-30': { count: 0, balance: 0 }, '31-60': { count: 0, balance: 0 }, '61-90': { count: 0, balance: 0 }, '90+': { count: 0, balance: 0 } };
+      const today = new Date();
+      today.setUTCHours(0, 0, 0, 0);
+      for (const r of rows) {
+        const balance = toMoney(r.billed_amount) - toMoney(r.paid_amount);
+        const ageDays = Math.floor((today.getTime() - new Date(isoDate(r.date_of_service)).getTime()) / 86400000);
+        const bucket = ageDays <= 30 ? '0-30' : ageDays <= 60 ? '31-60' : ageDays <= 90 ? '61-90' : '90+';
+        buckets[bucket].count += 1;
+        buckets[bucket].balance += balance;
+      }
+      for (const b of Object.values(buckets)) b.balance = Math.round(b.balance * 100) / 100;
+      const total = Math.round(Object.values(buckets).reduce((sum, b) => sum + b.balance, 0) * 100) / 100;
+      return { buckets, total };
+    }, { buckets: { '0-30': { count: 0, balance: 0 }, '31-60': { count: 0, balance: 0 }, '61-90': { count: 0, balance: 0 }, '90+': { count: 0, balance: 0 } }, total: 0 }),
     ]);
     // generatedAt (Pass 13.4): the server's wall-clock time for this
     // response, so a future live re-test can tell a fresh dashboard
     // from a stale one by comparing it with the clock — the stale
     // first load on 3 Dec could not be dated from the payload alone.
-    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity, generatedAt: new Date().toISOString() });
+    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity, aging, generatedAt: new Date().toISOString() });
   } catch (err) {
     next(err);
   }

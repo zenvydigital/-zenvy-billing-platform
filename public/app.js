@@ -8,7 +8,7 @@ const TABS = [
   ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
   ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
   ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
-  ['sessions', 'Sessions'], ['claims', 'Claims'], ['fee-schedules', 'Fee Schedules'],
+  ['sessions', 'Sessions'], ['timesheet', 'Timesheet Converter'], ['claims', 'Claims'], ['fee-schedules', 'Fee Schedules'],
   ['underpayments', 'Underpayments'], ['payer-rules', 'Payer Rules'], ['timely-filing', 'Timely Filing'],
   ['denials', 'Denials'],
   ['appeals', 'Appeals'], ['era', 'ERA / Payments'],
@@ -32,6 +32,7 @@ const ICONS = {
   authorizations: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 13l2 2 4-4"/>',
   credentialing: '<circle cx="12" cy="9" r="5"/><path d="M9 13.5L7.5 21l4.5-2.5L16.5 21 15 13.5"/><path d="M12 7l.8 1.6 1.7.2-1.3 1.2.3 1.7-1.5-.8-1.5.8.3-1.7-1.3-1.2 1.7-.2z"/>',
   sessions: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  timesheet: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.5h6V4"/><path d="M12 8v4l2.5 1.5"/>',
   claims: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/>',
   'fee-schedules': '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   underpayments: '<path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/>',
@@ -831,6 +832,7 @@ async function renderDashboard() {
   const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [] };
   const creds = dash.credentialsExpiring || null;
   const revenue = dash.revenue ? { revenue: dash.revenue } : null;
+  const aging = dash.aging || null;
   const activity = dash.activity ? { activity: dash.activity } : null;
   const c = clinic();
   const b = state.branding;
@@ -884,6 +886,11 @@ async function renderDashboard() {
       <div class="sub">Recovered amounts from paid claims — your clinic's own figures.</div>
       ${chartHtml}
     </div>
+  </div>
+  <div class="card">
+    <h2>Aging A/R — open claims by age</h2>
+    <p>Open AR (submitted, partial and denied claims) split by how old the claim is — your clinic's own figures. The oldest money is the closest to being written off.</p>
+    ${typeof agingChartHtml === 'function' ? agingChartHtml(aging) : '<div class="chart-empty">Aging chart is unavailable right now.</div>'}
   </div>
   <div class="dash-grid-2">
     <div class="card">
@@ -1153,9 +1160,21 @@ async function renderClaims() {
       <label>Billed amount ($)<input name="billed_amount" type="number" min="0" step="0.01" value="0"></label>
       <label>Notes<input name="notes"></label>
       <button class="btn" type="submit">Add claim</button>
-    </form>` : ''}
-    <table><thead><tr><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
+    </form>
+    <div class="edi837">
+      <h3>Download EDI 837P</h3>
+      <p>Tick the scrubbed (ready) claims below, enter your clinic's billing identifiers once, and download a real 837P file to upload to Office Ally or Availity yourself. <strong>The file is not submitted anywhere by Zenvy</strong> — it only downloads to your computer. Your NPI and Tax ID are used only for this file and are not stored.</p>
+      <div class="grid">
+        <label>Billing NPI (10 digits)<input id="ediNpi" inputmode="numeric" maxlength="10" placeholder="1234567890"></label>
+        <label>Tax ID / EIN (9 digits)<input id="ediTaxId" inputmode="numeric" maxlength="9" placeholder="123456789"></label>
+        <label>Taxonomy<input id="ediTaxonomy" maxlength="10" placeholder="103K00000X"></label>
+        <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="F84.0"></label>
+      </div>
+      <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button></div>
+    </div>` : ''}
+    <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
     <tbody>${claims.map((c) => `<tr>
+      <td>${c.status === 'ready' && canWrite() ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : ''}</td>
       <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}</td>
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
@@ -1182,7 +1201,7 @@ async function renderClaims() {
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
         <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="11">No claims yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="12">No claims yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1854,7 +1873,7 @@ const TAB_RENDER = {
   agent: (...a) => renderAgent(...a),
   credentialing: (...a) => renderCredentialing(...a),
   authorizations: renderAuthorizations,
-  sessions: renderSessions, claims: renderClaims,
+  sessions: renderSessions, timesheet: (...a) => renderTimesheet(...a), claims: renderClaims,
   'fee-schedules': renderFeeSchedules, underpayments: renderUnderpayments,
   'payer-rules': renderPayerRules, 'timely-filing': renderTimelyFiling,
   denials: renderDenials,
@@ -2683,6 +2702,41 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'session-to-claim') {
       const r = await post(`/api/clinics/${cid()}/sessions/${id}/create-claim`, {});
       toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
+    } else if (action === 'ts-calculate') {
+      // Timesheet Converter (Pass 15): preview only — paint the result
+      // in place and return early, so the tail's renderTab() does not
+      // wipe the form the user just filled in.
+      if (typeof timesheetCollectForm !== 'function') { toast('Timesheet screen is not loaded — reload the page.', true); return; }
+      const body = timesheetCollectForm();
+      if (!body) { toast('Fill in the timesheet first.', true); return; }
+      const r = await post(`/api/clinics/${cid()}/timesheet/convert`, { ...body, create: false });
+      r.patient_id = body.patient_id; // keeps the patient selected if the tab re-renders
+      timesheetShowResult(r);
+      return;
+    } else if (action === 'ts-create') {
+      // Same early return: the created session is painted in place.
+      if (typeof timesheetCollectForm !== 'function') { toast('Timesheet screen is not loaded — reload the page.', true); return; }
+      const body = timesheetCollectForm();
+      if (!body) { toast('Fill in the timesheet first.', true); return; }
+      try {
+        const r = await post(`/api/clinics/${cid()}/timesheet/convert`, { ...body, create: true });
+        r.patient_id = body.patient_id;
+        timesheetShowCreated(r);
+        toast(`Session #${r.session.id} created — completed.`);
+      } catch (err) {
+        // 409: a blocking check appeared between Calculate and Create —
+        // show the checks in place instead of wiping the form.
+        if (err.body && Array.isArray(err.body.checks)) {
+          err.body.patient_id = body.patient_id;
+          timesheetShowResult(err.body);
+        }
+        toast(err.message, true);
+      }
+      return;
+    } else if (action === 'ts-create-claim') {
+      const r = await post(`/api/clinics/${cid()}/sessions/${id}/create-claim`, {});
+      toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
+      // Fall through: the tail re-renders the tab so the new claim shows.
     } else if (action === 'scrub-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/scrub`, {});
       const warns = (r.scrub.errors || []).filter((x) => x.severity === 'warning');
@@ -2716,6 +2770,37 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'submit-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/submit`, {});
       toast(`Submitted (simulation) — batch ${r.claim.clearinghouse_batch_ref}, payer claim ${r.claim.payer_claim_number}.`);
+    } else if (action === 'download-837p') {
+      // EDI 837P download (Pass 15): a real X12 file of the ticked
+      // READY claims. Download only — the file is never submitted
+      // anywhere by Zenvy; the clinic uploads it to Office Ally /
+      // Availity themselves. The billing NPI / Tax ID are typed per
+      // download and never stored. Return early so the tail's
+      // renderTab() does not wipe the ticked boxes.
+      const ids = [...document.querySelectorAll('.claim837:checked')].map((x) => Number(x.value)).filter((n) => n > 0);
+      if (ids.length === 0) { toast('Tick at least one ready claim to download.', true); return; }
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const qs = new URLSearchParams({
+        ids: ids.join(','),
+        npi: pick('ediNpi'), taxId: pick('ediTaxId'),
+        taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis'),
+      });
+      const r = await fetch(`/api/clinics/${cid()}/claims/837p?${qs.toString()}`, { cache: 'no-store' });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        toast(j.error || `Download failed (${r.status}).`, true);
+        return;
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="([^"]+)"/);
+      const name = m ? m[1] : `zenvy-837p-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.837`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast(`837P file downloaded (${ids.length} claim${ids.length === 1 ? '' : 's'}). Upload it to your clearinghouse yourself — Zenvy did not submit it anywhere.`);
+      return;
     } else if (action === 'duplicate-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/duplicate`, {});
       toast(`Claim duplicated as draft #${r.claim.id}.`);
@@ -2978,6 +3063,11 @@ document.addEventListener('change', async (e) => {
   if (e.target.id === 'claimFilter') {
     state.claimFilter = e.target.value;
     renderTab();
+    return;
+  }
+  if (e.target.matches && e.target.matches('[data-form="timesheet"] select[name="patient_id"]')) {
+    // Timesheet Converter (Pass 15): only this patient's authorizations.
+    if (typeof timesheetRefreshAuths === 'function') timesheetRefreshAuths();
     return;
   }
   if (e.target.dataset && e.target.dataset.rule) {

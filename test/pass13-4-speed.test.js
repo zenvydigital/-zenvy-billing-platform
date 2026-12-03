@@ -394,11 +394,14 @@ async function main() {
     }
 
     /* GET /dashboard: 3 + 1 aggregate + 2 alerts + 1 creds + 1 revenue
-     * + 1 activity = 9 (was 14: 3 + 6 aggregates + 2 alerts + 1 + 1 + 1). */
+     * + 1 activity + 1 aging (Pass 15 AR buckets) = 10 (was 14: 3 + 6
+     * aggregates + 2 alerts + 1 + 1 + 1; was 9 before the Pass 15 aging
+     * section, which reuses the AR screen's OPEN_AR_SQL so the chart
+     * and the AR screen always agree). */
     {
       const { out: res, n } = await countQueries(() => get(`/api/clinics/${clinicId}/dashboard`));
       check('GET /dashboard returns 200', res.status === 200);
-      check('GET /dashboard runs 9 DB queries (was 14)', n === 9);
+      check('GET /dashboard runs 10 DB queries (was 14, was 9 before Pass 15 aging)', n === 10);
       const d = res.body.dashboard;
       check('dashboard values unchanged (open AR 500, recovered 240, 1 denial, 1 expiring auth)',
         d.openAr === 500 && d.recoveredThisMonth === 240 && d.openDenials === 1 && d.authsExpiring30d === 1);

@@ -1,0 +1,222 @@
+'use strict';
+
+/**
+ * EDI 837P (professional claim) file builder — Pass 15, feature 1.
+ *
+ * Pure module: no DB, no I/O. It turns scrubbed/ready claims into the
+ * X12 837P text a clinic uploads to its clearinghouse (Office Ally /
+ * Availity) themselves. This is a FILE DOWNLOAD ONLY — nothing here
+ * submits a claim anywhere, and no batch ref here is a live submission.
+ *
+ * Place of service (POS) map — the code that goes in CLM05 and SV105:
+ *   Home 12, Clinic/Office 11, School 03, Telehealth 02.
+ * Claims carry no modifier/POS columns; the Timesheet Converter records
+ * them in claim notes as "Modifier: HN" / "Modifiers: HN, 95" and
+ * "POS: 12", which parseNotesMarkers() reads. Without markers the SV1
+ * carries the CPT with no modifiers and POS defaults to 11 (Office).
+ *
+ * Provider identifiers (NPI, Tax ID, Taxonomy, Diagnosis ICD-10) are
+ * NOT stored in the app — the clinic types their own real identifiers
+ * in the download dialog and they arrive in `provider`. They are
+ * validated, never invented or defaulted.
+ */
+
+const POS_MAP = Object.freeze({
+  HOME: '12',
+  OFFICE: '11',
+  CLINIC: '11',
+  SCHOOL: '03',
+  TELEHEALTH: '02',
+});
+
+const NPI_RE = /^\d{10}$/;
+const TAX_ID_RE = /^\d{9}$/;
+const TAXONOMY_RE = /^[0-9A-Z]{10}$/;
+const DIAGNOSIS_RE = /^[A-TV-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/;
+
+/**
+ * Validate the provider identifiers the clinic typed in.
+ * Returns a clean { npi, taxId, taxonomy, diagnosis } copy.
+ * Throws a plain-language Error naming the bad field — never defaults.
+ */
+function validateProvider(provider) {
+  const p = provider || {};
+  const npi = String(p.npi || '').trim();
+  if (!NPI_RE.test(npi)) {
+    throw new Error('NPI must be exactly 10 digits — check the NPI you entered and try again.');
+  }
+  const taxId = String(p.taxId || '').trim();
+  if (!TAX_ID_RE.test(taxId)) {
+    throw new Error('Tax ID must be exactly 9 digits — check the Tax ID (EIN) you entered and try again.');
+  }
+  const taxonomy = String(p.taxonomy || '').trim().toUpperCase();
+  if (!TAXONOMY_RE.test(taxonomy)) {
+    throw new Error('Taxonomy must be 10 letters or digits (for example 103K00000X) — check the taxonomy code you entered and try again.');
+  }
+  const diagnosis = String(p.diagnosis || '').trim().toUpperCase();
+  if (!DIAGNOSIS_RE.test(diagnosis)) {
+    throw new Error('Diagnosis must be a valid ICD-10 code (for example F84.0) — check the diagnosis code you entered and try again.');
+  }
+  return { npi, taxId, taxonomy, diagnosis };
+}
+
+/**
+ * Read the Timesheet Converter markers out of claim notes.
+ *   "Modifier: HN" / "Modifiers: HN, 95"  -> modifiers ['HN', '95']
+ *   "POS: 12" (or "POS: Home")            -> pos '12'
+ * Anything absent falls back to no modifiers and POS 11 (Office).
+ */
+function parseNotesMarkers(notes) {
+  const text = String(notes || '');
+  // POS first — and strip its marker out, so "POS: 12" is never misread
+  // as a second modifier ("PO") by the modifier pattern below.
+  let pos = '11';
+  const posMatch = text.match(/POS\s*:\s*([A-Za-z0-9]+)/i);
+  let rest = text;
+  if (posMatch) {
+    const raw = posMatch[1].trim().toUpperCase();
+    if (/^\d{2}$/.test(raw)) pos = raw;
+    else if (POS_MAP[raw]) pos = POS_MAP[raw];
+    rest = text.replace(posMatch[0], ' ');
+  }
+  const modifiers = [];
+  const modMatch = rest.match(/modifiers?\s*:\s*([A-Za-z0-9]{2}(?:\s*,\s*[A-Za-z0-9]{2})*)/i);
+  if (modMatch) {
+    for (const m of modMatch[1].split(',')) {
+      const code = m.trim().toUpperCase();
+      if (/^[A-Z0-9]{2}$/.test(code) && !modifiers.includes(code)) modifiers.push(code);
+    }
+  }
+  return { modifiers, pos };
+}
+
+/** Money as dollars with 2 decimals — no "$", no commas. */
+function formatMoney(v) {
+  const n = Number(v);
+  return (Number.isFinite(n) ? n : 0).toFixed(2);
+}
+
+/** A Date / 'YYYY-MM-DD' / timestamp value as YYYYMMDD. */
+function formatDate(v) {
+  if (!v) return '';
+  if (v instanceof Date) return v.toISOString().slice(0, 10).replace(/-/g, '');
+  return String(v).slice(0, 10).replace(/-/g, '');
+}
+
+/** Today as YYYYMMDD (UTC). */
+function todayStamp() {
+  return new Date().toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+/** Strip anything that would break X12 parsing; uppercase, single spaces. */
+function x12(value, maxLen) {
+  let s = String(value === null || value === undefined ? '' : value)
+    .toUpperCase()
+    .replace(/[*~:^\r\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (maxLen && s.length > maxLen) s = s.slice(0, maxLen).trim();
+  return s;
+}
+
+function padRight(s, len) {
+  return String(s).padEnd(len, ' ').slice(0, len);
+}
+
+/**
+ * Build the 837P text for one or more ready claims.
+ *
+ * @param {Object} args
+ * @param {Object} args.clinic   — { name, city?, state? } (billing provider)
+ * @param {Object} args.provider — { npi, taxId, taxonomy, diagnosis }
+ * @param {Array}  args.claims   — each { id, date_of_service, cpt_code,
+ *   units, billed_amount, notes?, patient_initials, member_id, payer?,
+ *   authorization_id?, auth_number? }
+ * @returns {string} X12 text, one segment per line, '~' terminated.
+ */
+function build837P({ clinic, provider, claims }) {
+  const prov = validateProvider(provider);
+  if (!clinic || !String(clinic.name || '').trim()) {
+    throw new Error('Clinic name is required to build the 837P file.');
+  }
+  if (!Array.isArray(claims) || claims.length === 0) {
+    throw new Error('At least one claim is required to build the 837P file.');
+  }
+
+  const date = todayStamp();
+  const time = new Date().toISOString().slice(11, 19).replace(/:/g, '');
+  // Control numbers derived from the date: 9 digits, e.g. 261204001.
+  const control = `${date.slice(2)}001`;
+  const clinicName = x12(clinic.name, 35) || 'CLINIC';
+  const receiverName = 'OFFICE ALLY';
+
+  const body = []; // ST ... SE (SE appended last, once counted)
+  body.push(`ST*837*0001*005010X222A1`);
+  body.push(`BHT*0019*00*${date}001*${date}*${time}*CH`);
+  // Loop 1000A — submitter (the clinic).
+  body.push(`NM1*41*2*${clinicName}*****46*ZENVY`);
+  // Loop 1000B — receiver (the clinic's chosen clearinghouse).
+  body.push(`NM1*40*2*${receiverName}*****46*OFFICEALLY`);
+
+  let hl = 0;
+  for (const claim of claims) {
+    const markers = parseNotesMarkers(claim.notes);
+    const pos = markers.pos;
+    const dos = formatDate(claim.date_of_service);
+    const amount = formatMoney(claim.billed_amount);
+    const units = Number(claim.units) || 0;
+    const cpt = String(claim.cpt_code || '').trim().toUpperCase();
+    const sv1Composite = ['HC', cpt, ...markers.modifiers].join(':');
+    const payer = x12(claim.payer || claim.patient_payer || 'UNKNOWN PAYER', 35);
+    const payerId = payer.replace(/\s+/g, '') || 'UNKNOWN';
+    const initials = x12(claim.patient_initials || '', 35) || 'UNKNOWN';
+    const memberId = x12(claim.member_id || '', 30) || 'UNKNOWN';
+
+    // Loop 2000A — billing provider.
+    hl += 1;
+    body.push(`HL*${hl}**20*1`);
+    body.push(`NM1*85*2*${clinicName}*****XX*${prov.npi}`);
+    body.push(`N1*PE*${clinicName}`);
+    body.push(`PRV*BI*PXC*${prov.taxonomy}`);
+    body.push(`REF*EI*${prov.taxId}`);
+    // Loop 2000B — subscriber (the patient, initials only).
+    hl += 1;
+    body.push(`HL*${hl}*${hl - 1}*22*0`);
+    body.push(`SBR*P*18**${payer}****CI`);
+    body.push(`NM1*IL*1*${initials}*****MI*${memberId}`);
+    body.push(`NM1*PR*2*${payer}*****PI*${payerId}`);
+    // Loop 2300 — claim.
+    body.push(`CLM*${claim.id}*${amount}***${pos}:B:1*Y*A*Y*Y`);
+    body.push(`DTP*472*D8*${dos}`);
+    body.push(`HI*ABK:${prov.diagnosis}`);
+    if (claim.authorization_id && claim.auth_number) {
+      body.push(`REF*G1*${x12(claim.auth_number, 30)}`);
+    }
+    // Loop 2400 — service line.
+    body.push(`LX*1`);
+    body.push(`SV1*${sv1Composite}*${amount}*UN*${units}***${pos}`);
+    body.push(`DTP*472*D8*${dos}`);
+  }
+
+  // SE01 counts every segment from ST through SE, inclusive.
+  const seCount = body.length + 1;
+  body.push(`SE*${seCount}*0001`);
+
+  const segments = [
+    `ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${padRight('ZENVY', 15)}*ZZ*${padRight('OFFICEALLY', 15)}*${date.slice(2)}*${time.slice(0, 4)}*^*00501*${control}*0*P*:`,
+    `GS*HC*ZENVY*OFFICEALLY*${date}*${time}*${control}*X*005010X222A1`,
+    ...body,
+    `GE*1*${control}`,
+    `IEA*1*${control}`,
+  ];
+  return segments.map((s) => `${s}~`).join('\n') + '\n';
+}
+
+module.exports = {
+  build837P,
+  validateProvider,
+  parseNotesMarkers,
+  formatMoney,
+  formatDate,
+  POS_MAP,
+};

@@ -272,7 +272,7 @@ async function main() {
   const tabsBlock = appJs.match(/const TABS = \[([\s\S]*?)\];/);
   check('TABS list is present in app.js', !!tabsBlock);
   const tabKeys = [...tabsBlock[1].matchAll(/\['([a-z0-9-]+)',/g)].map((m) => m[1]);
-  check('TABS array has 32 entries (the browser saw 31 buttons because costs is owner-only)', tabKeys.length === 32);
+  check('TABS array has 33 entries (32 + Pass 15 Timesheet Converter; the browser saw 32 buttons because costs is owner-only)', tabKeys.length === 33);
 
   /* --- vm render harness (B1, real execution) ------------------------ */
   await vmRenderTests(tabKeys);
@@ -439,6 +439,7 @@ async function vmRenderTests(tabKeys) {
       'public/screens/era-auto.js', 'public/screens/batch-eligibility.js',
       'public/screens/copay.js', 'public/screens/locations.js',
       'public/screens/branding.js', 'public/screens/self-service-integrations.js',
+      'public/screens/aging.js', 'public/screens/timesheet.js',
     ];
     const combined = files.map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n;\n')
       + '\n;globalThis.__test = { state, TABS, TAB_RENDER, visibleTabs, renderTab, agentAddChat, '
@@ -454,14 +455,14 @@ async function vmRenderTests(tabKeys) {
 
     // --- visible-tab counts (role-based) -----------------------------
     T.state.user = clinicUserObj; T.state.clinicId = clinicId;
-    check('vm: clinic user sees 30 sidebar tabs (automation + costs hidden)', T.visibleTabs().length === 30);
+    check('vm: clinic user sees 31 sidebar tabs (automation + costs hidden)', T.visibleTabs().length === 31);
     check('vm: clinic user does NOT see automation or costs', !T.visibleTabs().some(([k]) => k === 'automation' || k === 'costs'));
     T.state.user = ownerUserObj; T.state.clinicId = null;
     // Platform owner: 32 − portal only = 31. subscribe IS shown because
     // isClinicOwner() is role-based (any role 'owner'); portal is the
     // only tab hidden for a user with no clinic. That is the pre-existing
     // gate — this test pins it rather than silently assuming 30.
-    check('vm: platform owner sees 31 sidebar tabs (portal hidden)', T.visibleTabs().length === 31);
+    check('vm: platform owner sees 32 sidebar tabs (portal hidden)', T.visibleTabs().length === 32);
     check('vm: platform owner does NOT see portal', !T.visibleTabs().some(([k]) => k === 'portal'));
 
     // --- B1: EVERY tab renders ---------------------------------------

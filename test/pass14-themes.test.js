@@ -15,7 +15,7 @@
  *   - the branding PATCH rejects 'purple' / 'zenvy' / 'custom' /
  *     'neon' (400) and accepts 'light' / 'dark' (200), and GET shows
  *     the saved mode with the matching resolved theme.
- *   - ALL 32 tabs render without errors in light AND in dark (every
+ *   - ALL 33 tabs render without errors in light AND in dark (every
  *     render function actually executed against real data shapes, in
  *     both modes; the paint stays on the picked mode after each
  *     render — no render silently flips the theme).
@@ -237,6 +237,7 @@ async function main() {
       'public/screens/era-auto.js', 'public/screens/batch-eligibility.js',
       'public/screens/copay.js', 'public/screens/locations.js',
       'public/screens/branding.js', 'public/screens/self-service-integrations.js',
+      'public/screens/aging.js', 'public/screens/timesheet.js',
     ];
     const combined = files.map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n;\n')
       + '\n;globalThis.__test = { state, TABS, TAB_RENDER, visibleTabs, renderTab, applyTheme, renderSideBrand };';
@@ -249,7 +250,7 @@ async function main() {
     const clinicObj = { id: clinic.id, name: clinic.name, city: clinic.city, state: clinic.state, baa_signed: true, subscription_status: 'active', is_demo: false };
     const tabsBlock = appJs.match(/const TABS = \[([\s\S]*?)\];/);
     const tabKeys = [...tabsBlock[1].matchAll(/\['([a-z0-9-]+)',/g)].map((m) => m[1]);
-    check('TABS list has 32 entries', tabKeys.length === 32);
+    check('TABS list has 33 entries (32 + Pass 15 Timesheet Converter)', tabKeys.length === 33);
 
     // --- every tab renders in BOTH modes -------------------------------
     for (const mode of ['light', 'dark']) {
