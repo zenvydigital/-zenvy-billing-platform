@@ -14,11 +14,13 @@
  * Section name: 'Clinic branding' — tab key (if wired as a tab):
  * 'branding'.
  *
- * What it does: clinic name, tagline (max 120 chars), accent colour
- * picker with a live preview, logo upload (file input -> data URL,
- * client-side type/size pre-check, server validates prefix + magic
- * bytes + 200KB cap), logo preview + remove, and the small
- * "Powered by Zenvy Digitals" line in the footer area. The logo is
+ * What it does: clinic name, tagline (max 120 chars), logo upload
+ * (file input -> data URL, client-side type/size pre-check, server
+ * validates prefix + magic bytes + 200KB cap), logo preview +
+ * remove, and the small "Powered by Zenvy Digitals" line in the
+ * footer area. The accent is fixed Google blue (#1a73e8) since
+ * Pass 14.1 — the Accent colour picker was removed at the owner's
+ * order (all colours gone, Google colours only). The logo is
  * stored as a data URL in the database — the app runs on Vercel
  * serverless where the filesystem is ephemeral, so a DB-stored logo
  * survives deploys.
@@ -91,12 +93,15 @@ function appearanceHtml(branding, canEdit) {
 async function renderBranding() {
   const { branding } = await get(`/api/clinics/${cid()}/branding`);
   const canEdit = isClinicOwner();
-  const accent = branding.accentColor || BRAND_DEFAULT_ACCENT;
+  // Pass 14.1: Google blue is the fixed accent — the Accent colour
+  // picker was removed from Settings, so the stored accent (if any)
+  // is no longer read.
+  const accent = BRAND_DEFAULT_ACCENT;
 
   const html = `
   <div class="card">
     <h2>Clinic branding</h2>
-    <p>Brand the software as your own clinic — your name, tagline, accent colour and logo appear in the app header, reports and Clinic Portal. Zenvy stays credited with a small “Powered by Zenvy Digitals” line.</p>
+    <p>Brand the software as your own clinic — your name, tagline and logo appear in the app header, reports and Clinic Portal. Zenvy stays credited with a small “Powered by Zenvy Digitals” line.</p>
     <div class="card" id="brandPreview" style="border-left: 4px solid ${esc(accent)};">
       <div style="display: flex; align-items: center; gap: 12px;">
         ${branding.hasLogo ? `<img src="${esc(branding.logoDataUrl)}" alt="Clinic logo" style="max-height: 48px; max-width: 160px; object-fit: contain;">` : ''}
@@ -105,21 +110,14 @@ async function renderBranding() {
           ${branding.tagline ? `<div class="muted">${esc(branding.tagline)}</div>` : ''}
         </div>
       </div>
-      <p class="muted" style="margin-bottom: 0;">Preview — this is how your clinic name, logo and accent colour will look at the top of the app and your reports.</p>
+      <p class="muted" style="margin-bottom: 0;">Preview — this is how your clinic name and logo will look at the top of the app and your reports.</p>
     </div>
     ${canEdit ? `
     <form class="grid" data-form="branding">
       <label>Clinic name<input name="name" required value="${esc(branding.name)}"></label>
       <label>Tagline (max 120 characters)<input name="tagline" maxlength="120" value="${esc(branding.tagline || '')}" placeholder="e.g. Compassionate ABA therapy for every child"></label>
-      <label>Accent colour
-        <span style="display: flex; align-items: center; gap: 8px;">
-          <input type="color" name="accentColor" value="${esc(accent)}" style="width: 48px; height: 32px; padding: 0; border: 1px solid #ccc;">
-          <code id="brandHexLabel">${esc(accent)}</code>
-        </span>
-      </label>
       <span></span><span></span>
       <button class="btn" type="submit">Save branding</button>
-      <button class="btn ghost" type="button" data-action="brand-clear-accent">Clear accent colour</button>
     </form>
     <div class="card">
       <h3 style="margin-top: 0;">Logo</h3>
@@ -150,21 +148,117 @@ async function renderBranding() {
   return html;
 }
 
+/** Restore the Day/Night buttons after a failed theme save (Pass
+ *  14.1). The buttons must come back AT ONCE — the re-sync below
+ *  (GET /branding + re-render) takes seconds on live, and until
+ *  14.1 a failed save left them stuck on "Saving…" disabled for
+ *  all of it. `confirmed` is the last server-confirmed branding
+ *  (or null): its themePreset gets the ✓ mark back. Called BEFORE
+ *  any await in the failure path. */
+function restoreThemeButtons(root, confirmed) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const confirmedPreset = confirmed && confirmed.themePreset;
+  for (const b of root.querySelectorAll('[data-action="brand-theme-preset"]')) {
+    b.disabled = false;
+    const nameEl = b.querySelector ? b.querySelector('.pname') : null;
+    if (nameEl) {
+      const id = b.dataset && b.dataset.preset;
+      const label = id === 'dark' ? 'Dark' : 'Light';
+      nameEl.textContent = confirmedPreset === id ? `${label} ✓` : label;
+    }
+  }
+}
+
+/** Save a Day/Night theme pick (Pass 13.3 / 13.4 / 14.1). Extracted
+ *  from the click handler so the failure path is directly testable
+ *  (see test/pass14-1-fixes.test.js): the preset buttons stay
+ *  disabled with a "Saving…" state while the save is in flight,
+ *  the toast fires only after the server confirms it, and a failed
+ *  save restores the buttons AT ONCE and rolls the optimistic theme
+ *  back — never a success toast for an unsaved theme. */
+async function saveThemePreset(root, btn) {
+  const preset = btn.dataset.preset;
+  const mySeq = ++brandThemeSeq;
+  // Fresh name: the branding form on this page (the clinic may
+  // have been renamed — state.branding can be stale, and sending
+  // a stale name would re-save the old name over the new one).
+  const nameForm = root.querySelector('form[data-form="branding"]');
+  const name = (nameForm && nameForm.elements && nameForm.elements.name ? nameForm.elements.name.value : '')
+    || (state.branding && state.branding.name) || '';
+  // Pass 13.3 (issue 2): the old code toasted "Theme updated."
+  // at once and PATCHed in the background. The PATCH takes
+  // seconds on live, so a quick navigation re-read the still-old
+  // server theme and the new theme visibly reverted. Save first,
+  // toast only after the server confirms it. The preset buttons
+  // stay disabled with a "Saving…" state while the save is in
+  // flight, and a failed save rolls the optimistic theme back —
+  // never a success toast for an unsaved theme.
+  const presetBtns = [...root.querySelectorAll('[data-action="brand-theme-preset"]')];
+  presetBtns.forEach((b) => { b.disabled = true; });
+  const nameEl = btn.querySelector('.pname');
+  if (nameEl) nameEl.textContent = 'Saving…';
+  // Pass 13.4 — hold the pending theme locally from click time:
+  // state.branding carries the picked theme until the server
+  // confirms it, so any render mid-save reads Dark, never the
+  // pre-save Light. The resolved `theme` sub-object still
+  // describes the old theme until the PATCH response replaces
+  // the whole object below — only the top-level themePreset is
+  // read mid-save, and applyTheme() is only ever called with
+  // confirmed branding. Keep the last confirmed branding so a
+  // failed save can roll the paint back synchronously.
+  const prevBranding = state.branding;
+  if (state.branding) state.branding = { ...state.branding, themePreset: preset };
+  // Optimistic paint only — the server is still the source of truth.
+  document.documentElement.dataset.theme = preset;
+  // Register the in-flight PATCH with the shared gate (app.js):
+  // applyBranding() and renderTab() wait for it before reading
+  // branding, so no render can see the stale server theme mid-save.
+  const save = trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset }));
+  let saved;
+  try {
+    saved = await save;
+  } catch (err) {
+    if (mySeq !== brandThemeSeq) return; // superseded — leave the newer theme alone
+    // Pass 14.1: restore the buttons BEFORE the re-sync below —
+    // the GET + re-render take seconds on live, and the user must
+    // be able to retry at once instead of staring at a dead
+    // "Saving…" button after the error toast.
+    restoreThemeButtons(root, prevBranding);
+    toast(err.message, true);
+    // Roll the optimistic paint + state back to the last
+    // confirmed theme at once (no re-GET needed for the paint),
+    // then re-sync from the server.
+    if (prevBranding) {
+      state.branding = prevBranding;
+      applyTheme(prevBranding);
+      renderSideBrand(prevBranding);
+    }
+    await applyBranding();
+    renderTab();
+    return;
+  }
+  if (mySeq !== brandThemeSeq) return; // a newer preset click supersedes this one
+  // Apply the CONFIRMED save straight from the PATCH response —
+  // never re-GET /branding here. A re-GET is a second chance to
+  // read a stale theme (and seconds slower on live); the response
+  // already carries the saved branding. The toast below fires
+  // only once the confirmed theme is actually on screen.
+  if (saved && saved.branding) {
+    state.branding = saved.branding;
+    document.documentElement.style.setProperty('--clinic-accent', '#1a73e8');
+    applyTheme(saved.branding);
+    renderSideBrand(saved.branding);
+  } else {
+    await applyBranding();
+  }
+  if (mySeq !== brandThemeSeq) return;
+  toast('Theme updated.');
+  renderTab();
+}
+
 function wireBranding(root) {
   if (!root || root._brandWired) return;
   root._brandWired = true;
-
-  // Live preview: colour picker -> hex label + preview border/name colour.
-  root.addEventListener('input', (e) => {
-    if (!e.target || e.target.name !== 'accentColor') return;
-    const hex = e.target.value;
-    const label = root.querySelector('#brandHexLabel');
-    if (label) label.textContent = hex;
-    const preview = root.querySelector('#brandPreview');
-    if (preview) preview.style.borderLeftColor = hex;
-    const nameEl = preview && preview.querySelector('strong');
-    if (nameEl) nameEl.style.color = hex;
-  });
 
   root.addEventListener('submit', async (e) => {
     const form = e.target;
@@ -278,85 +372,8 @@ function wireBranding(root) {
         await del(`/api/clinics/${cid()}/branding/logo`);
         await renderTab();
         toast('Logo removed.');
-      } else if (action === 'brand-clear-accent') {
-        const form = root.querySelector('form[data-form="branding"]');
-        const name = form ? form.elements.name.value : '';
-        await patch(`/api/clinics/${cid()}/branding`, { name, accentColor: null });
-        await renderTab();
-        toast('Accent colour cleared.');
       } else if (action === 'brand-theme-preset') {
-        const preset = btn.dataset.preset;
-        const mySeq = ++brandThemeSeq;
-        // Fresh name: the branding form on this page (the clinic may
-        // have been renamed — state.branding can be stale, and sending
-        // a stale name would re-save the old name over the new one).
-        const nameForm = root.querySelector('form[data-form="branding"]');
-        const name = (nameForm && nameForm.elements && nameForm.elements.name ? nameForm.elements.name.value : '')
-          || (state.branding && state.branding.name) || '';
-        // Pass 13.3 (issue 2): the old code toasted "Theme updated."
-        // at once and PATCHed in the background. The PATCH takes
-        // seconds on live, so a quick navigation re-read the still-old
-        // server theme and the new theme visibly reverted. Save first,
-        // toast only after the server confirms it. The preset buttons
-        // stay disabled with a "Saving…" state while the save is in
-        // flight, and a failed save rolls the optimistic theme back —
-        // never a success toast for an unsaved theme.
-        const presetBtns = [...root.querySelectorAll('[data-action="brand-theme-preset"]')];
-        presetBtns.forEach((b) => { b.disabled = true; });
-        const nameEl = btn.querySelector('.pname');
-        if (nameEl) nameEl.textContent = 'Saving…';
-        // Pass 13.4 — hold the pending theme locally from click time:
-        // state.branding carries the picked theme until the server
-        // confirms it, so any render mid-save reads Dark, never the
-        // pre-save Light. The resolved `theme` sub-object still
-        // describes the old theme until the PATCH response replaces
-        // the whole object below — only the top-level themePreset is
-        // read mid-save, and applyTheme() is only ever called with
-        // confirmed branding. Keep the last confirmed branding so a
-        // failed save can roll the paint back synchronously.
-        const prevBranding = state.branding;
-        if (state.branding) state.branding = { ...state.branding, themePreset: preset };
-        // Optimistic paint only — the server is still the source of truth.
-        document.documentElement.dataset.theme = preset;
-        // Register the in-flight PATCH with the shared gate (app.js):
-        // applyBranding() and renderTab() wait for it before reading
-        // branding, so no render can see the stale server theme mid-save.
-        const save = trackThemeSave(patch(`/api/clinics/${cid()}/branding`, { name, themePreset: preset }));
-        let saved;
-        try {
-          saved = await save;
-        } catch (err) {
-          if (mySeq !== brandThemeSeq) return; // superseded — leave the newer theme alone
-          toast(err.message, true);
-          // Roll the optimistic paint + state back to the last
-          // confirmed theme at once (no re-GET needed for the paint),
-          // then re-sync from the server.
-          if (prevBranding) {
-            state.branding = prevBranding;
-            applyTheme(prevBranding);
-            renderSideBrand(prevBranding);
-          }
-          await applyBranding();
-          renderTab();
-          return;
-        }
-        if (mySeq !== brandThemeSeq) return; // a newer preset click supersedes this one
-        // Apply the CONFIRMED save straight from the PATCH response —
-        // never re-GET /branding here. A re-GET is a second chance to
-        // read a stale theme (and seconds slower on live); the response
-        // already carries the saved branding. The toast below fires
-        // only once the confirmed theme is actually on screen.
-        if (saved && saved.branding) {
-          state.branding = saved.branding;
-          document.documentElement.style.setProperty('--clinic-accent', saved.branding.accentColor || '#1a73e8');
-          applyTheme(saved.branding);
-          renderSideBrand(saved.branding);
-        } else {
-          await applyBranding();
-        }
-        if (mySeq !== brandThemeSeq) return;
-        toast('Theme updated.');
-        renderTab();
+        await saveThemePreset(root, btn);
       } else if (action === 'brand-remove-cover') {
         if (!confirm('Remove the cover photo?')) return;
         await del(`/api/clinics/${cid()}/branding/cover`);

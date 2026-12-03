@@ -353,7 +353,7 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
     safe(async () => {
       // Same rows + text as GET /:clinicId/recent-activity below.
       const { rows } = await query(
-        `SELECT id, action, entity, entity_id, created_at FROM audit_log
+        `SELECT id, action, entity, entity_id, detail, created_at FROM audit_log
           WHERE clinic_id = $1
           ORDER BY created_at DESC, id DESC LIMIT 5`,
         [cid]
@@ -593,6 +593,15 @@ function activityText(row) {
     chat: 'Asked Zenvy Agent a question',
   };
   if (Object.prototype.hasOwnProperty.call(fixed, action)) return fixed[action];
+  // Pass 14.1: a theme change reads "Theme changed to Dark / Light",
+  // never the generic "Branding #<id> updated". The PATCH records
+  // the new mode in the audit detail (see src/routes/branding.js).
+  if (entity === 'branding' && action === 'update' && row.detail && typeof row.detail === 'object') {
+    const mode = row.detail.themePreset;
+    if (mode === 'dark' || mode === 'light') {
+      return `Theme changed to ${mode === 'dark' ? 'Dark' : 'Light'}`;
+    }
+  }
   const verbs = { create: 'created', update: 'updated', delete: 'deleted', submit: 'submitted' };
   if (Object.prototype.hasOwnProperty.call(verbs, action) && label) {
     return `${label}${idSuffix} ${verbs[action]}`;
@@ -605,7 +614,7 @@ function activityText(row) {
 router.get('/:clinicId/recent-activity', loadClinic, async (req, res, next) => {
   try {
     const { rows } = await query(
-      `SELECT id, action, entity, entity_id, created_at FROM audit_log
+      `SELECT id, action, entity, entity_id, detail, created_at FROM audit_log
         WHERE clinic_id = $1
         ORDER BY created_at DESC, id DESC LIMIT 5`,
       [req.clinic.id]

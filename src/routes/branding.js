@@ -224,16 +224,33 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
       params
     );
     const updated = rows[0];
+    const detail = { changed: Object.keys(req.body || {}) };
+    // Pass 14.1: record the new mode on a theme change so Recent
+    // Activity can say "Theme changed to Dark / Light" instead of
+    // the generic "Branding #<id> updated".
+    if (themePreset !== undefined) detail.themePreset = themePreset === null ? 'light' : themePreset;
     await audit(query, {
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',
       entityId: updated.id,
       action: 'update',
-      detail: { changed: Object.keys(req.body || {}) },
+      detail,
     });
     res.json({ ok: true, branding: brandingFor(updated) });
   } catch (err) {
+    // Pass 14.1: live Supabase still has migration 021's CHECK
+    // (theme_preset IN ('zenvy','purple','teal','dark','custom'))
+    // until migration 024 runs — saving 'light' hits that CHECK and
+    // Postgres raises 23514. Report it plainly as a 400 (the
+    // database update is missing), not the generic 500. The code
+    // check is the real-Postgres path; the message check is the
+    // pg-mem path (its QueryError carries no code). Safe here: the
+    // theme_preset CHECK is the only CHECK this UPDATE can hit.
+    if (err && (err.code === '23514' || /check constraint/i.test(err.message || ''))) {
+      next(new ApiError(400, 'That theme cannot be saved yet — the database still needs the update for the new Light / Dark themes. Please run the database update and try again.'));
+      return;
+    }
     next(err);
   }
 });

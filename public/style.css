@@ -781,10 +781,17 @@ input::placeholder, textarea::placeholder { color: #80868b; }
 .cover-banner.fallback {
   background: var(--surface);
 }
-/* The overlay gradient is only for legibility of the title over a
-   PHOTO cover. On the flat fallback band there is no photo, so the
-   overlay is removed entirely — the band stays plain flat and the
-   title uses the theme ink. */
+/* Fallback-band logo (Pass 14.1): the Zenvy mark sits centred in
+   the band ABOVE the title strip — absolute, ending where the
+   overlay strip begins, so it never runs under the clinic name or
+   the BAA pill. Same 14px inset as the banner img (the artwork
+   bleeds to its PNG edges). */
+.cover-banner.fallback img.cover-logo { position: absolute; top: 0; left: 0; right: 0; height: calc(100% - 56px); width: 100%; object-fit: contain; object-position: center; padding: 14px 0; }
+/* Pass 14.1: the overlay has NO background in either mode — the
+   black gradient fade is gone. The cover band is a clean flat
+   surface in Day and in Night; the title keeps its text-shadow for
+   legibility over a photo cover, and the fallback band's title uses
+   the theme ink (see the rule below). */
 .cover-banner.fallback .cover-overlay { background: none; }
 /* The fallback rule needs the extra .cover-overlay to beat
    `.cover-banner .cover-overlay .cover-title` below (equal specificity
@@ -797,7 +804,6 @@ input::placeholder, textarea::placeholder { color: #80868b; }
   position: absolute; left: 0; right: 0; bottom: 0;
   display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
   padding: 14px 18px;
-  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .55));
 }
 .cover-banner .cover-overlay .cover-title { color: #ffffff; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; text-shadow: 0 1px 2px rgba(0, 0, 0, .4); }
 .cover-baa { flex: 0 0 auto; background: rgba(255, 255, 255, .95); color: #202124; border-color: transparent; }

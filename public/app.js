@@ -599,7 +599,10 @@ async function applyBranding() {
     const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
     if (seq !== brandingSeq) return; // superseded — a newer branding read started; never paint stale data
     state.branding = branding;
-    document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
+    // Pass 14.1: Google blue is the fixed accent — the Accent colour
+    // picker was removed from Settings, so a stored accent (if any)
+    // is no longer applied.
+    document.documentElement.style.setProperty('--clinic-accent', '#1a73e8');
     applyTheme(branding);
     renderSideBrand(branding);
   } catch { /* branding is cosmetic — keep the default accent */ }
@@ -617,8 +620,15 @@ function clearCustomThemeVars() {
 function applyTheme(branding) {
   const root = document.documentElement;
   const t = (branding && branding.theme) || null;
-  // Only 'light' and 'dark' exist — anything else is 'light'.
-  const preset = t && (t.preset === 'dark' || t.preset === 'light') ? t.preset : 'light';
+  // Only 'light' and 'dark' exist — anything else is 'light'. The
+  // resolved `theme` sub-object wins when present; a branding object
+  // without it falls back to its top-level themePreset — the same
+  // source of truth the mid-save state holds (Pass 13.4: only the
+  // top-level themePreset is read mid-save). Without the fallback a
+  // failed save's synchronous rollback painted 'light' for a
+  // branding object that carried no resolved theme yet.
+  const preset = t && (t.preset === 'dark' || t.preset === 'light') ? t.preset
+    : (branding && (branding.themePreset === 'dark' || branding.themePreset === 'light') ? branding.themePreset : 'light');
   root.dataset.theme = preset;
   clearCustomThemeVars();
   const meta = document.querySelector('meta[name="theme-color"]');
@@ -823,6 +833,11 @@ async function renderDashboard() {
   // — never "Licensed" or "Active", which the app does not know.
   const coverTitle = location ? `${c.name} • ${location}` : c.name;
   const baaPill = c.baa_signed ? 'BAA signed' : 'BAA not signed';
+  // Fallback band logo (Pass 14.1): with no cover photo the band
+  // shows the Zenvy mark — the white variant in Night (the navy Z
+  // is unreadable on the dark band), the navy logo in Day — centred
+  // above the title strip, never under it.
+  const coverLogoSrc = document.documentElement.dataset.theme === 'dark' ? '/logo-light.png' : '/logo.png';
   const chartHtml = revenueChartHtml(revenue);
   const activityHtml = recentActivityHtml(activity);
   return `
@@ -839,7 +854,7 @@ async function renderDashboard() {
   </div>
   ${b && b.hasCover
     ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div></div>`
-    : `<div class="cover-banner fallback"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div>${isClinicOwner() ? `<button class="btn small ghost cover-add-btn" type="button" data-action="goto-appearance">Add a cover photo</button>` : ''}</div>`}
+    : `<div class="cover-banner fallback"><img class="cover-logo" src="${coverLogoSrc}" alt="Zenvy Digitals logo"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div>${isClinicOwner() ? `<button class="btn small ghost cover-add-btn" type="button" data-action="goto-appearance">Add a cover photo</button>` : ''}</div>`}
   <div class="statrow">
     <div class="stat hero"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></svg></span><div class="l">Recovered this month</div><div class="n">${money(d.recoveredThisMonth)}</div><div class="s">${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid</div></div>
     <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span><div class="l">Open AR</div><div class="n">${money(d.openAr)}</div><div class="s">${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'} open</div></div>
@@ -1332,6 +1347,11 @@ function auditDetailText(a) {
   }
   if (a.entity === 'agent_task') return `Task ${a.action}${d.kind ? ` (${d.kind})` : ''}`;
   if (a.entity === 'appeal_draft' && a.action === 'create') return `Draft created${d.template ? ` — ${d.template}` : ''}`;
+  // Pass 14.1: a theme change reads "Theme changed to Dark / Light"
+  // in the Audit Log detail too, never the generic changed-fields list.
+  if (a.entity === 'branding' && a.action === 'update' && (d.themePreset === 'dark' || d.themePreset === 'light')) {
+    return `Theme changed to ${d.themePreset === 'dark' ? 'Dark' : 'Light'}`;
+  }
   const keys = Object.keys(d);
   if (!keys.length) return '—';
   return keys.map((k) => `${k.replace(/_/g, ' ')}: ${val(d[k])}`).join(', ');
@@ -1755,7 +1775,7 @@ async function renderPortal() {
   const d = portal.dashboard;
   const b = portal.branding || {};
   return `
-  <div class="card"${b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
+  <div class="card" style="border-left:4px solid #1a73e8">
     <h2>${b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(portal.clinic.name)} — Clinic Portal</h2>
     ${b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
     <p>Your clinic’s billing at a glance. This view shows only your clinic’s data — nothing from any other clinic.</p>

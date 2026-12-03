@@ -337,12 +337,18 @@ async function main() {
       // no-op would make the stale profile look fixed).
       const OLD_CSS = css
         .replace(/(\.cover-banner img \{[^}]*?)padding: 14px 0; ?/, '$1')
-        .replace(/(\.cover-preview \{[^}]*?)padding: 10px 0; ?/, '$1');
+        .replace(/(\.cover-preview \{[^}]*?)padding: 10px 0; ?/, '$1')
+        // Pass 14.1: the fallback-band logo rule carries the same
+        // 14px inset — strip it too, or OLD_CSS still contains the
+        // string and the seed check below can never see "OLD".
+        .replace(/(\.cover-banner\.fallback img\.cover-logo \{[^}]*?)padding: 14px 0; ?/, '$1');
       const bannerOld = /\.cover-banner img\s*\{[^}]*\}/.exec(OLD_CSS);
       const previewOld = /\.cover-preview\s*\{[^}]*\}/.exec(OLD_CSS);
-      check('stale seed: OLD_CSS really lacks the fix (strip hit both rules)',
+      const logoOld = /\.cover-banner\.fallback img\.cover-logo\s*\{[^}]*\}/.exec(OLD_CSS);
+      check('stale seed: OLD_CSS really lacks the fix (strip hit all three rules)',
         OLD_CSS !== css && bannerOld && !/padding:\s*14px 0/.test(bannerOld[0])
-        && previewOld && !/padding:\s*10px 0/.test(previewOld[0]));
+        && previewOld && !/padding:\s*10px 0/.test(previewOld[0])
+        && logoOld && !/padding:\s*14px 0/.test(logoOld[0]));
       await setTheme('light');
       const staleCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       await staleCtx.addCookies([{ name: 'zenvy_session', value: cookieValue, domain: '127.0.0.1', path: '/' }]);
