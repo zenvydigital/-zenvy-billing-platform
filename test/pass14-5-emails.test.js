@@ -18,6 +18,12 @@
  *   (e) The logo used is the dark logo.png (visible on white), never
  *       logo-light.png (only for the old navy header).
  *
+ * Pass 14.6: the code line now reads "Your verification code is
+ * <code>" (the canonical phrase Gmail's code-card detection looks
+ * for) for BOTH purposes, the code box is labelled "YOUR
+ * VERIFICATION CODE", and the plain-text fallback carries the code
+ * in the same wording and order as the HTML.
+ *
  * Pure render tests (no DB, no network, no real email).
  *
  * Run with: node test/pass14-5-emails.test.js
@@ -140,7 +146,7 @@ async function main() {
     check(`${label}: first 6-digit run in the HTML is the code`, email.html.match(/(\d{6})/)[1] === codeValue);
     check(`${label}: every 6-digit run in the HTML is the code`, sixDigitRuns(email.html).every((r) => r === codeValue));
     check(`${label}: no per-digit spans (code never split)`, !new RegExp(`>${codeValue[0]}<`).test(email.html));
-    check(`${label}: plain text carries the code as one token`, email.text.includes(`Your code: ${codeValue}`));
+    check(`${label}: plain text carries the code as one token`, email.text.includes(`Your verification code is ${codeValue}`));
     check(`${label}: the code is the ONLY 6-digit run in the text`, sixDigitRuns(email.text).length === 1 && sixDigitRuns(email.text)[0] === codeValue);
   }
 

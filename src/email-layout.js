@@ -38,6 +38,25 @@
  * as one token. The button URL carries no digits, so no other
  * 6-digit run can appear before the code in the HTML.
  *
+ * Pass 14.6 (Gmail code-card detection): the "Copy code" button is
+ * Gmail's OWN UI ("Code Requested" card) — an email cannot add a
+ * working copy button itself, Gmail strips JavaScript, so no fake
+ * button is ever added here. The card appears when Gmail
+ * confidently detects a verification code in plain text near the
+ * top, so code emails are built for maximum detection: the code
+ * line is the FIRST thing in the body (right after "Hello,"), it
+ * uses the canonical phrase "Your verification code is <code>"
+ * (the same wording Google's own verification emails use), the
+ * code box is labelled "YOUR VERIFICATION CODE", and the visible
+ * heading is omitted for code emails only (hideTitle) so nothing
+ * pushes the code down. The code still appears twice (plain line +
+ * box) — both runs are the same value, per Pass 10: the plain line
+ * is the extraction anchor Gmail reads, the box is the visual
+ * prominence. Removing either would weaken detection or the look,
+ * and there is no evidence the duplication itself confuses Gmail.
+ * Whether the card appears can ONLY be confirmed by opening the
+ * live email in Gmail — no test can see Gmail's UI.
+ *
  * CODE-SAFETY RULE (load-bearing, do not break it): no ALL-DIGIT
  * 6-hex colour (e.g. #202124, #000000) may appear in the HTML
  * BEFORE the code — /(\d{6})/ would match it first. That is why
@@ -86,12 +105,18 @@ function esc(s) {
  * Wrap a body fragment in the full Google-style email document.
  * `title` is the heading shown at the top of the body card (and the
  * <title>). `reason` is the "you received this because…" line in the
- * footer — every email must say why it arrived.
+ * footer — every email must say why it arrived. `hideTitle` (code
+ * emails only, Pass 14.6) omits the visible <h1> so the code line is
+ * the first thing in the body — Gmail's code-card detection reads
+ * the code best when nothing pushes it down; the <title> stays.
  */
-function emailLayout({ title, bodyHtml, reason }) {
+function emailLayout({ title, bodyHtml, reason, hideTitle }) {
   const footerReason = reason
     ? `<p style="margin:0 0 4px 0">${esc(reason)}</p>`
     : '';
+  const heading = hideTitle
+    ? ''
+    : `<h1 style="margin:0 0 16px 0;font-size:20px;font-weight:500;line-height:1.4;color:${INK_CSS};">${esc(title)}</h1>\n`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -108,8 +133,7 @@ function emailLayout({ title, bodyHtml, reason }) {
 <td style="vertical-align:middle;"><span style="color:${INK_CSS};font-size:20px;font-weight:500;">Zenvy Digitals</span><br><span style="color:${MUTED};font-size:12px;">${esc(TAGLINE)}</span></td>
 </tr></table>
 <div style="border-top:1px solid ${LINE};margin:0 0 20px 0;"></div>
-<h1 style="margin:0 0 16px 0;font-size:20px;font-weight:500;line-height:1.4;color:${INK_CSS};">${esc(title)}</h1>
-<div style="font-size:15px;line-height:1.6;color:${INK_CSS};">
+${heading}<div style="font-size:15px;line-height:1.6;color:${INK_CSS};">
 ${bodyHtml}
 </div>
 </td></tr>
@@ -129,10 +153,12 @@ ${footerReason}<p style="margin:0 0 4px 0">Questions? Write to <a href="mailto:$
  * clearly in any client and copies cleanly as one token. The code is
  * ONE contiguous string inside a single element — never split into
  * per-digit spans — so Gmail's code card and /(\d{6})/ extraction
- * keep working.
+ * keep working. The label says "YOUR VERIFICATION CODE" (Pass 14.6):
+ * it is the phrase Gmail's code-card detection looks for, right
+ * above the code itself.
  */
 function codeBlock(code) {
-  return `<p style="text-align:center;margin:20px 0 0 0;font-size:12px;font-weight:500;letter-spacing:2px;color:${MUTED};">YOUR 6-DIGIT CODE</p>
+  return `<p style="text-align:center;margin:20px 0 0 0;font-size:12px;font-weight:500;letter-spacing:2px;color:${MUTED};">YOUR VERIFICATION CODE</p>
 <p style="text-align:center;margin:8px 0 20px 0;"><span style="display:inline-block;background-color:${CODE_BG};border:1px solid ${LINE};border-radius:8px;padding:16px 28px;font-size:32px;font-weight:bold;letter-spacing:8px;color:${INK_CSS};font-family:'Courier New',monospace;">${esc(code)}</span></p>`;
 }
 

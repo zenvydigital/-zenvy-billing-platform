@@ -8,8 +8,8 @@
  *
  *   - White header with the dark Zenvy logo + wordmark (shared
  *     Google-style layout, Pass 14.5).
- *   - Labelled, oversized code box: "YOUR 6-DIGIT CODE" above one
- *     bordered box with big letter-spaced digits.
+ *   - Labelled, oversized code box: "YOUR VERIFICATION CODE" above
+ *     one bordered box with big letter-spaced digits.
  *   - Google blue call-to-action button: "Verify my account" (signup) /
  *     "Reset my password" (reset), linking to the app.
  *
@@ -41,7 +41,19 @@
  *       the ONLY 6-digit VALUE anywhere: every 6-digit run found is
  *       the same code, and the first match is still the code (Pass 8
  *       extraction). The plain-text fallback still carries the code
- *       once ("Your code: 482913").
+ *       once ("Your verification code is 482913").
+ *
+ * Pass 14.6 (Rza, 4 Dec: the card STILL did not appear on the live
+ * reset email — Google's own emails show the copy button): the code
+ * line is now FIRST in the body (right after "Hello,") in both the
+ * HTML and the plain text, it uses the canonical phrase "Your
+ * verification code is <code>" for BOTH purposes, the box is
+ * labelled "YOUR VERIFICATION CODE", and the visible heading is
+ * omitted for code emails so nothing pushes the code down. The code
+ * still appears twice (plain line + box, same value) — the plain
+ * line is the extraction anchor, the box the visual prominence.
+ * Whether Gmail's card appears can ONLY be confirmed by opening
+ * the live email in Gmail.
  *
  * Also confirms the "New signup" notification email renders
  * with the Pass 9 branded layout (the plain-looking version Rza
@@ -97,7 +109,7 @@ async function main() {
 
   const block = codeBlock('482913');
   check('codeBlock: shows the code as one contiguous string', block.includes('>482913<'));
-  check('codeBlock: has the YOUR 6-DIGIT CODE label', block.includes('YOUR 6-DIGIT CODE'));
+  check('codeBlock: has the YOUR VERIFICATION CODE label', block.includes('YOUR VERIFICATION CODE'));
   check('codeBlock: code is large and letter-spaced', /font-size:32px/.test(block) && /letter-spacing:8px/.test(block));
   check('codeBlock: no per-digit spans (code never split)', !/>4</.test(block) && !/>8</.test(block));
   check('codeBlock: has no other 6-digit run', sixDigitRuns(block).length === 1);
@@ -109,11 +121,15 @@ async function main() {
   check('code email (signup): header does NOT use the light logo (only for the old navy header)', !code.html.includes(LOGO_LIGHT_URL));
   check('code email (signup): HTML has NO navy header and NO gold', !code.html.includes('#0b1f3a') && !code.html.includes('#c9a227'));
   check('code email (signup): HTML has the blue Verify my account button', code.html.includes('Verify my account') && code.html.includes(`href="${APP}"`) && code.html.includes(`background-color:${BLUE}`));
-  check('code email (signup): HTML shows the labelled code box', code.html.includes('YOUR 6-DIGIT CODE') && code.html.includes('>482913<'));
+  check('code email (signup): HTML shows the labelled code box', code.html.includes('YOUR VERIFICATION CODE') && code.html.includes('>482913<'));
   check('code email (signup): HTML has the plain Meta-style code line, early in the body',
     code.html.includes('<p>Your verification code is 482913</p>'));
   check('code email (signup): the plain code line comes before the code box',
-    code.html.indexOf('Your verification code is 482913') < code.html.indexOf('YOUR 6-DIGIT CODE'));
+    code.html.indexOf('Your verification code is 482913') < code.html.indexOf('YOUR VERIFICATION CODE'));
+  check('code email (signup): the plain code line comes right after "Hello," (before the explanation)',
+    code.html.indexOf('Your verification code is 482913') < code.html.indexOf('To finish creating'));
+  check('code email (signup): no visible heading pushes the code down (hideTitle), but the document title stays',
+    !code.html.includes('<h1') && code.html.includes('<title>Verify your email</title>'));
   check('code email (signup): the code is the ONLY 6-digit VALUE in the HTML (plain line + box, same code)',
     sixDigitRuns(code.html).length === 2
     && distinctSixDigitRuns(code.html).length === 1
@@ -122,7 +138,9 @@ async function main() {
     code.html.match(/(\d{6})/)[1] === '482913');
   check('code email (signup): HTML says it expires in 30 minutes', /30 minutes/.test(code.html));
   check('code email (signup): HTML says to ignore it if not requested', /If you did not ask for this code/.test(code.html));
-  check('code email (signup): plain text carries the code as one token', code.text.includes('Your code: 482913'));
+  check('code email (signup): plain text carries the code as one token', code.text.includes('Your verification code is 482913'));
+  check('code email (signup): plain text puts the code line right after "Hello," (before the explanation)',
+    code.text.indexOf('Your verification code is 482913') < code.text.indexOf('To finish creating'));
   check('code email (signup): plain text carries the Verify my account link', code.text.includes(`Verify my account: ${APP}`));
   check('code email (signup): the code is the ONLY 6-digit run in the text',
     sixDigitRuns(code.text).length === 1 && sixDigitRuns(code.text)[0] === '482913');
@@ -135,17 +153,23 @@ async function main() {
   check('code email (reset): HTML has the Zenvy logo (dark variant) + no navy + no gold', reset.html.includes(LOGO_URL) && !reset.html.includes('logo-light.png') && !reset.html.includes('#0b1f3a') && !reset.html.includes('#c9a227'));
   check('code email (reset): header does NOT use the light logo (only for the old navy header)', !reset.html.includes(LOGO_LIGHT_URL));
   check('code email (reset): HTML has the blue Reset my password button', reset.html.includes('Reset my password') && reset.html.includes(`href="${APP}"`) && reset.html.includes(`background-color:${BLUE}`));
-  check('code email (reset): HTML shows the labelled code box', reset.html.includes('YOUR 6-DIGIT CODE') && reset.html.includes('>771204<'));
+  check('code email (reset): HTML shows the labelled code box', reset.html.includes('YOUR VERIFICATION CODE') && reset.html.includes('>771204<'));
   check('code email (reset): HTML has the plain Meta-style code line, early in the body',
-    reset.html.includes('<p>Your password reset code is 771204</p>'));
+    reset.html.includes('<p>Your verification code is 771204</p>'));
   check('code email (reset): the plain code line comes before the code box',
-    reset.html.indexOf('Your password reset code is 771204') < reset.html.indexOf('YOUR 6-DIGIT CODE'));
+    reset.html.indexOf('Your verification code is 771204') < reset.html.indexOf('YOUR VERIFICATION CODE'));
+  check('code email (reset): the plain code line comes right after "Hello," (before the explanation)',
+    reset.html.indexOf('Your verification code is 771204') < reset.html.indexOf('You asked to reset'));
+  check('code email (reset): no visible heading pushes the code down (hideTitle), but the document title stays',
+    !reset.html.includes('<h1') && reset.html.includes('<title>Reset your password</title>'));
   check('code email (reset): the code is the ONLY 6-digit VALUE in the HTML (plain line + box, same code)',
     sixDigitRuns(reset.html).length === 2
     && distinctSixDigitRuns(reset.html).length === 1
     && distinctSixDigitRuns(reset.html)[0] === '771204');
   check('code email (reset): HTML wording is about resetting the password', /reset the password/.test(reset.html));
-  check('code email (reset): plain text carries the code + Reset link', reset.text.includes('Your code: 771204') && reset.text.includes(`Reset my password: ${APP}`));
+  check('code email (reset): plain text carries the code + Reset link', reset.text.includes('Your verification code is 771204') && reset.text.includes(`Reset my password: ${APP}`));
+  check('code email (reset): plain text puts the code line right after "Hello," (before the explanation)',
+    reset.text.indexOf('Your verification code is 771204') < reset.text.indexOf('You asked to reset'));
   check('code email (reset): the code is the ONLY 6-digit run in the text',
     sixDigitRuns(reset.text).length === 1 && sixDigitRuns(reset.text)[0] === '771204');
 
