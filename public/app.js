@@ -2782,11 +2782,16 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'profile-remove-photo') {
       // Owner's own profile photo (Settings → Your profile). Separate
       // from the clinic logo — removing it never touches branding.
-      if (!confirm('Remove your profile photo?')) return;
+      // Two-step (Pass 14.2): the old native confirm() hung the click
+      // in automated browsers, exactly like the branding removes —
+      // the modal never completes, so the DELETE never runs. First
+      // click arms the button, second click removes. No native dialog.
+      if (!armButton(btn, 'Click again to remove photo')) return;
       try {
         await del('/api/auth/me/avatar');
         if (state.user) { state.user.hasAvatar = false; state.user.avatarDataUrl = null; }
         renderWhoBox();
+        renderUserChip(); // sidebar chip shows the same photo — it must clear at once too, not on the next reload
         toast('Profile photo removed.');
         renderTab();
       } catch (err) {

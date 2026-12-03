@@ -368,18 +368,31 @@ function wireBranding(root) {
     const action = btn.dataset.action;
     try {
       if (action === 'brand-remove-logo') {
-        if (!confirm('Remove the clinic logo?')) return;
+        // Two-step (Pass 14.2): the old native confirm() hung the
+        // click in automated browsers — the live 14.1 re-test clicked
+        // "Remove logo" twice with no toast, no change and no error,
+        // because the modal dialog never completed and the DELETE
+        // never ran. First click arms the button ("Click again…"),
+        // second click within 6s removes it. No native dialog is
+        // involved, so the flow works in every browser. (armButton
+        // lives in public/app.js, loaded before this screen.)
+        if (!armButton(btn, 'Click again to remove logo')) return;
         await del(`/api/clinics/${cid()}/branding/logo`);
         await renderTab();
         toast('Logo removed.');
       } else if (action === 'brand-theme-preset') {
         await saveThemePreset(root, btn);
       } else if (action === 'brand-remove-cover') {
-        if (!confirm('Remove the cover photo?')) return;
+        // Two-step (Pass 14.2): same native-confirm() failure as the
+        // logo — the live 14.1 re-test clicked "Remove cover photo"
+        // three times and nothing happened. First click arms, second
+        // click removes. Toast fires AFTER the re-render, like the
+        // logo path, so it survives it.
+        if (!armButton(btn, 'Click again to remove cover photo')) return;
         await del(`/api/clinics/${cid()}/branding/cover`);
-        toast('Cover photo removed.');
         await applyBranding();
-        renderTab();
+        await renderTab();
+        toast('Cover photo removed.');
       }
     } catch (err) {
       toast(err.message, true);
