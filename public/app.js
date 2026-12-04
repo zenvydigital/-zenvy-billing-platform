@@ -1644,8 +1644,12 @@ async function renderSettings() {
       <label>Alert email<input name="alert_email" type="email" value="${esc(c.alert_email || '')}"></label>
       <label>Contact name<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
       <label>Contact email<input name="contact_email" type="email" value="${esc(c.contact_email || '')}"></label>
+      <label>Street address<input name="address_line1" value="${esc(c.address_line1 || '')}" placeholder="e.g. 123 Main St"></label>
       <label>City<input name="city" value="${esc(c.city || '')}"></label>
       <label>State<input name="state" value="${esc(c.state || '')}"></label>
+      <label>ZIP<input name="zip" value="${esc(c.zip || '')}" placeholder="e.g. 33301"></label>
+      <label>Phone<input name="phone" type="tel" value="${esc(c.phone || '')}" placeholder="e.g. 9545550100"></label>
+      <p class="muted">The street address, city, state and ZIP are your billing-provider address — the 837P claim file requires them (Loop 2010AA), so a claim cannot be submitted or downloaded until they are filled in.</p>
       <button class="btn" type="submit">Save settings</button>
     </form>` : '<p>Only the clinic owner can change these settings.</p>'}
   </div>
