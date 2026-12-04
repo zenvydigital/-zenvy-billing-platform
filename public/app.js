@@ -1769,7 +1769,7 @@ async function renderSubscribe() {
     <p>One $240 paid claim covers almost half a month. Most clinics recover the $500 from a single overturned denial — if it does not recover more than it costs, you walk away. That is the deal.</p>
     <h3>Honest answers</h3>
     <ul>
-      <li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>
+      ${s.status === 'none' || s.status === 'cancelled' ? `<li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>` : ''}
       <li><strong>Contract:</strong> none — month-to-month, cancel any time.</li>
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
@@ -1919,7 +1919,7 @@ async function renderPortal() {
     <h2>${b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(portal.clinic.name)} — Clinic Portal</h2>
     ${b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
     <p>Your clinic’s billing at a glance. This view shows only your clinic’s data — nothing from any other clinic.</p>
-    <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(portal.subscription.trialEndsAt)}` : ''}</p>
+    <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(friendlyDate(portal.subscription.trialEndsAt))}` : ''}</p>
     <div class="statgrid">
       <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month</div></div>
       <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claims)</div></div>

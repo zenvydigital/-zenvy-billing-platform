@@ -146,6 +146,8 @@ function staticChecks() {
     appJs.includes('function showLogin(prefillEmail, notice)'));
   check('frontend: Settings subscription line uses friendly plan name + date',
     appJs.includes('planDisplayName(c.subscription_plan)') && appJs.includes('friendlyDate(c.trial_ends_at)'));
+  check('frontend: Clinic Portal subscription line uses the friendly trial date',
+    appJs.includes('trial ends ${esc(friendlyDate(portal.subscription.trialEndsAt))}'));
   check('frontend: no raw "platform-500" in any rendered Subscribe/Settings string',
     !/Plan:.*platform-500/.test(appJs) && !/\$\{esc\(s\.plan\)\}/.test(appJs));
 }
@@ -264,6 +266,8 @@ async function vmRenderChecks() {
     !html.includes('Paddle') && html.includes('Secure checkout'));
   check('vm: expired trial payment line has no portal jargon',
     html.includes('No card on file — add one at checkout.') && !html.includes('customer portal'));
+  check('vm: expired trial FAQ hides the "Free trial: none" item (it sits beside trial messaging)',
+    !html.includes('Free trial'));
 
   // --- active trial (ends in the future) ------------------------------
   setSub({
@@ -294,6 +298,21 @@ async function vmRenderChecks() {
     html.includes('Manage billing') && !html.includes('Paddle portal'));
   check('vm: active subscription shows no trial language at all',
     !html.includes('Trial ends') && !html.includes('Trial ended'));
+
+  // --- not subscribed (status 'none'): the "Free trial" FAQ item ------ 
+  // is shown here — this is the audience that needs to know there is
+  // no free trial for new signups.
+  setSub({
+    clinic_id: 1, clinic: 'Yahya Clinic', status: 'none', plan: 'platform-500', planName: 'Zenvy Billing',
+    priceMonthly: 500, trialEndsAt: null, trialExpired: false, autoRenew: false,
+    nextBillingDate: null, paymentMethodLast4: null, cancelAtPeriodEnd: false,
+    manageBilling: { configured: false }, paddle: { mode: 'live', configured: true },
+  });
+  html = await T.renderSubscribe();
+  check('vm: not-subscribed pill says "Not subscribed"',
+    html.includes('Not subscribed'));
+  check('vm: not-subscribed FAQ SHOWS the "Free trial: none" item',
+    html.includes('Free trial:') && html.includes('new clinics pay $500/month first to start'));
 }
 
 /* ------------------------------------------------------------------ */
