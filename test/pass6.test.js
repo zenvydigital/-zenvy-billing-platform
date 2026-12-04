@@ -133,7 +133,7 @@ async function main() {
     appJs.includes('await openPaddleCheckout()')
     && !appJs.includes("post(`/api/clinics/${cid()}/subscription/activate`, {})"));
   check('Subscribe tab shows checkout status from /api/config', appJs.includes("get('/api/config')")
-    && appJs.includes('Checkout ready') && appJs.includes('Online checkout is being set up'));
+    && appJs.includes('Secure checkout') && appJs.includes('Online checkout is being set up'));
 
   server.close();
   await memPool.end();

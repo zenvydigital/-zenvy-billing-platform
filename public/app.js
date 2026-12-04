@@ -256,7 +256,7 @@ function showSetup() {
     </div>`;
 }
 
-function showLogin() {
+function showLogin(prefillEmail, notice) {
   hideBootSplash();
   // The floating agent button is for signed-in users only.
   document.getElementById('agentFab').classList.add('hidden');
@@ -281,10 +281,11 @@ function showLogin() {
         <div class="btnrow"><a class="btn" href="#subscribe">Subscribe — $500/month</a></div>
       </div>
       <div class="card auth-form">
+        ${notice ? `<p class="err-text">${esc(notice)}</p>` : ''}
         <h2>Sign in</h2>
         <p>Clinic owners sign in with the account they created at signup. Staff use the email and password their clinic owner gave them.</p>
         <form class="grid" data-form="login">
-          <label>Email<input name="email" type="email" required></label>
+          <label>Email<input name="email" type="email" required${prefillEmail ? ` value="${esc(prefillEmail)}"` : ''}></label>
           <label>Password<input name="password" type="password" required></label>
           <span></span>
           <button class="btn" type="submit">Sign in</button>
@@ -1020,6 +1021,28 @@ function timeAgo(iso) {
   return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+/**
+ * Friendly US date for billing screens ("November 30, 2026").
+ * Parses YYYY-MM-DD by hand so no timezone shift moves the day —
+ * new Date('2026-11-30') is UTC midnight and toLocaleDateString in a
+ * US timezone would show November 29. Pass 16.
+ */
+function friendlyDate(iso) {
+  if (!iso) return '';
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso);
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  return `${months[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}`;
+}
+
+/**
+ * Friendly plan name. The stored code ('platform-500') is internal and
+ * must never be shown to a clinic (Pass 16). There is one plan.
+ */
+function planDisplayName(code) {
+  return 'Zenvy Billing';
+}
+
 // --------------------------------------------------------------- patients
 
 async function renderPatients() {
@@ -1501,6 +1524,11 @@ async function renderSettings() {
   ]);
   const users = usersRes.users;
   const digests = digestsRes.digests;
+  // Subscription summary line (Pass 16): friendly status + plan name +
+  // friendly date, never the internal plan code or a raw ISO date.
+  const subTrialExpired = c.subscription_status === 'trial' && !!c.trial_ends_at && String(c.trial_ends_at).slice(0, 10) < new Date().toISOString().slice(0, 10);
+  const subStatusLabel = { none: 'Not subscribed', trial: subTrialExpired ? 'Trial ended' : 'Trial', active: 'Active', paused: 'Paused', cancelled: 'Cancelled' }[c.subscription_status] || c.subscription_status;
+  const subTrialText = c.trial_ends_at ? ` · ${subTrialExpired ? 'Trial ended' : 'Trial ends'} ${friendlyDate(c.trial_ends_at)}` : '';
   return `
   <div class="card">
     <h2>Clinic settings</h2>
@@ -1519,7 +1547,7 @@ async function renderSettings() {
   ${isClinicOwner() ? `
   <div class="card">
     <h2>Subscription</h2>
-    <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)}${c.trial_ends_at ? ` · Trial ends: ${esc(c.trial_ends_at)}` : ''}</p>
+    <p>Status: <strong>${esc(subStatusLabel)}</strong> · Plan: ${esc(planDisplayName(c.subscription_plan))}${subTrialText}</p>
     <div class="btnrow"><button class="btn ghost" data-action="goto-subscribe">Manage subscription</button></div>
   </div>` : ''}
   <div class="card">
@@ -1664,8 +1692,12 @@ async function renderSubscribe() {
     get(`/api/clinics/${cid()}/subscription`),
     get('/api/config'),
   ]);
-  const statusPill = { none: '', trial: 'warn', active: 'ok', paused: 'warn', cancelled: 'bad' }[s.status] || '';
+  // Status pill: plain English, never a raw internal status. An expired
+  // legacy trial reads as "Trial ended", not "trial" (Pass 16).
+  const pill = { none: ['', 'Not subscribed'], trial: s.trialExpired ? ['bad', 'Trial ended'] : ['warn', 'Trial'], active: ['ok', 'Active'], paused: ['warn', 'Paused'], cancelled: ['bad', 'Cancelled'] }[s.status] || ['', s.status];
   const checkoutReady = cfg.paddle.configured && cfg.paddle.clientToken;
+  const planName = s.planName || planDisplayName(s.plan);
+  const trialDate = s.trialEndsAt ? friendlyDate(s.trialEndsAt) : '';
   const actions = [];
   if (s.status === 'none' || s.status === 'cancelled') {
     if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Subscribe — $500/month</button>`);
@@ -1674,7 +1706,7 @@ async function renderSubscribe() {
     // LEGACY trial only — the clinic keeps access until trialEndsAt,
     // then must subscribe like everyone else. No new trial can start.
     if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Activate — $500/month</button>`);
-    actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel</button>`);
+    actions.push(`<button class="btn ghost" data-action="sub-cancel">Cancel trial</button>`);
   }
   if (s.status === 'active') {
     actions.push(`<button class="btn ghost" data-action="sub-pause">Pause subscription</button>`);
@@ -1684,25 +1716,45 @@ async function renderSubscribe() {
     actions.push(`<button class="btn" data-action="sub-resume">Resume subscription</button>`);
     actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel subscription</button>`);
   }
+  // One clear status line per state — no internal codes, no jargon.
+  let statusLine = '';
+  if (s.status === 'none') statusLine = `Your clinic is not subscribed yet — pay $500/month to start using Zenvy. Your subscription starts the moment your payment is confirmed.`;
+  else if (s.status === 'trial' && !s.trialExpired) statusLine = `Trial access until ${trialDate}. Subscribe before then to keep access with no interruption.`;
+  else if (s.status === 'trial' && s.trialExpired) statusLine = `Your trial ended on ${trialDate}. Subscribe now to restore access.`;
+  else if (s.status === 'active') statusLine = `Your subscription is active.`;
+  else if (s.status === 'paused') statusLine = `Your subscription is paused. Resume it to restore access.`;
+  else if (s.status === 'cancelled') statusLine = `Your subscription is cancelled. Subscribe again any time to restart.`;
+  // Billing facts: only lines that are true for this state. A trial has
+  // no billing date and no auto-renew — those lines belong to an active
+  // paid subscription only (Pass 16).
+  const facts = [];
+  facts.push(`<li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>`);
+  if (s.status === 'trial' && !s.trialExpired) facts.push(`<li><strong>Trial ends:</strong> ${trialDate}.</li>`);
+  if (s.status === 'trial' && s.trialExpired) facts.push(`<li><strong>Trial ended:</strong> ${trialDate}.</li>`);
+  if (s.status === 'active') {
+    facts.push(`<li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}</li>`);
+    if (s.nextBillingDate) facts.push(`<li><strong>Next billing date:</strong> ${friendlyDate(s.nextBillingDate)}.</li>`);
+  }
+  if (s.status === 'paused') facts.push(`<li><strong>Auto-renew:</strong> OFF while paused.</li>`);
+  facts.push(`<li><strong>Payment method:</strong> ${s.paymentMethodLast4 ? `Card ending in ${esc(s.paymentMethodLast4)}` : 'No card on file — add one at checkout.'}</li>`);
+  const checkoutLine = cfg.paddle.configured
+    ? `Secure checkout — your card is charged $500/month. Cancel anytime. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
+    : '<strong>Online checkout is being set up</strong> — the Subscribe button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.';
   return `
   <div class="card subscribe-card">
-    <div class="sub-status"><h2>Subscribe — Zenvy Billing Platform</h2><span class="pill ${statusPill}">${esc(s.status)}</span></div>
+    <div class="sub-status"><h2>Subscribe — Zenvy Billing Platform</h2><span class="pill ${pill[0]}">${pill[1]}</span></div>
     <div class="price-hero">
       <div><span class="price">$${s.priceMonthly}</span><span class="per">/month</span></div>
-      <div class="price-note">${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</div>
+      <div class="price-note">${esc(c.name)} · ${esc(planName)}</div>
     </div>
-    <p>${s.status === 'none' ? 'Your account is created — <strong>pay $500/month to start using Zenvy</strong>. Your subscription starts the moment Paddle confirms your payment.' : ''}${cfg.paddle.configured
-      ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
-      : '<strong>Online checkout is being set up</strong> — the Subscribe button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
+    <p>${statusLine}</p>
+    <p>${checkoutLine}</p>
     <h3>Billing</h3>
     <ul class="sub-facts">
-      <li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>
-      <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}</li>
-      <li><strong>Next billing date:</strong> ${s.nextBillingDate ? esc(s.nextBillingDate) : '—'}</li>
-      <li><strong>Payment method:</strong> ${s.paymentMethodLast4 ? `Card ending in ${esc(s.paymentMethodLast4)} (charged by Paddle)` : 'No card on file — add one at checkout, or see the Paddle customer portal.'}</li>
+      ${facts.join('')}
     </ul>
-    ${s.cancelAtPeriodEnd ? `<p class="err-text">Cancellation is scheduled — access continues until ${s.nextBillingDate ? esc(s.nextBillingDate) : 'the end of the current period'}.</p>` : ''}
-    <div class="btnrow">${actions.join('')}${s.manageBilling && s.manageBilling.configured ? `<button class="btn ghost" data-action="manage-billing">Manage billing (Paddle portal)</button>` : ''}</div>
+    ${s.cancelAtPeriodEnd ? `<p class="err-text">Cancellation is scheduled — access continues until ${s.nextBillingDate ? friendlyDate(s.nextBillingDate) : 'the end of the current period'}.</p>` : ''}
+    <div class="btnrow">${actions.join('')}${s.manageBilling && s.manageBilling.configured ? `<button class="btn ghost" data-action="manage-billing">Manage billing</button>` : ''}</div>
   </div>
   <div class="card">
     <h2>What you get for $500/month</h2>
@@ -1717,7 +1769,7 @@ async function renderSubscribe() {
     <p>One $240 paid claim covers almost half a month. Most clinics recover the $500 from a single overturned denial — if it does not recover more than it costs, you walk away. That is the deal.</p>
     <h3>Honest answers</h3>
     <ul>
-      <li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>
+      ${s.status === 'none' || s.status === 'cancelled' ? `<li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>` : ''}
       <li><strong>Contract:</strong> none — month-to-month, cancel any time.</li>
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
@@ -1867,7 +1919,7 @@ async function renderPortal() {
     <h2>${b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(portal.clinic.name)} — Clinic Portal</h2>
     ${b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
     <p>Your clinic’s billing at a glance. This view shows only your clinic’s data — nothing from any other clinic.</p>
-    <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(portal.subscription.trialEndsAt)}` : ''}</p>
+    <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(friendlyDate(portal.subscription.trialEndsAt))}` : ''}</p>
     <div class="statgrid">
       <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month</div></div>
       <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claims)</div></div>
@@ -2350,12 +2402,26 @@ document.addEventListener('submit', async (e) => {
       }
     }
     if (kind === 'subscribe') {
-      const r = await post('/api/public/start-signup', data);
+      let r;
+      try {
+        r = await post('/api/public/start-signup', data);
+      } catch (err) {
+        // Verified account already exists: take them to sign-in with
+        // the email filled in, instead of a 4-second toast they can
+        // miss (Pass 16 — proper companies do not dead-end a
+        // returning user on the signup form).
+        if (err.body && err.body.error && /already exists/.test(err.body.error)) {
+          history.replaceState(null, '', location.pathname);
+          showLogin(data.email, 'You already have an account — sign in below.');
+          return;
+        }
+        throw err;
+      }
       if (r.needsVerification) {
         // The account exists but stays inactive until the emailed code
         // is entered — never sign them in before verification.
         history.replaceState(null, '', location.pathname);
-        toast('Account created — check your email for the 6-digit code.');
+        toast(r.resumed ? 'Welcome back — we sent a fresh 6-digit code to your email.' : 'Account created — check your email for the 6-digit code.');
         return showVerifyCode(r.email, { codeEmailSent: r.codeEmailSent, emailError: r.emailError });
       }
       state.user = r.user;

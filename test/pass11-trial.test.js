@@ -115,11 +115,15 @@ async function main() {
   check('signup auto-loads sample data', r.json.sampleDataLoaded === true);
   const newClinicId = r.json.clinic.id;
 
-  // One signup per email still enforced.
+  // One signup per email still enforced — but an UNVERIFIED account
+  // resumes instead of erroring (Pass 16): the owner started signing
+  // up and never finished, so a fresh code is sent and the response
+  // puts them on the verification screen.
   r = await req('POST', '/api/public/start-signup',
     { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'password123' },
     null, ip(2));
-  check('duplicate email rejected', r.status === 400 && /already exists/.test(r.json.error || ''));
+  check('unverified duplicate resumes signup with a fresh code (not a 400)',
+    r.status === 200 && r.json.ok === true && r.json.needsVerification === true && r.json.resumed === true && r.json.email === 'new@brightsteps.com');
 
   // --- 2. start-trial is gone (410) ------------------------------------
   r = await req('POST', '/api/public/start-trial',
@@ -143,6 +147,11 @@ async function main() {
   r = await req('POST', '/api/auth/login', { email: 'new@brightsteps.com', password: 'password123' });
   check('unsubscribed clinic user can still sign in', r.status === 200 && !!r.setCookie);
   const newCookie = r.setCookie;
+  // A VERIFIED duplicate is still rejected (one signup per email).
+  r = await req('POST', '/api/public/start-signup',
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'password123' },
+    null, ip(2));
+  check('verified duplicate email rejected', r.status === 400 && /already exists/.test(r.json.error || ''));
   r = await req('GET', `/api/clinics/${newClinicId}/subscription`, undefined, newCookie);
   check('Subscribe screen works for an unsubscribed clinic', r.status === 200 && r.json.subscription.status === 'none' && r.json.subscription.priceMonthly === 500);
   r = await req('PATCH', `/api/clinics/${newClinicId}`, { city: 'Columbus' }, newCookie);

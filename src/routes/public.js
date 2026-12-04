@@ -102,9 +102,29 @@ router.post('/start-signup', async (req, res, next) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid work email address is required.');
     if (password.length < 8) throw new ApiError(400, 'Password must be at least 8 characters.');
 
-    // ONE signup per email — any existing account with this email blocks it.
-    const existing = await query('SELECT id FROM users WHERE email = $1', [email]);
+    // ONE signup per email — but an existing UNVERIFIED account is not
+    // a dead end: the owner started signing up and never finished
+    // (no code, or the code expired). Proper companies resume the
+    // signup — send a fresh code and put them on the verification
+    // screen (Pass 16). Only an existing VERIFIED account blocks a
+    // new signup, and then the answer is to sign in.
+    const existing = await query('SELECT id, email_verified FROM users WHERE email = $1', [email]);
     if (existing.rows.length > 0) {
+      if (!existing.rows[0].email_verified) {
+        let codeEmailSent = false;
+        let emailError;
+        try {
+          const code = await requestCode({ email, purpose: 'signup_verify' });
+          const outcome = await sendCodeEmail({ to: email, code, purpose: 'signup_verify' });
+          codeEmailSent = !!outcome.delivered;
+          if (!codeEmailSent) emailError = outcome.error || 'We could not send the verification code.';
+        } catch (err) {
+          console.error(`[signup] resume code failed for ${email}: ${err.message}`);
+          codeEmailSent = false;
+          emailError = err.message || 'We could not send the verification code.';
+        }
+        return res.json({ ok: true, needsVerification: true, email, resumed: true, codeEmailSent, emailError });
+      }
       throw new ApiError(400, 'An account with that email already exists — sign in instead, or use a different work email.');
     }
 
