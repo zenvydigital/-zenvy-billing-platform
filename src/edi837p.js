@@ -143,10 +143,26 @@ function padRight(s, len) {
  * @param {Object} args.provider — { npi, taxId, taxonomy, diagnosis }
  * @param {Array}  args.claims   — each { id, date_of_service, cpt_code,
  *   units, billed_amount, notes?, patient_initials, member_id, payer?,
- *   authorization_id?, auth_number? }
+ *   authorization_id?, auth_number?, payerId? }
+ * @param {Object} [args.receiver] — Loop 1000B receiver { name, id }.
+ *   Defaults to Office Ally (the download path). For a Stedi API
+ *   submission pass the PAYER { name, id } — Stedi's own example puts
+ *   the payer in 1000B, and Stedi routes on the payer ID.
+ * @param {Object} [args.interchange] — ISA/GS envelope { receiverId,
+ *   usage }. Defaults to { receiverId: 'OFFICEALLY', usage: 'P' }.
+ *   For Stedi pass { receiverId: 'STEDITEST', usage: 'T' } (sandbox)
+ *   or { receiverId: 'STEDI', usage: 'P' } (production). Stedi
+ *   regenerates ISA/GS for API submissions, but the values must still
+ *   conform — and ISA15 'T' is how a test file is marked.
+ * @param {string} [args.payerId] — legacy alias, ignored; the payer ID
+ *   override lives per claim (claim.payerId) because one file can hold
+ *   several payers. When a claim carries payerId it replaces the
+ *   name-derived 2010BB NM109 (which is NOT a real payer ID — a
+ *   payer name squished together is not routable). A Stedi submission
+ *   MUST pass a real Stedi payer ID per claim.
  * @returns {string} X12 text, one segment per line, '~' terminated.
  */
-function build837P({ clinic, provider, claims }) {
+function build837P({ clinic, provider, claims, receiver, interchange }) {
   const prov = validateProvider(provider);
   if (!clinic || !String(clinic.name || '').trim()) {
     throw new Error('Clinic name is required to build the 837P file.');
@@ -160,15 +176,23 @@ function build837P({ clinic, provider, claims }) {
   // Control numbers derived from the date: 9 digits, e.g. 261204001.
   const control = `${date.slice(2)}001`;
   const clinicName = x12(clinic.name, 35) || 'CLINIC';
-  const receiverName = 'OFFICE ALLY';
+  // Interchange envelope (ISA/GS): who the file is going to, and
+  // whether it is test (T) or production (P) data.
+  const interchangeReceiverId = x12((interchange && interchange.receiverId) || 'OFFICEALLY', 15) || 'OFFICEALLY';
+  const interchangeUsage = ((interchange && interchange.usage) || 'P').toUpperCase() === 'T' ? 'T' : 'P';
+  // Loop 1000B receiver: the clearinghouse for the download path, the
+  // payer itself for a Stedi API submission (Stedi's own example).
+  const receiverName = x12((receiver && receiver.name) || 'OFFICE ALLY', 35) || 'OFFICE ALLY';
+  const receiverId = x12((receiver && receiver.id) || 'OFFICEALLY', 15) || 'OFFICEALLY';
 
   const body = []; // ST ... SE (SE appended last, once counted)
   body.push(`ST*837*0001*005010X222A1`);
   body.push(`BHT*0019*00*${date}001*${date}*${time}*CH`);
   // Loop 1000A — submitter (the clinic).
   body.push(`NM1*41*2*${clinicName}*****46*ZENVY`);
-  // Loop 1000B — receiver (the clinic's chosen clearinghouse).
-  body.push(`NM1*40*2*${receiverName}*****46*OFFICEALLY`);
+  // Loop 1000B — receiver (the clearinghouse for the download path;
+  // the payer itself for a Stedi API submission).
+  body.push(`NM1*40*2*${receiverName}*****46*${receiverId}`);
 
   let hl = 0;
   for (const claim of claims) {
@@ -180,7 +204,10 @@ function build837P({ clinic, provider, claims }) {
     const cpt = String(claim.cpt_code || '').trim().toUpperCase();
     const sv1Composite = ['HC', cpt, ...markers.modifiers].join(':');
     const payer = x12(claim.payer || claim.patient_payer || 'UNKNOWN PAYER', 35);
-    const payerId = payer.replace(/\s+/g, '') || 'UNKNOWN';
+    // Loop 2010BB payer ID: a real Stedi payer ID when the caller
+    // passed one (claim.payerId); otherwise the name-derived id, which
+    // is only good enough for the download file, never for routing.
+    const payerId = x12(claim.payerId || '', 80) || payer.replace(/\s+/g, '') || 'UNKNOWN';
     const initials = x12(claim.patient_initials || '', 35) || 'UNKNOWN';
     const memberId = x12(claim.member_id || '', 30) || 'UNKNOWN';
 
@@ -215,8 +242,8 @@ function build837P({ clinic, provider, claims }) {
   body.push(`SE*${seCount}*0001`);
 
   const segments = [
-    `ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${padRight('ZENVY', 15)}*ZZ*${padRight('OFFICEALLY', 15)}*${date.slice(2)}*${time.slice(0, 4)}*^*00501*${control}*0*P*:`,
-    `GS*HC*ZENVY*OFFICEALLY*${date}*${time}*${control}*X*005010X222A1`,
+    `ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${padRight('ZENVY', 15)}*ZZ*${padRight(interchangeReceiverId, 15)}*${date.slice(2)}*${time.slice(0, 4)}*^*00501*${control}*0*${interchangeUsage}:`,
+    `GS*HC*ZENVY*${interchangeReceiverId}*${date}*${time}*${control}*X*005010X222A1`,
     ...body,
     `GE*1*${control}`,
     `IEA*1*${control}`,

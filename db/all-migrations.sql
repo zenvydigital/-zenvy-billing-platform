@@ -16,9 +16,10 @@
 --   Supersedes 023 (Purple default): 'dark' stays 'dark', everything else -> 'light',
 --   default 'light', CHECK re-added for ('light', 'dark'). Run the whole file
 --   (023 then 024) — the net result is the Pass 14 state.
+-- Pass 17 (branch pass17-stedi): Stedi clearinghouse tracking columns (025).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 024_google_themes.sql, in order, with exactly FIVE adjustments so this
+-- 025_stedi.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -1087,6 +1088,42 @@ ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
 UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
 ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
 
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql (Pass 17)
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql — Stedi clearinghouse (live EDI) tracking columns (Pass 17).
+-- See db/migrations/025_stedi.sql for the full comment. All statements use
+-- IF NOT EXISTS, so no adjustment is needed for re-runs.
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submission_id TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_environment TEXT
+  CHECK (stedi_environment IS NULL OR stedi_environment IN ('sandbox', 'production'));
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_status TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submitted_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_claims_stedi_submission ON claims(stedi_submission_id);
+
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_vendor_check;
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_constraint_1;
+ALTER TABLE connections ADD CONSTRAINT connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_vendor_check;
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_constraint_1;
+ALTER TABLE clinic_vendor_connections ADD CONSTRAINT clinic_vendor_connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_vendor_check;
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_constraint_1;
+ALTER TABLE clinic_vendor_credentials ADD CONSTRAINT clinic_vendor_credentials_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1111,5 +1148,6 @@ INSERT INTO schema_migrations (filename) VALUES
   ('021_themes.sql'),
   ('022_avatar.sql'),
   ('023_purple_default.sql'),
-  ('024_google_themes.sql')
+  ('024_google_themes.sql'),
+  ('025_stedi.sql')
 ON CONFLICT (filename) DO NOTHING;

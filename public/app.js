@@ -118,6 +118,17 @@ function setEdiError(msg, fieldId) {
   }
 }
 
+// Same idea for the Stedi panel (Pass 17): persistent errors that stay
+// until fixed. The Stedi payer ID field gets the red border.
+function setStediError(msg, fieldId) {
+  const box = document.getElementById('stediError');
+  if (box) { box.textContent = msg || ''; box.style.display = msg ? 'block' : 'none'; }
+  for (const id of ['stediPayerId', 'stediPayerName']) {
+    const el = document.getElementById(id);
+    if (el && el.classList) el.classList.toggle('field-err', id === fieldId);
+  }
+}
+
 async function api(method, path, body) {
   const r = await fetch(path, {
     method,
@@ -1117,11 +1128,30 @@ async function renderVerifications() {
       <label>Notes<input name="notes"></label>
       <button class="btn" type="submit">Add verification</button>
     </form>` : ''}
-    <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th></tr></thead>
+    <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th><th></th></tr></thead>
     <tbody>${verifications.map((v) => `<tr>
       <td><strong>${esc(v.patient_initials)}</strong></td><td>${esc(v.payer)}</td><td>${pillFor(v.status)}</td>
       <td>${v.coverage_start || v.coverage_end ? `${esc(v.coverage_start || '—')} → ${esc(v.coverage_end || '—')}` : '<span class="muted">not returned</span>'}</td><td>${esc(v.notes)}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
+      <td>${canWrite() ? `<button class="btn ghost small" data-action="stedi-eligibility" data-id="${v.id}">Check eligibility (Stedi)</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No verifications yet.</td></tr>'}</tbody></table>
+    ${canWrite() && state.stediEligibilityVerification ? `
+    <div class="edi837">
+      <h3>Check eligibility via Stedi</h3>
+      <p>Stedi runs a real 270/271 check against the payer. The verification status changes only when Stedi’s answer clearly supports it — an unclear answer leaves it pending for you to read.</p>
+      <form class="grid" data-form="stedi-eligibility">
+        <input type="hidden" name="verification_id" value="${state.stediEligibilityVerification}">
+        <label>Stedi payer ID<input name="payerId" placeholder="e.g. 62308 — search in the Stedi portal" required></label>
+        <label>Billing NPI (10 digits)<input name="npi" inputmode="numeric" maxlength="10" placeholder="e.g. 1234567890" required></label>
+        <label>Subscriber first name<input name="firstName"></label>
+        <label>Subscriber last name<input name="lastName"></label>
+        <label>Subscriber date of birth<input name="dateOfBirth" type="date"></label>
+        <label>Member ID<input name="memberId"></label>
+        <button class="btn" type="submit">Run Stedi eligibility check</button>
+        <button class="btn ghost" type="button" data-action="stedi-eligibility-cancel">Cancel</button>
+      </form>
+      <p class="muted">At least one of member ID, date of birth, or last name is required. Names and dates of birth are typed per check — they are not stored.</p>
+      <div id="stediEligibilityResult"></div>
+    </div>` : ''}
   </div>`;
 }
 
@@ -1199,6 +1229,10 @@ async function renderClaims() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const filter = state.claimFilter || '';
   const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
+  // Pass 17 (Stedi): connection status for the live-clearinghouse panel.
+  // A failure here must never break the claims tab — default to "not connected".
+  let stediStatus = { connected: false, environment: null, sandbox: false };
+  try { stediStatus = await get(`/api/clinics/${cid()}/stedi/status`); } catch { stediStatus = { connected: false, environment: null, sandbox: false }; }
   // Pass 15.1: the panel tells the user how many claims are ready, so a
   // clinic with only drafts understands why there is nothing to tick.
   const readyCount = claims.filter((c) => c.status === 'ready').length;
@@ -1233,11 +1267,46 @@ async function renderClaims() {
         <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="e.g. F84.0"></label>
       </div>
       <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button></div>
+    </div>
+    <div class="edi837">
+      <h3>Submit via Stedi <span class="pill">live clearinghouse</span></h3>
+      <p>Stedi actually submits the 837P to the payer — not a file download. Tick the scrubbed (ready) claims above, enter the payer’s Stedi ID, and submit. The same four billing identifiers above (NPI, Tax ID, Taxonomy, Diagnosis) are used for the file. Your numbers are not saved — type them each time.</p>
+      <p class="muted">${stediStatus.connected
+        ? (stediStatus.sandbox
+          ? `<span class="pill warn">Sandbox — test only, no real claims</span> Connected to Stedi (Sandbox). Submissions return mock responses — no real claim is sent to a payer.`
+          : `<span class="pill ok">Live</span> Connected to Stedi (Production). Submissions go to the payer for real.`)
+        : `Stedi is not connected yet — add your Stedi API key in My Connections (Stedi), then test the connection.`}</p>
+      <p class="muted">Payer enrolment: unknown / not checked — Stedi does not report it here. Check the Payer Network in the Stedi portal for each payer before submitting live claims. ERA enrolment takes 2–4 weeks and moves ERAs off your old clearinghouse.</p>
+      <div id="stediError" class="edi-error" role="alert" style="display:none"></div>
+      <div class="grid">
+        <label>Stedi payer ID<input id="stediPayerId" placeholder="e.g. 62308 — search below or in the Stedi portal"></label>
+        <label>Payer name (optional)<input id="stediPayerName" placeholder="e.g. Cigna"></label>
+      </div>
+      <div class="btnrow">
+        <button class="btn" type="button" data-action="submit-stedi">Submit via Stedi</button>
+        <button class="btn ghost" type="button" data-action="stedi-payer-search">Search payers</button>
+      </div>
+      <div id="stediPayerResults"></div>
+      ${state.stediStatusClaim ? `
+      <form class="grid" data-form="stedi-status-check">
+        <input type="hidden" name="claim_id" value="${state.stediStatusClaim}">
+        <label>Claim<span><strong>#${state.stediStatusClaim}</strong></span></label>
+        <label>Stedi payer ID<input name="payerId" placeholder="e.g. 62308" required></label>
+        <label>Billing NPI (10 digits)<input name="npi" inputmode="numeric" maxlength="10" placeholder="e.g. 1234567890" required></label>
+        <label>Subscriber first name<input name="firstName" required></label>
+        <label>Subscriber last name<input name="lastName" required></label>
+        <label>Subscriber date of birth<input name="dateOfBirth" type="date" required></label>
+        <label>Member ID (optional)<input name="memberId"></label>
+        <button class="btn" type="submit">Run Stedi status check</button>
+        <button class="btn ghost" type="button" data-action="stedi-status-cancel">Cancel</button>
+      </form>
+      <p class="muted">Real-time 276/277 needs a production Stedi key and a claim the payer has already accepted. In the sandbox, track the claim with its 277CA / ERA instead.</p>
+      <div id="stediStatusResult"></div>` : ''}
     </div>` : ''}
     <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
     <tbody>${claims.map((c) => `<tr>
       <td>${canWrite() ? (c.status === 'ready' ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : `<input type="checkbox" class="claim837-off" value="${c.id}" disabled title="Scrub this claim first to make it ready for 837P download" aria-label="Claim #${c.id} is not ready for 837P download yet">`) : ''}</td>
-      <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}</td>
+      <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}${c.stedi_submission_id ? `<br><span class="pill">Stedi ${c.stedi_environment === 'production' ? 'Live' : 'Sandbox'} · ${esc(c.stedi_submission_id)}</span>${c.stedi_status ? ` <span class="muted">${esc(c.stedi_status)}</span>` : ''}` : ''}</td>
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
       <td>${pillFor(c.status)}</td>
@@ -1259,9 +1328,11 @@ async function renderClaims() {
         <button class="btn ghost small" data-action="score-claim" data-id="${c.id}">Score risk</button>
         <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}">Scrub</button>
         ${['draft', 'ready'].includes(c.status) ? `<button class="btn small" data-action="submit-claim" data-id="${c.id}">Submit</button>` : ''}
+        ${c.status === 'ready' ? `<button class="btn small" data-action="submit-stedi" data-id="${c.id}">Submit via Stedi</button>` : ''}
         <button class="btn ghost small" data-action="duplicate-claim" data-id="${c.id}">Duplicate</button>
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
+        ${c.stedi_submission_id && ['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="stedi-status-check" data-id="${c.id}">Stedi status</button>` : ''}
         <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
     </tr>`).join('') || '<tr class="empty-row"><td colspan="12">No claims yet.</td></tr>'}</tbody></table>
   </div>`;
@@ -1358,7 +1429,10 @@ async function renderEra() {
       <span></span><span></span>
       <button class="btn" type="submit">Import ERA</button>
     </form>
-    <div id="eraPreview"></div>` : ''}
+    <div id="eraPreview"></div>
+    <div class="btnrow"><button class="btn" type="button" data-action="stedi-fetch-era">Fetch ERAs from Stedi</button></div>
+    <p class="muted">Stedi polls for new 835 ERAs and imports them the same way as a file — matched lines land in the review queue below, unmatched lines stay listed until matched by hand. Lines are not auto-posted; post each payment from the table when you have checked it.</p>
+    <div id="stediEraResult"></div>` : ''}
     <table><thead><tr><th>Payer claim #</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Paid</th><th>Status</th><th></th></tr></thead>
     <tbody>${era.map((e) => `<tr>
       <td>${esc(e.payer_claim_number)}</td><td>${esc(e.patient_initials)}</td><td>${esc(e.date_of_service)}</td>
@@ -2500,6 +2574,35 @@ document.addEventListener('submit', async (e) => {
         box.innerHTML = `<p><strong>276/277 check:</strong> ${esc(r.answer.message)}<br><span class="muted">276 ref ${esc(r.edi276Ref)} · 277 ref ${esc(r.edi277Ref)} · Simulation mode</span></p>`;
       }
       toast(r.answer.message);
+    } else if (kind === 'stedi-status-check') {
+      // Pass 17 (Stedi): real-time 276/277. Production only — the
+      // server refuses a sandbox call with a plain 409 instead of
+      // pretending. Subscriber details are typed per check, never stored.
+      const r = await post(`/api/clinics/${cid()}/stedi/claims/${data.claim_id}/stedi-status`, {
+        payerId: data.payerId, npi: data.npi, firstName: data.firstName, lastName: data.lastName,
+        dateOfBirth: data.dateOfBirth, memberId: data.memberId || undefined,
+      });
+      const box = $('#stediStatusResult');
+      const first = (r.claims && r.claims[0] && r.claims[0].claimStatus) || {};
+      if (box) {
+        box.innerHTML = `<p><strong>Stedi status:</strong> ${esc(r.status || 'no status returned')}<br><span class="muted">Stedi check ${esc(r.stediCheckId || '')}${first.tradingPartnerClaimNumber ? ` · payer claim ${esc(first.tradingPartnerClaimNumber)}` : ''}${first.amountPaid ? ` · paid ${esc(String(first.amountPaid))}` : ''}</span></p>`;
+      }
+      state.stediStatusClaim = null;
+      toast(r.status ? `Stedi status: ${r.status}` : 'Stedi returned no status for this claim.');
+    } else if (kind === 'stedi-eligibility') {
+      // Pass 17 (Stedi): real 270/271. The server updates the
+      // verification only when Stedi's answer clearly supports it.
+      const r = await post(`/api/clinics/${cid()}/stedi/eligibility`, {
+        verification_id: Number(data.verification_id), payerId: data.payerId, npi: data.npi,
+        firstName: data.firstName || undefined, lastName: data.lastName || undefined,
+        dateOfBirth: data.dateOfBirth || undefined, memberId: data.memberId || undefined,
+      });
+      const box = $('#stediEligibilityResult');
+      if (box) {
+        box.innerHTML = `<p><strong>Stedi eligibility:</strong> ${esc(r.verdict)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</p>`;
+      }
+      state.stediEligibilityVerification = null;
+      toast(`Stedi eligibility: ${r.verdict}.`);
     } else if (kind === 'era-import') {
       const file = form.querySelector('input[type="file"]').files[0];
       const rows = parseCsv(await readFileAsText(file));
@@ -2915,6 +3018,64 @@ document.addEventListener('click', async (e) => {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       toast(`837P file downloaded (${ids.length} claim${ids.length === 1 ? '' : 's'}). Upload it to your clearinghouse yourself — Zenvy did not submit it anywhere.`);
       return;
+    } else if (action === 'submit-stedi') {
+      // Pass 17 (Stedi): submit ready claims to the REAL clearinghouse.
+      // A per-row button passes data-id; the panel button submits the
+      // ticked boxes. Same four billing identifiers as the download
+      // (validated in the browser first, re-validated by the server),
+      // plus the payer's Stedi ID. Errors stay in the panel's own box.
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const ids = id ? [Number(id)] : [...document.querySelectorAll('.claim837:checked')].map((x) => Number(x.value)).filter((n) => n > 0);
+      if (ids.length === 0) { setStediError('Tick at least one ready claim to submit via Stedi. Run Scrub on a draft claim first if none are ready.'); return; }
+      const payerId = pick('stediPayerId');
+      if (!payerId) { setStediError('Enter the payer’s Stedi ID — search payers below, or find it in the Stedi portal (Payer Network).', 'stediPayerId'); return; }
+      const prov = validateEdiProvider({ npi: pick('ediNpi'), taxId: pick('ediTaxId'), taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis') });
+      if (!prov.ok) { setStediError(prov.message, prov.field); return; }
+      setStediError('');
+      const r = await post(`/api/clinics/${cid()}/stedi/submit`, { ids, payerId, payerName: pick('stediPayerName') || undefined, npi: prov.npi, taxId: prov.taxId, taxonomy: prov.taxonomy, diagnosis: prov.diagnosis });
+      toast(r.sandbox
+        ? `Stedi sandbox submission ${r.submissionId || ''} — mock response, no real claim was sent to a payer.`
+        : `Submitted to Stedi — batch ${r.batchRef}. The payer’s own acceptance comes later, via the 277CA.`);
+    } else if (action === 'stedi-status-check') {
+      // Open the Stedi status form in the claims card (pre-filled with
+      // this claim); the form handler below runs the 276/277 check.
+      state.stediStatusClaim = Number(id);
+    } else if (action === 'stedi-status-cancel') {
+      state.stediStatusClaim = null;
+    } else if (action === 'stedi-payer-search') {
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const q = pick('stediPayerName') || pick('stediPayerId');
+      const box = document.getElementById('stediPayerResults');
+      const r = await get(`/api/clinics/${cid()}/stedi/payers/search?q=${encodeURIComponent(q)}`);
+      if (box) {
+        box.innerHTML = r.payers.length === 0
+          ? '<p class="muted">No payers found for that search — try the payer’s name in the Stedi portal (Payer Network).</p>'
+          : `<table><thead><tr><th>Payer</th><th>ID</th><th></th></tr></thead><tbody>${r.payers.slice(0, 10).map((p) => `<tr>
+            <td><strong>${esc((p.payer && p.payer.name) || 'Unknown')}</strong>${p.payer && p.payer.aliases ? `<br><span class="muted">${esc(p.payer.aliases.join(', '))}</span>` : ''}</td>
+            <td>${esc((p.payer && (p.payer.payerId || p.payer.id)) || '')}</td>
+            <td><button class="btn ghost small" type="button" data-action="stedi-payer-use" data-id="${esc((p.payer && (p.payer.payerId || p.payer.id)) || '')}" data-name="${esc((p.payer && p.payer.name) || '')}">Use this payer</button></td>
+          </tr>`).join('')}</tbody></table>`;
+      }
+      return; // do not re-render — that would wipe the results + the typed payer name
+    } else if (action === 'stedi-payer-use') {
+      const payerIdEl = document.getElementById('stediPayerId');
+      if (payerIdEl) payerIdEl.value = btn.dataset.id || '';
+      const payerNameEl = document.getElementById('stediPayerName');
+      if (payerNameEl) payerNameEl.value = btn.dataset.name || '';
+      return; // do not re-render — the typed values live in the panel
+    } else if (action === 'stedi-fetch-era') {
+      const box = document.getElementById('stediEraResult');
+      if (box) box.innerHTML = '<p class="muted">Asking Stedi for new 835 ERAs…</p>';
+      const r = await post(`/api/clinics/${cid()}/stedi/era/fetch`, {});
+      if (box) {
+        box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${r.summary.total} line(s) imported — ${r.summary.matched} matched, ${r.summary.unmatched} unmatched${r.skipped ? `, ${r.skipped} already imported (skipped)` : ''}. Unmatched lines are in the review queue below — match them by hand.</p>`;
+      }
+      toast(`Stedi ERAs: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
+    } else if (action === 'stedi-eligibility') {
+      // Open the Stedi eligibility form in the verifications card.
+      state.stediEligibilityVerification = Number(id);
+    } else if (action === 'stedi-eligibility-cancel') {
+      state.stediEligibilityVerification = null;
     } else if (action === 'duplicate-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/duplicate`, {});
       toast(`Claim duplicated as draft #${r.claim.id}.`);
