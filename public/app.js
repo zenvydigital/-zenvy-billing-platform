@@ -85,6 +85,35 @@ function toast(msg, isErr) {
   toast._t = setTimeout(() => { t.style.display = 'none'; }, 4200);
 }
 
+// EDI 837P identifier check (Pass 15.1): the same rules the server
+// enforces, run in the browser first so a wrong number gets an instant,
+// visible answer naming the exact field — instead of a round-trip and a
+// 4-second toast the user can miss. Returns { ok, field, message } plus
+// the cleaned values when ok. The server re-validates; this is UX only.
+function validateEdiProvider(p) {
+  const npi = String((p && p.npi) || '').trim();
+  if (!/^\d{10}$/.test(npi)) return { ok: false, field: 'ediNpi', message: 'NPI must be exactly 10 digits — check the NPI you entered and try again.' };
+  const taxId = String((p && p.taxId) || '').trim();
+  if (!/^\d{9}$/.test(taxId)) return { ok: false, field: 'ediTaxId', message: 'Tax ID must be exactly 9 digits — check the Tax ID (EIN) you entered and try again.' };
+  const taxonomy = String((p && p.taxonomy) || '').trim().toUpperCase();
+  if (!/^[0-9A-Z]{10}$/.test(taxonomy)) return { ok: false, field: 'ediTaxonomy', message: 'Taxonomy must be 10 letters or digits (for example 103K00000X) — check the taxonomy code you entered and try again.' };
+  const diagnosis = String((p && p.diagnosis) || '').trim().toUpperCase();
+  if (!/^[A-TV-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/.test(diagnosis)) return { ok: false, field: 'ediDiagnosis', message: 'Diagnosis must be a valid ICD-10 code (for example F84.0) — check the diagnosis code you entered and try again.' };
+  return { ok: true, field: null, message: '', npi, taxId, taxonomy, diagnosis };
+}
+
+// Show a persistent error inside the EDI panel (Pass 15.1). A toast
+// vanishes after 4 seconds — this one stays until the problem is fixed,
+// and the bad field gets a red border so the user sees exactly where.
+function setEdiError(msg, fieldId) {
+  const box = document.getElementById('ediError');
+  if (box) { box.textContent = msg || ''; box.style.display = msg ? 'block' : 'none'; }
+  for (const id of ['ediNpi', 'ediTaxId', 'ediTaxonomy', 'ediDiagnosis']) {
+    const el = document.getElementById(id);
+    if (el && el.classList) el.classList.toggle('field-err', id === fieldId);
+  }
+}
+
 async function api(method, path, body) {
   const r = await fetch(path, {
     method,
@@ -1143,6 +1172,9 @@ async function renderClaims() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const filter = state.claimFilter || '';
   const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
+  // Pass 15.1: the panel tells the user how many claims are ready, so a
+  // clinic with only drafts understands why there is nothing to tick.
+  const readyCount = claims.filter((c) => c.status === 'ready').length;
   return `
   <div class="card">
     <h2>Claims <span class="pill sim">Simulation mode — submit goes to the built-in simulator, not a real clearinghouse</span></h2>
@@ -1164,6 +1196,8 @@ async function renderClaims() {
     <div class="edi837">
       <h3>Download EDI 837P</h3>
       <p>Tick the scrubbed (ready) claims below, enter your clinic's billing identifiers once, and download a real 837P file to upload to Office Ally or Availity yourself. <strong>The file is not submitted anywhere by Zenvy</strong> — it only downloads to your computer. Your NPI and Tax ID are used only for this file and are not stored.</p>
+      <p class="muted">${readyCount > 0 ? `Ready claims: ${readyCount} — tick one or more below, enter your billing identifiers, then Download.` : 'No ready claims yet — run Scrub on a draft claim (the Scrub button in the table), then tick it here.'}</p>
+      <div id="ediError" class="edi-error" role="alert" style="display:none"></div>
       <div class="grid">
         <label>Billing NPI (10 digits)<input id="ediNpi" inputmode="numeric" maxlength="10" placeholder="1234567890"></label>
         <label>Tax ID / EIN (9 digits)<input id="ediTaxId" inputmode="numeric" maxlength="9" placeholder="123456789"></label>
@@ -1174,7 +1208,7 @@ async function renderClaims() {
     </div>` : ''}
     <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
     <tbody>${claims.map((c) => `<tr>
-      <td>${c.status === 'ready' && canWrite() ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : ''}</td>
+      <td>${canWrite() ? (c.status === 'ready' ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : `<input type="checkbox" class="claim837-off" value="${c.id}" disabled title="Scrub this claim first to make it ready for 837P download" aria-label="Claim #${c.id} is not ready for 837P download yet">`) : ''}</td>
       <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}</td>
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
@@ -2777,20 +2811,29 @@ document.addEventListener('click', async (e) => {
       // Availity themselves. The billing NPI / Tax ID are typed per
       // download and never stored. Return early so the tail's
       // renderTab() does not wipe the ticked boxes.
+      // Pass 15.1: errors go in the panel's own box (they stay until
+      // fixed) instead of a 4-second toast, and the identifiers are
+      // checked in the browser first so a wrong number gets an
+      // instant, visible answer naming the exact field.
       const ids = [...document.querySelectorAll('.claim837:checked')].map((x) => Number(x.value)).filter((n) => n > 0);
-      if (ids.length === 0) { toast('Tick at least one ready claim to download.', true); return; }
+      if (ids.length === 0) { setEdiError('Tick at least one ready claim to download. Run Scrub on a draft claim first if none are ready.'); return; }
       const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const prov = validateEdiProvider({ npi: pick('ediNpi'), taxId: pick('ediTaxId'), taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis') });
+      if (!prov.ok) { setEdiError(prov.message, prov.field); return; }
       const qs = new URLSearchParams({
         ids: ids.join(','),
-        npi: pick('ediNpi'), taxId: pick('ediTaxId'),
-        taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis'),
+        npi: prov.npi, taxId: prov.taxId,
+        taxonomy: prov.taxonomy, diagnosis: prov.diagnosis,
       });
       const r = await fetch(`/api/clinics/${cid()}/claims/837p?${qs.toString()}`, { cache: 'no-store' });
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
-        toast(j.error || `Download failed (${r.status}).`, true);
+        const msg = j.error || `Download failed (${r.status}).`;
+        const field = msg.startsWith('NPI') ? 'ediNpi' : msg.startsWith('Tax ID') ? 'ediTaxId' : msg.startsWith('Taxonomy') ? 'ediTaxonomy' : msg.startsWith('Diagnosis') ? 'ediDiagnosis' : null;
+        setEdiError(msg, field);
         return;
       }
+      setEdiError('');
       const blob = await r.blob();
       const cd = r.headers.get('content-disposition') || '';
       const m = cd.match(/filename="([^"]+)"/);

@@ -23,8 +23,8 @@
  *   - VM harness (real executing frontend, no server): renderDashboard
  *     with a stubbed dashboard payload renders the Aging A/R chart
  *     with the exact bucket values; renderClaims with a ready + a
- *     draft claim shows a checkbox on the ready claim only, plus the
- *     837P panel; renderTimesheet renders the converter form (patient
+ *     draft claim shows an enabled checkbox on the ready claim and a
+ *     disabled one on the draft (Pass 15.1), plus the 837P panel;
  *     + role + session type + date + times + location + authorization
  *     + modifier override) with Calculate / Create buttons.
  *   - Playwright (real Chromium, skipped when unavailable): the aging
@@ -148,9 +148,11 @@ async function main() {
   check('Claims screen says the file is not submitted anywhere and identifiers are not stored',
     appJs.includes('The file is not submitted anywhere by Zenvy')
     && appJs.includes('are not stored'));
-  check('Claims table has a checkbox on ready claims only (class claim837)',
-    appJs.includes("c.status === 'ready' && canWrite()")
-    && appJs.includes('class="claim837"') && appJs.includes('colspan="12"'));
+  check('Claims table: ready claim gets an enabled checkbox (class claim837), draft gets a disabled one (Pass 15.1)',
+    appJs.includes("c.status === 'ready' ? `<input type=\"checkbox\" class=\"claim837\"")
+    && appJs.includes('class="claim837-off"')
+    && appJs.includes('disabled title="Scrub this claim first')
+    && appJs.includes('colspan="12"'));
 
   /* --- static: no trial wording in the new Pass 15 code -------------- */
   for (const [name, src] of [['src/edi837p.js', edi837pJs], ['src/timesheet.js', timesheetServerJs],
@@ -288,9 +290,11 @@ async function main() {
     claimsHtml.includes('Download EDI 837P') && claimsHtml.includes('id="ediNpi"')
     && claimsHtml.includes('data-action="download-837p"')
     && claimsHtml.includes('not submitted anywhere by Zenvy'));
-  check('vm claims: only the READY claim gets an 837P checkbox (draft does not)',
+  check('vm claims: READY claim gets an enabled 837P checkbox, draft gets a disabled one (Pass 15.1)',
     (claimsHtml.match(/class="claim837"/g) || []).length === 1
-    && claimsHtml.includes('value="21"') && !claimsHtml.includes('value="22"'));
+    && claimsHtml.includes('value="21"')
+    && claimsHtml.includes('class="claim837-off" value="22" disabled')
+    && claimsHtml.includes('Scrub this claim first'));
 
   const tsHtml = await T.renderTimesheet();
   check('vm timesheet: form renders (patient + role + session type + date + times + location + authorization + modifier override)',

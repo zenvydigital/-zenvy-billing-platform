@@ -379,6 +379,11 @@ select.clinicpick:focus { outline: none; border-color: var(--primary); box-shado
 /* Inline error text (verification / billing notices) — red, same tone as .errlist. */
 .err-text { color: var(--red); font-weight: 500; }
 
+/* EDI 837P panel: persistent inline error (Pass 15.1) — stays visible
+   until fixed, unlike the toast which vanishes after 4 seconds. */
+.edi-error { background: var(--red-bg); border: 1px solid var(--red-line); border-radius: 8px; padding: 10px 14px; margin: 10px 0; color: var(--red); font-size: 13px; }
+input.field-err { border-color: var(--red) !important; }
+
 /* ---------- Toast ---------- */
 #toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
