@@ -388,6 +388,15 @@ router.post('/era/fetch', requireWrite, async (req, res, next) => {
       try {
         polled = await pollTransactions({ apiKey: creds.apiKey, startDateTime: since.toISOString() });
       } catch (err) {
+        // Stedi's sandbox account is not provisioned for transaction
+        // polling (ACCOUNT_NOT_PROVISIONED). That is an account limit,
+        // not a code bug — say so plainly and point at the workaround
+        // (fetch a single 835 by transaction ID, or upload the 835
+        // file by hand) instead of a generic "Stedi refused" error.
+        const msg = String((err && err.message) || '');
+        if (/ACCOUNT_NOT_PROVISIONED/i.test(msg)) {
+          throw new ApiError(502, 'Stedi has not provisioned ERA polling for this account yet — the polling endpoint refuses the account. Ask Stedi support to provision it, or fetch a single 835 by transaction ID (or upload the 835 file by hand) until then. Claims and eligibility are unaffected.');
+        }
         throw stediToApiError(err);
       }
       transactionIds = poll835Items(polled).map((it) => it.transactionId).filter(Boolean);
@@ -537,11 +546,15 @@ router.post('/eligibility', requireWrite, async (req, res, next) => {
     const patientId = verification.patient_id;
     let result;
     try {
+      // The redesigned eligibility API (2026-06-01) accepts ONLY npi
+      // in the provider object — an extra `name` field is rejected with
+      // a 400 ("Member is not in the model"). That is why the check
+      // never returned a verdict. Send npi alone.
       result = await checkEligibility({
         apiKey: creds.apiKey,
         payerId,
         ...(req.body.payerName ? { payerName: String(req.body.payerName).trim() } : {}),
-        provider: { npi, name: req.clinic.name },
+        provider: { npi },
         subscriber,
         externalPatientId: String(patientId),
       });

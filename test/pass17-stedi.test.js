@@ -216,8 +216,12 @@ async function mockStediFetch(url, opts = {}) {
     });
   }
   if (u.includes('/payers/search')) {
+    // Real Stedi Payer Network shape (verified live 5 Dec 2026): the
+    // payer carries displayName + primaryPayerId (the routable ID for
+    // claims) + stediId — NOT name / payerId / id. The frontend must
+    // read the real fields or "Use this payer" fills nothing.
     return mockResponse(200, {
-      items: [{ payer: { name: 'Cigna', payerId: '62308', aliases: ['Cigna Health'] }, matches: [], score: 100 }],
+      items: [{ payer: { displayName: 'Cigna', primaryPayerId: '62308', stediId: 'CGNA1', aliases: ['Cigna Health'] }, matches: [], score: 100 }],
       nextPageToken: null,
     });
   }
@@ -303,8 +307,8 @@ async function main() {
   const payers = await stedi.searchPayers({ apiKey: STEDI_KEY, query: 'Cigna' });
   check('searchPayers: GETs the Payer Network search with the query',
     lastCall().url === 'https://healthcare.us.stedi.com/2024-04-01/payers/search?query=Cigna');
-  check('searchPayers: returns payer records (name + Stedi payer id)',
-    payers.items[0].payer.name === 'Cigna' && payers.items[0].payer.payerId === '62308');
+  check('searchPayers: returns payer records (real displayName + primaryPayerId shape)',
+    payers.items[0].payer.displayName === 'Cigna' && payers.items[0].payer.primaryPayerId === '62308');
 
   // ------------------------------------------------- client: error mapping
   scenario = 'auth-fail';
@@ -591,8 +595,8 @@ async function main() {
   // --- payer search proxy --------------------------------------------------
   stediCalls.length = 0;
   r = await req('GET', `/api/clinics/${clinicId}/stedi/payers/search?q=Cigna`, undefined, ownerCookie);
-  check('GET /stedi/payers/search: returns Stedi payer records',
-    r.status === 200 && r.json.payers.length === 1 && r.json.payers[0].payer.payerId === '62308');
+  check('GET /stedi/payers/search: returns Stedi payer records (real displayName + primaryPayerId shape)',
+    r.status === 200 && r.json.payers.length === 1 && r.json.payers[0].payer.displayName === 'Cigna' && r.json.payers[0].payer.primaryPayerId === '62308');
 
   // --- submit: validation errors -------------------------------------------
   r = await req('POST', `/api/clinics/${clinicId}/stedi/submit`,
@@ -737,6 +741,12 @@ async function main() {
     { verification_id: verA.id, payerId: '62308', npi: PROVIDER.npi, memberId: 'M12345', dateOfBirth: '2018-03-04', firstName: 'Luna', lastName: 'Mason' }, ownerCookie);
   check('eligibility (plans returned): 200, verdict eligible, verification updated',
     r.status === 200 && r.json.verdict === 'eligible' && r.json.verification.status === 'eligible');
+  // The redesigned eligibility API rejects ANY extra provider field
+  // (verified live 5 Dec 2026: `name` → 400 "Member is not in the
+  // model"). The route must send provider { npi } alone.
+  const eligRouteCall = callsTo('/eligibility-check').pop();
+  check('eligibility: provider sent to Stedi is { npi } only — no name field',
+    eligRouteCall && eligRouteCall.body && eligRouteCall.body.provider && eligRouteCall.body.provider.npi === PROVIDER.npi && !('name' in eligRouteCall.body.provider));
   const verAfter = await q('SELECT edi_270_ref, edi_271_ref FROM verifications WHERE id = $1', [verA.id]);
   check('eligibility: STEDI-270/271 refs stored on the verification',
     verAfter.rows[0].edi_270_ref === 'STEDI-270-ec_123' && verAfter.rows[0].edi_271_ref === 'STEDI-271-ec_123');

@@ -189,14 +189,34 @@ async function stediRequest({
   if (path.includes('/835')) headers['Accept-Encoding'] = 'gzip';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Belt and braces: AbortController alone is not enough — if the fetch
+  // implementation ignores the signal (or DNS hangs), the await would
+  // never resolve and the serverless function would hang until the
+  // platform kills it, leaving the user staring at a spinner with no
+  // error. Promise.race guarantees this call ALWAYS settles within
+  // timeoutMs, with a clear timeout error the UI can show.
+  const timeoutPromise = new Promise((_, reject) => {
+    const t = setTimeout(() => {
+      controller.abort();
+      reject(new StediError(
+        'Stedi did not answer in time — the request may still have gone through. Check the Stedi portal before resubmitting.',
+        { code: 'timeout', retryable: true }
+      ));
+    }, timeoutMs);
+    // Do not let the timeout timer itself keep the process alive.
+    if (typeof t.unref === 'function') t.unref();
+  });
   let res;
   try {
-    res = await fetchFn(url, {
-      method,
-      headers,
-      body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)),
-      signal: controller.signal,
-    });
+    res = await Promise.race([
+      fetchFn(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)),
+        signal: controller.signal,
+      }),
+      timeoutPromise,
+    ]);
   } catch (err) {
     if (err && err.name === 'AbortError') {
       throw new StediError(
@@ -204,6 +224,7 @@ async function stediRequest({
         { code: 'timeout', retryable: true }
       );
     }
+    if (err instanceof StediError) throw err;
     throw new StediError(
       'Could not reach Stedi — check the network connection and try again.',
       { code: 'network', retryable: true }

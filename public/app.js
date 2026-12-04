@@ -129,17 +129,48 @@ function setStediError(msg, fieldId) {
   }
 }
 
-async function api(method, path, body) {
-  const r = await fetch(path, {
-    method,
-    // Pass 13.4: never let the browser HTTP cache answer an API call
-    // from a stored copy — a cached denial / AR figure is worse than
-    // an honest slow load. (The server also sends Cache-Control:
-    // no-store on every /api/* response; this is the client leg.)
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+async function api(method, path, body, timeoutMs) {
+  // Top-1 rule: never hang silently. Every API call carries a timeout
+  // (default 30s) so a stuck server — e.g. a clearinghouse call that
+  // outruns the serverless limit — surfaces as a clear error the user
+  // can act on, instead of a button that does nothing forever.
+  // AbortController is guarded: the vm test harness has no such global,
+  // and the call must still work there (the Promise.race timeout below
+  // is the real guarantee; the controller is only the clean abort).
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  const timer = setTimeout(() => { if (controller) controller.abort(); }, timeoutMs || 30000);
+  const timeoutPromise = new Promise((_, reject) => {
+    const t = setTimeout(() => {
+      if (controller) controller.abort();
+      reject(new Error('The server did not answer in time — the request may still have gone through. Check the record before trying again.'));
+    }, timeoutMs || 30000);
+    if (typeof t.unref === 'function') t.unref();
   });
+  let r;
+  try {
+    r = await Promise.race([
+      fetch(path, {
+        method,
+        // Pass 13.4: never let the browser HTTP cache answer an API call
+        // from a stored copy — a cached denial / AR figure is worse than
+        // an honest slow load. (The server also sends Cache-Control:
+        // no-store on every /api/* response; this is the client leg.)
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(controller ? { signal: controller.signal } : {}),
+      }),
+      timeoutPromise,
+    ]);
+  } catch (e) {
+    clearTimeout(timer);
+    if (e && e.name === 'AbortError') {
+      throw new Error('The server did not answer in time — the request may still have gone through. Check the record before trying again.');
+    }
+    throw e;
+  }
+  clearTimeout(timer);
   const j = await r.json().catch(() => ({ ok: false, error: 'Bad response from the server.' }));
   if (!r.ok) {
     // Carry the parsed body on the error: callers that need more than the
@@ -151,10 +182,10 @@ async function api(method, path, body) {
   }
   return j;
 }
-const get = (p) => api('GET', p);
-const post = (p, b) => api('POST', p, b || {});
-const patch = (p, b) => api('PATCH', p, b || {});
-const del = (p) => api('DELETE', p);
+const get = (p, timeoutMs) => api('GET', p, undefined, timeoutMs);
+const post = (p, b, timeoutMs) => api('POST', p, b || {}, timeoutMs);
+const patch = (p, b, timeoutMs) => api('PATCH', p, b || {}, timeoutMs);
+const del = (p, timeoutMs) => api('DELETE', p, undefined, timeoutMs);
 
 function parseCsv(text) {
   const rows = [];
@@ -2592,11 +2623,14 @@ document.addEventListener('submit', async (e) => {
     } else if (kind === 'stedi-eligibility') {
       // Pass 17 (Stedi): real 270/271. The server updates the
       // verification only when Stedi's answer clearly supports it.
+      // Stedi holds an eligibility request up to 120s while it retries
+      // the payer, so this call gets a longer client timeout (130s) —
+      // the default 30s would cut it off before Stedi answers.
       const r = await post(`/api/clinics/${cid()}/stedi/eligibility`, {
         verification_id: Number(data.verification_id), payerId: data.payerId, npi: data.npi,
         firstName: data.firstName || undefined, lastName: data.lastName || undefined,
         dateOfBirth: data.dateOfBirth || undefined, memberId: data.memberId || undefined,
-      });
+      }, 130000);
       const box = $('#stediEligibilityResult');
       if (box) {
         box.innerHTML = `<p><strong>Stedi eligibility:</strong> ${esc(r.verdict)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</p>`;
@@ -3050,11 +3084,19 @@ document.addEventListener('click', async (e) => {
       if (box) {
         box.innerHTML = r.payers.length === 0
           ? '<p class="muted">No payers found for that search — try the payer’s name in the Stedi portal (Payer Network).</p>'
-          : `<table><thead><tr><th>Payer</th><th>ID</th><th></th></tr></thead><tbody>${r.payers.slice(0, 10).map((p) => `<tr>
-            <td><strong>${esc((p.payer && p.payer.name) || 'Unknown')}</strong>${p.payer && p.payer.aliases ? `<br><span class="muted">${esc(p.payer.aliases.join(', '))}</span>` : ''}</td>
-            <td>${esc((p.payer && (p.payer.payerId || p.payer.id)) || '')}</td>
-            <td><button class="btn ghost small" type="button" data-action="stedi-payer-use" data-id="${esc((p.payer && (p.payer.payerId || p.payer.id)) || '')}" data-name="${esc((p.payer && p.payer.name) || '')}">Use this payer</button></td>
-          </tr>`).join('')}</tbody></table>`;
+          : `<table><thead><tr><th>Payer</th><th>ID</th><th></th></tr></thead><tbody>${r.payers.slice(0, 10).map((p) => {
+            // Stedi's Payer Network returns displayName + primaryPayerId
+            // (the routable ID for claims) + stediId — NOT name/payerId/id.
+            // The old field names rendered "Unknown" and an empty ID, so
+            // "Use this payer" filled nothing. primaryPayerId is the ID
+            // Stedi routes claims on; stediId is only a fallback.
+            const payerName = (p.payer && (p.payer.displayName || p.payer.name)) || 'Unknown';
+            const payerId = (p.payer && (p.payer.primaryPayerId || p.payer.payerId || p.payer.id || p.payer.stediId)) || '';
+            return `<tr>
+            <td><strong>${esc(payerName)}</strong>${p.payer && p.payer.aliases ? `<br><span class="muted">${esc(p.payer.aliases.join(', '))}</span>` : ''}</td>
+            <td>${esc(payerId)}</td>
+            <td><button class="btn ghost small" type="button" data-action="stedi-payer-use" data-id="${esc(payerId)}" data-name="${esc(payerName)}">Use this payer</button></td>
+          </tr>`; }).join('')}</tbody></table>`;
       }
       return; // do not re-render — that would wipe the results + the typed payer name
     } else if (action === 'stedi-payer-use') {
