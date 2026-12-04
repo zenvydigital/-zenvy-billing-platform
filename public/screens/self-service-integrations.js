@@ -50,13 +50,19 @@ function connCard(c) {
   // pasted API key and makes every test fail "Unauthorized". A text
   // input is never auto-filled with a password, and the pasted key is
   // visible so the owner can verify the full key is there before saving.
+  // autocomplete="new-password" is the extra guard: without it the
+  // browser autofills the saved EMAIL into a text field instead (that
+  // happened on 5 Dec ~02:00 PKT — the email got saved as the credential
+  // and the user had to remove it). "new-password" tells the browser
+  // this is a fresh credential, not an existing login, so it must not
+  // autofill anything.
   const fieldInputs = c.credentialFields.map((f) => {
     if (f.type === 'select' && Array.isArray(f.options)) {
       return `
       <label>${esc(f.label)}<select name="${esc(f.key)}" required>${f.options.map((o) => `<option value="${esc(o)}">${o === 'sandbox' ? 'Sandbox — test only, no real claims' : o === 'production' ? 'Production — real payer routing' : esc(o)}</option>`).join('')}</select></label>`;
     }
     return `
-      <label>${esc(f.label)}<input name="${esc(f.key)}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"
+      <label>${esc(f.label)}<input name="${esc(f.key)}" type="text" autocomplete="new-password" spellcheck="false" autocapitalize="off"
         placeholder="${c.hasCredentials ? 'Saved — enter a new value to replace it' : `Enter your ${esc(f.label)}`}" required></label>`;
   }).join('');
   const scopeBoxes = [
