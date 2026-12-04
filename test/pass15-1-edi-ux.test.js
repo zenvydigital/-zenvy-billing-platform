@@ -79,6 +79,18 @@ async function main() {
     && appJs.includes("Diagnosis must be a valid ICD-10 code")
     && edi837pJs.includes("NPI must be exactly 10 digits")
     && edi837pJs.includes("Tax ID must be exactly 9 digits"));
+  check('empty fields get their own message (Pass 15.2: "is empty — type your ..." instead of "must be exactly")',
+    appJs.includes('Billing NPI is empty')
+    && appJs.includes('Tax ID is empty')
+    && appJs.includes('Taxonomy is empty')
+    && appJs.includes('Diagnosis is empty')
+    && edi837pJs.includes('Billing NPI is empty')
+    && edi837pJs.includes('Tax ID is empty'));
+  check('placeholders are marked as examples + the panel says nothing is filled in yet (Pass 15.2)',
+    appJs.includes('placeholder="e.g. 1234567890"')
+    && appJs.includes('placeholder="e.g. 123456789"')
+    && appJs.includes('Nothing is filled in yet')
+    && appJs.includes('The grey text is only an example'));
   check('setEdiError exists in app.js (persistent panel error, not a toast)',
     appJs.includes('function setEdiError(msg, fieldId)')
     && appJs.includes("document.getElementById('ediError')"));
@@ -164,6 +176,11 @@ async function main() {
   const html = await T.renderClaims();
   check('vm claims: EDI panel has the persistent error box (id=ediError, role=alert)',
     html.includes('id="ediError"') && html.includes('role="alert"'));
+  check('vm claims: panel says nothing is filled in yet + placeholders are "e.g." examples (Pass 15.2)',
+    html.includes('Nothing is filled in yet')
+    && html.includes('The grey text is only an example')
+    && html.includes('placeholder="e.g. 1234567890"')
+    && html.includes('placeholder="e.g. 123456789"'));
   check('vm claims: panel shows the ready-claims hint ("Ready claims: 1")',
     html.includes('Ready claims: 1'));
   check('vm claims: ready claim #21 gets an enabled checkbox (class claim837)',
@@ -186,8 +203,14 @@ async function main() {
   /* --- validateEdiProvider (pure, node) ------------------------------ */
   const V = T.validateEdiProvider;
   const bad = (p) => V(p);
-  check('validator: empty identifiers → NPI error on field ediNpi',
-    (() => { const r = bad({}); return !r.ok && r.field === 'ediNpi' && r.message.includes('10 digits'); })());
+  check('validator: empty identifiers → "Billing NPI is empty" on field ediNpi (Pass 15.2)',
+    (() => { const r = bad({}); return !r.ok && r.field === 'ediNpi' && r.message.includes('is empty') && r.message.includes('type your 10-digit NPI'); })());
+  check('validator: empty Tax ID → "Tax ID is empty" on field ediTaxId (Pass 15.2)',
+    (() => { const r = bad({ npi: '1234567890' }); return !r.ok && r.field === 'ediTaxId' && r.message.includes('is empty'); })());
+  check('validator: empty taxonomy → "Taxonomy is empty" on field ediTaxonomy (Pass 15.2)',
+    (() => { const r = bad({ npi: '1234567890', taxId: '123456789' }); return !r.ok && r.field === 'ediTaxonomy' && r.message.includes('is empty'); })());
+  check('validator: empty diagnosis → "Diagnosis is empty" on field ediDiagnosis (Pass 15.2)',
+    (() => { const r = bad({ npi: '1234567890', taxId: '123456789', taxonomy: '103K00000X' }); return !r.ok && r.field === 'ediDiagnosis' && r.message.includes('is empty'); })());
   check('validator: NPI 5 digits → NPI error (not Tax ID)',
     (() => { const r = bad({ npi: '12345', taxId: '123456789', taxonomy: '103K00000X', diagnosis: 'F84.0' }); return !r.ok && r.field === 'ediNpi'; })());
   check('validator: NPI ok, Tax ID 5 digits → Tax ID error on field ediTaxId',

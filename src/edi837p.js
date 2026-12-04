@@ -42,18 +42,30 @@ const DIAGNOSIS_RE = /^[A-TV-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/;
 function validateProvider(provider) {
   const p = provider || {};
   const npi = String(p.npi || '').trim();
+  if (!npi) {
+    throw new Error('Billing NPI is empty — type your 10-digit NPI in the Billing NPI field, then try again.');
+  }
   if (!NPI_RE.test(npi)) {
     throw new Error('NPI must be exactly 10 digits — check the NPI you entered and try again.');
   }
   const taxId = String(p.taxId || '').trim();
+  if (!taxId) {
+    throw new Error('Tax ID is empty — type your 9-digit Tax ID (EIN) in the Tax ID field, then try again.');
+  }
   if (!TAX_ID_RE.test(taxId)) {
     throw new Error('Tax ID must be exactly 9 digits — check the Tax ID (EIN) you entered and try again.');
   }
   const taxonomy = String(p.taxonomy || '').trim().toUpperCase();
+  if (!taxonomy) {
+    throw new Error('Taxonomy is empty — type your 10-letter/digit taxonomy code in the Taxonomy field, then try again.');
+  }
   if (!TAXONOMY_RE.test(taxonomy)) {
     throw new Error('Taxonomy must be 10 letters or digits (for example 103K00000X) — check the taxonomy code you entered and try again.');
   }
   const diagnosis = String(p.diagnosis || '').trim().toUpperCase();
+  if (!diagnosis) {
+    throw new Error('Diagnosis is empty — type the ICD-10 diagnosis code in the Diagnosis field, then try again.');
+  }
   if (!DIAGNOSIS_RE.test(diagnosis)) {
     throw new Error('Diagnosis must be a valid ICD-10 code (for example F84.0) — check the diagnosis code you entered and try again.');
   }

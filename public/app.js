@@ -92,12 +92,16 @@ function toast(msg, isErr) {
 // the cleaned values when ok. The server re-validates; this is UX only.
 function validateEdiProvider(p) {
   const npi = String((p && p.npi) || '').trim();
+  if (!npi) return { ok: false, field: 'ediNpi', message: 'Billing NPI is empty — type your 10-digit NPI in the Billing NPI field, then try again.' };
   if (!/^\d{10}$/.test(npi)) return { ok: false, field: 'ediNpi', message: 'NPI must be exactly 10 digits — check the NPI you entered and try again.' };
   const taxId = String((p && p.taxId) || '').trim();
+  if (!taxId) return { ok: false, field: 'ediTaxId', message: 'Tax ID is empty — type your 9-digit Tax ID (EIN) in the Tax ID field, then try again.' };
   if (!/^\d{9}$/.test(taxId)) return { ok: false, field: 'ediTaxId', message: 'Tax ID must be exactly 9 digits — check the Tax ID (EIN) you entered and try again.' };
   const taxonomy = String((p && p.taxonomy) || '').trim().toUpperCase();
+  if (!taxonomy) return { ok: false, field: 'ediTaxonomy', message: 'Taxonomy is empty — type your 10-letter/digit taxonomy code in the Taxonomy field, then try again.' };
   if (!/^[0-9A-Z]{10}$/.test(taxonomy)) return { ok: false, field: 'ediTaxonomy', message: 'Taxonomy must be 10 letters or digits (for example 103K00000X) — check the taxonomy code you entered and try again.' };
   const diagnosis = String((p && p.diagnosis) || '').trim().toUpperCase();
+  if (!diagnosis) return { ok: false, field: 'ediDiagnosis', message: 'Diagnosis is empty — type the ICD-10 diagnosis code in the Diagnosis field, then try again.' };
   if (!/^[A-TV-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/.test(diagnosis)) return { ok: false, field: 'ediDiagnosis', message: 'Diagnosis must be a valid ICD-10 code (for example F84.0) — check the diagnosis code you entered and try again.' };
   return { ok: true, field: null, message: '', npi, taxId, taxonomy, diagnosis };
 }
@@ -1196,13 +1200,14 @@ async function renderClaims() {
     <div class="edi837">
       <h3>Download EDI 837P</h3>
       <p>Tick the scrubbed (ready) claims below, enter your clinic's billing identifiers once, and download a real 837P file to upload to Office Ally or Availity yourself. <strong>The file is not submitted anywhere by Zenvy</strong> — it only downloads to your computer. Your NPI and Tax ID are used only for this file and are not stored.</p>
+      <p class="muted"><strong>Nothing is filled in yet</strong> — type your clinic's own numbers in the four fields. The grey text is only an example, not a filled-in value. Your numbers are not saved (for security) — type them each time you download.</p>
       <p class="muted">${readyCount > 0 ? `Ready claims: ${readyCount} — tick one or more below, enter your billing identifiers, then Download.` : 'No ready claims yet — run Scrub on a draft claim (the Scrub button in the table), then tick it here.'}</p>
       <div id="ediError" class="edi-error" role="alert" style="display:none"></div>
       <div class="grid">
-        <label>Billing NPI (10 digits)<input id="ediNpi" inputmode="numeric" maxlength="10" placeholder="1234567890"></label>
-        <label>Tax ID / EIN (9 digits)<input id="ediTaxId" inputmode="numeric" maxlength="9" placeholder="123456789"></label>
-        <label>Taxonomy<input id="ediTaxonomy" maxlength="10" placeholder="103K00000X"></label>
-        <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="F84.0"></label>
+        <label>Billing NPI (10 digits)<input id="ediNpi" inputmode="numeric" maxlength="10" placeholder="e.g. 1234567890"></label>
+        <label>Tax ID / EIN (9 digits)<input id="ediTaxId" inputmode="numeric" maxlength="9" placeholder="e.g. 123456789"></label>
+        <label>Taxonomy<input id="ediTaxonomy" maxlength="10" placeholder="e.g. 103K00000X"></label>
+        <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="e.g. F84.0"></label>
       </div>
       <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button></div>
     </div>` : ''}
@@ -2829,7 +2834,7 @@ document.addEventListener('click', async (e) => {
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         const msg = j.error || `Download failed (${r.status}).`;
-        const field = msg.startsWith('NPI') ? 'ediNpi' : msg.startsWith('Tax ID') ? 'ediTaxId' : msg.startsWith('Taxonomy') ? 'ediTaxonomy' : msg.startsWith('Diagnosis') ? 'ediDiagnosis' : null;
+        const field = msg.includes('NPI') ? 'ediNpi' : msg.includes('Tax ID') ? 'ediTaxId' : msg.includes('Taxonomy') ? 'ediTaxonomy' : msg.includes('Diagnosis') ? 'ediDiagnosis' : null;
         setEdiError(msg, field);
         return;
       }
