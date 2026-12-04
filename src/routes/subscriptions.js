@@ -36,6 +36,10 @@ router.use(requireAuth, loadClinic);
 
 const PRICE_MONTHLY = 500;
 
+// Friendly plan name shown to clinics. The stored code ('platform-500')
+// is internal and must never leak into the UI (Pass 16).
+const PLAN_DISPLAY_NAME = 'Zenvy Billing';
+
 function todayPlus(days) {
   return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 }
@@ -50,8 +54,16 @@ function todayPlus(days) {
  *     'cancelled' / 'paused' / 'none'. Paddle subscriptions auto-renew
  *     monthly by default — this surfaces that, it does not rebuild
  *     billing.
- *   nextBillingDate — paddle_next_billed_at when known, else the trial
- *     end date for a legacy trial (its last day of access), else null.
+ *   nextBillingDate — paddle_next_billed_at when known, else null.
+ *     A legacy trial has NO billing date (it has not paid yet) — the
+ *     trial end date is returned separately as trialEndsAt and must
+ *     never be labelled a billing date (Pass 16: it showed a past
+ *     date as "Next billing date" for expired trials).
+ *   trialExpired — true when a legacy trial's end date has passed.
+ *     The UI reads this (not the raw status) so an expired trial
+ *     says "Trial ended", not "Trial".
+ *   planName — the friendly plan name ("Zenvy Billing"). The stored
+ *     plan code ('platform-500') is internal and is not shown.
  *   paymentMethodLast4 — the stored last4 when known; otherwise, when
  *     Paddle is configured and the clinic has a Paddle customer id, a
  *     best-effort fetch from Paddle's payment-methods API, cached on the
@@ -68,9 +80,14 @@ async function subView(clinic) {
   const status = clinic.subscription_status;
   const cancelAtPeriodEnd = clinic.paddle_cancel_at_period_end === true;
   const autoRenew = status === 'active' && !cancelAtPeriodEnd;
+  // A billing date exists only once Paddle has billed (or will bill) —
+  // a trial has not paid, so it has no billing date at all.
   const nextBillingDate = clinic.paddle_next_billed_at
     ? isoDate(clinic.paddle_next_billed_at)
-    : (status === 'trial' ? isoDate(clinic.trial_ends_at) : null);
+    : null;
+  const trialEndsAt = clinic.trial_ends_at ? isoDate(clinic.trial_ends_at) : null;
+  const today = new Date().toISOString().slice(0, 10);
+  const trialExpired = status === 'trial' && !!trialEndsAt && trialEndsAt < today;
 
   let paymentMethodLast4 = clinic.paddle_payment_last4 || null;
   if (!paymentMethodLast4 && paddleConfigured() && clinic.paddle_customer_id) {
@@ -91,8 +108,10 @@ async function subView(clinic) {
       clinic: clinic.name,
       status,
       plan: clinic.subscription_plan,
+      planName: PLAN_DISPLAY_NAME,
       priceMonthly: PRICE_MONTHLY,
       trialEndsAt: clinic.trial_ends_at,
+      trialExpired,
       paddleCustomerId: clinic.paddle_customer_id,
       paddleSubscriptionId: clinic.paddle_subscription_id,
       autoRenew,

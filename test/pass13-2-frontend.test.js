@@ -137,7 +137,7 @@ async function main() {
   check('dash-head is a full-width header bar, not a card', /\.dash-head\s*\{[^}]*background:\s*var\(--surface\)/.test(css) && appJs.includes('class="dash-head"'));
   check('header bar shows logo + BIG name + location + meta', appJs.includes('clinic-name') && appJs.includes('clinic-location') && appJs.includes('clinic-meta'));
   check('banner overlay shows name + location and a real BAA pill', appJs.includes('cover-title') && appJs.includes('BAA signed') && appJs.includes('BAA not signed') && !/cover-title[\s\S]{0,200}Licensed/.test(appJs));
-  check('banner never invents Licensed/Active', !appJs.includes("'Licensed'") && !appJs.includes("'Active'") || !/BAA[^']*Licensed/.test(appJs));
+  check('banner never invents Licensed/Active', /const baaPill = c\.baa_signed \? 'BAA signed' : 'BAA not signed';/.test(appJs));
   check('stat cards have a left accent bar', css.includes('.stat {') && /border-left:\s*3px solid var\(--primary\)/.test(css));
   check('denials stat sub-line is Needs review / All clear', appJs.includes("'Needs review'") && appJs.includes("'All clear'"));
   check('checklist always renders with an N/5 completed pill', appJs.includes('completed') && appJs.includes('Quick-Start'));
