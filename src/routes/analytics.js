@@ -35,6 +35,10 @@
  *   GET /analytics/cpt      — denial rate by CPT code
  *   GET /analytics/reasons  — denial counts + rates by denial code/reason
  *   GET /analytics/summary  — all three sections plus overall totals
+ *   GET /analytics/revenue  — recovered revenue by month, last 6 months
+ *     (Pass 13: feeds the dashboard revenue chart; paid + partial claims
+ *     only, grouped by UTC month of updated_at, months with no payments
+ *     are 0 — never an invented figure)
  */
 
 const express = require('express');
@@ -227,6 +231,46 @@ router.get('/analytics/summary', async (req, res, next) => {
       cpt: data.cpt,
       reasons: data.reasons,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Revenue by month — last 6 calendar months including the current month
+ * (UTC, same month definition the dashboard uses: monthStart = UTC first
+ * of the current month). Only claims with status 'paid' or 'partial'
+ * count, grouped by the UTC month of updated_at; months with no payments
+ * are 0. Bucketing is done in JS from a plain SELECT (no SQL date
+ * functions — pg-mem gaps), oldest month first.
+ */
+router.get('/analytics/revenue', async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT updated_at, paid_amount FROM claims
+        WHERE clinic_id = $1 AND status IN ('paid', 'partial')`,
+      [req.clinic.id]
+    );
+    const now = new Date();
+    const months = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      months.push({ month: key, label: MONTH_LABELS[d.getUTCMonth()], total: 0 });
+    }
+    const byMonth = new Map(months.map((m) => [m.month, m]));
+    for (const r of rows) {
+      const d = new Date(r.updated_at);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const bucket = byMonth.get(key);
+      if (bucket) bucket.total += Number(r.paid_amount) || 0;
+    }
+    for (const m of months) m.total = round(m.total, 2);
+    const total = round(months.reduce((sum, m) => sum + m.total, 0), 2);
+    res.json({ ok: true, revenue: { months, total } });
   } catch (err) {
     next(err);
   }

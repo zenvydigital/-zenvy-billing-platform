@@ -106,7 +106,7 @@ async function composeDigest(q, clinic) {
 }
 
 /**
- * Branded digest HTML (Pass 9: shared Zenvy layout from
+ * Branded digest HTML (Pass 14.5: shared Google-style layout from
  * src/email-layout.js). The clinic's own name/tagline/accent still
  * appear inside the body (white-label), but the email itself is
  * unmistakably Zenvy's. Item text is escaped — it carries payer /

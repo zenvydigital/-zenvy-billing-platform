@@ -127,6 +127,7 @@ router.delete('/:clinicId', loadClinic, requirePlatformOwner, async (req, res, n
     // No real billing data: purge any sample rows (dependency order), then its
     // users and the clinic itself.
     for (const sql of [
+      `DELETE FROM agent_tasks WHERE clinic_id = $1`,
       `DELETE FROM payer_calls WHERE clinic_id = $1`,
       `DELETE FROM payer_call_queue WHERE clinic_id = $1`,
       `DELETE FROM appeal_drafts WHERE claim_id IN (SELECT id FROM claims WHERE clinic_id = $1)`,
@@ -184,66 +185,220 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
     const q = async (sql, params) => (await query(sql, params)).rows;
 
-    const recovered = await q(
-      `SELECT COALESCE(SUM(paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial')
-         AND updated_at >= $2`,
-      [cid, monthStart]
-    );
-    const openAr = await q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}`,
-      [cid]
-    );
     // Draft / ready claims are NOT open AR (no payer owes anything until
     // the claim goes out) — but their money must still be visible, so
     // the dashboard reports it separately. Total billed = recovered +
     // open AR + draft balance; nothing disappears.
-    const draft = await q(
-      `SELECT COALESCE(SUM(billed_amount - paid_amount), 0) AS total, count(*)::int AS n
-         FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')`,
-      [cid]
-    );
-    const openDenials = await q(
-      "SELECT count(*)::int AS n FROM denials WHERE clinic_id = $1 AND status = 'open'",
-      [cid]
-    );
-    const expiring = await q(
-      `SELECT count(*)::int AS n FROM authorizations
-        WHERE clinic_id = $1 AND status IN ('active', 'expiring')
-        AND end_date <= $2`,
-      [cid, new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)]
-    );
-    const counts = await q(
+    // Pass 13.4 — ONE aggregate query, not six sequential awaits.
+    // The dashboard used to await recovered, open AR, drafts, open
+    // denials, expiring auths and the counts one after another: six
+    // sequential Vercel→Supabase round-trips through the pool of 1
+    // before the sections even started. They are all single-row
+    // aggregates over this clinic only, so they are one SELECT with
+    // scalar subselects now (the same pattern as the counts query).
+    const [agg] = await q(
       `SELECT
+         (SELECT COALESCE(SUM(paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('paid', 'partial') AND updated_at >= $2) AS recovered_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND ${OPEN_AR_SQL}) AS open_ar_n,
+         (SELECT COALESCE(SUM(billed_amount - paid_amount), 0) FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_total,
+         (SELECT count(*)::int FROM claims WHERE clinic_id = $1 AND status IN ('draft', 'ready')) AS draft_n,
+         (SELECT count(*)::int FROM denials WHERE clinic_id = $1 AND status = 'open') AS open_denials,
+         (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1 AND status IN ('active', 'expiring') AND end_date <= $3) AS expiring_n,
          (SELECT count(*)::int FROM claims WHERE clinic_id = $1) AS claims,
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND status = 'active') AS patients,
          (SELECT count(*)::int FROM sessions WHERE clinic_id = $1 AND status = 'completed') AS sessions,
          (SELECT count(*)::int FROM authorizations WHERE clinic_id = $1) AS auths,
          (SELECT count(*)::int FROM patients WHERE clinic_id = $1 AND is_demo = TRUE) AS sample_patients`,
-      [cid]
+      [cid, monthStart, new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)]
     );
-    res.json({
-      ok: true,
-      dashboard: {
-        recoveredThisMonth: toMoney(recovered[0].total),
-        paidClaimsThisMonth: recovered[0].n,
-        openAr: toMoney(openAr[0].total),
-        openArClaims: openAr[0].n,
-        draftBalance: toMoney(draft[0].total),
-        draftClaims: draft[0].n,
-        openDenials: openDenials[0].n,
-        authsExpiring30d: expiring[0].n,
-        totalClaims: Number(counts[0].claims),
-        activePatients: Number(counts[0].patients),
-        completedSessions: Number(counts[0].sessions),
-        totalAuths: Number(counts[0].auths),
-        // Number() guards the counts: pg-mem returns multi-subquery
-        // counts as [n] arrays in tests; real Postgres returns plain
-        // ints. Either way the API answers with a number.
-        hasSampleData: Number(counts[0].sample_patients) > 0,
-      },
-    });
+    const recovered = [{ total: agg.recovered_total, n: agg.recovered_n }];
+    const openAr = [{ total: agg.open_ar_total, n: agg.open_ar_n }];
+    const draft = [{ total: agg.draft_total, n: agg.draft_n }];
+    const openDenials = [{ n: agg.open_denials }];
+    const expiring = [{ n: agg.expiring_n }];
+    const counts = [{
+      claims: agg.claims,
+      patients: agg.patients,
+      sessions: agg.sessions,
+      auths: agg.auths,
+      sample_patients: agg.sample_patients,
+    }];
+    const dashboard = {
+      recoveredThisMonth: toMoney(recovered[0].total),
+      paidClaimsThisMonth: Number(recovered[0].n),
+      openAr: toMoney(openAr[0].total),
+      openArClaims: Number(openAr[0].n),
+      draftBalance: toMoney(draft[0].total),
+      draftClaims: Number(draft[0].n),
+      openDenials: Number(openDenials[0].n),
+      authsExpiring30d: Number(expiring[0].n),
+      totalClaims: Number(counts[0].claims),
+      activePatients: Number(counts[0].patients),
+      completedSessions: Number(counts[0].sessions),
+      totalAuths: Number(counts[0].auths),
+      // Number() guards the counts: pg-mem returns subselect counts
+      // as [n] arrays in tests (the merged aggregate query is ALL
+      // subselects now); real Postgres returns plain ints. Either way
+      // the API answers with a number.
+      hasSampleData: Number(counts[0].sample_patients) > 0,
+    };
+    // Pass 13.3 — combined dashboard: the sections below used to be
+    // 5 extra parallel calls from renderDashboard (alerts +
+    // credentials/expiring + analytics/revenue + recent-activity +
+    // AR aging, added in Pass 15).
+    // Each call is a serverless invocation holding a pooler client,
+    // so they now ride along in this ONE response. Each section is
+    // computed independently with an empty fallback, so one failing
+    // section never kills the dashboard — the frontend renders
+    // without it. The old separate endpoints are untouched and keep
+    // working.
+    const safe = async (fn, fallback) => {
+      try { return await fn(); } catch (e) { console.error('[dashboard] section failed:', e.message); return fallback; }
+    };
+    const date30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const date14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+    // Pass 13.4 — the five sections run concurrently (Promise.all),
+    // not one after another: with the pool at 1 they still serialise
+    // server-side, but issuing them together means no section waits
+    // on another section's JS work, and the alerts section's two
+    // reads run together too. Total dashboard queries: 1 aggregate
+    // + 2 alerts + 1 credentials + 1 revenue + 1 activity + 1 aging = 7.
+    const [alerts, credentialsExpiring, revenue, activity, aging] = await Promise.all([
+      safe(async () => {
+      const [auths, denials] = await Promise.all([
+        query(
+          `SELECT a.*, p.initials AS patient_initials FROM authorizations a
+            JOIN patients p ON p.id = a.patient_id
+           WHERE a.clinic_id = $1 AND a.status IN ('active', 'expiring')
+             AND a.end_date <= $2
+           ORDER BY a.end_date ASC`,
+          [cid, date30]
+        ),
+        query(
+          `SELECT d.*, c.date_of_service FROM denials d
+            JOIN claims c ON c.id = d.claim_id
+           WHERE d.clinic_id = $1 AND d.status = 'open'
+             AND d.appeal_deadline <= $2
+           ORDER BY d.appeal_deadline ASC`,
+          [cid, date14]
+        ),
+      ]);
+      return {
+        authExpiries: auths.rows.map((a) => cleanRow({
+          ...a,
+          days_left: daysUntil(a.end_date),
+          units_remaining: (a.total_units || 0) - (a.units_used || 0),
+        }, [], ['start_date', 'end_date'])),
+        appealDeadlines: denials.rows.map((d) => cleanRow({
+          ...d, days_left: daysUntil(d.appeal_deadline),
+        }, [], ['appeal_deadline', 'date_of_service'])),
+      };
+    }, { authExpiries: [], appealDeadlines: [] }),
+    safe(async () => {
+      // Same bands as GET /credentials/expiring (credentialing.js):
+      // status is computed from expiry_date, never stored.
+      const { rows } = await query(
+        'SELECT * FROM providers WHERE clinic_id = $1 ORDER BY expiry_date ASC, id ASC',
+        [cid]
+      );
+      const all = rows.map((p) => {
+        const daysLeft = daysUntil(p.expiry_date);
+        return { ...cleanRow(p, [], ['expiry_date']), days_left: daysLeft, status: daysLeft < 0 ? 'lapsed' : daysLeft <= 90 ? 'expiring' : 'valid' };
+      });
+      const bands = {
+        lapsed: all.filter((p) => p.status === 'lapsed'),
+        within_30: all.filter((p) => p.days_left >= 0 && p.days_left <= 30),
+        within_60: all.filter((p) => p.days_left >= 0 && p.days_left <= 60),
+        within_90: all.filter((p) => p.days_left >= 0 && p.days_left <= 90),
+      };
+      return {
+        summary: {
+          lapsed: bands.lapsed.length,
+          within_30: bands.within_30.length,
+          within_60: bands.within_60.length,
+          within_90: bands.within_90.length,
+          total: all.length,
+        },
+        bands,
+      };
+    }, { summary: { lapsed: 0, within_30: 0, within_60: 0, within_90: 0, total: 0 }, bands: { lapsed: [], within_30: [], within_60: [], within_90: [] } }),
+    safe(async () => {
+      // Same shape as GET /analytics/revenue: recovered revenue by
+      // month, last 6 calendar months including this one (UTC), paid +
+      // partial claims only, months with no payments are 0.
+      const { rows } = await query(
+        `SELECT updated_at, paid_amount FROM claims
+          WHERE clinic_id = $1 AND status IN ('paid', 'partial')`,
+        [cid]
+      );
+      const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const months = [];
+      for (let i = 5; i >= 0; i -= 1) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        months.push({ month: key, label: MONTH_LABELS[d.getUTCMonth()], total: 0 });
+      }
+      const byMonth = new Map(months.map((m) => [m.month, m]));
+      for (const r of rows) {
+        const d = new Date(r.updated_at);
+        if (Number.isNaN(d.getTime())) continue;
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        const bucket = byMonth.get(key);
+        if (bucket) bucket.total += Number(r.paid_amount) || 0;
+      }
+      for (const m of months) m.total = Math.round(m.total * 100) / 100;
+      return { months, total: Math.round(months.reduce((sum, m) => sum + m.total, 0) * 100) / 100 };
+    }, { months: [], total: 0 }),
+    safe(async () => {
+      // Same rows + text as GET /:clinicId/recent-activity below.
+      const { rows } = await query(
+        `SELECT id, action, entity, entity_id, detail, created_at FROM audit_log
+          WHERE clinic_id = $1
+          ORDER BY created_at DESC, id DESC LIMIT 5`,
+        [cid]
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        text: activityText(r),
+        at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+      }));
+    }, []),
+    safe(async () => {
+      // Pass 15 — AR aging buckets for the dashboard chart: the SAME
+      // query + bucket logic as GET /:clinicId/ar above (same
+      // OPEN_AR_SQL, same age buckets from date_of_service, same
+      // balance = billed_amount - paid_amount), so the chart and the
+      // AR screen always agree. Future dates of service count as
+      // 0 days old. Shape: { buckets, total }.
+      const { rows } = await query(
+        `SELECT c.*, p.initials AS patient_initials
+           FROM claims c JOIN patients p ON p.id = c.patient_id
+          WHERE c.clinic_id = $1 AND c.${OPEN_AR_SQL}
+          ORDER BY c.date_of_service ASC`,
+        [cid]
+      );
+      const buckets = { '0-30': { count: 0, balance: 0 }, '31-60': { count: 0, balance: 0 }, '61-90': { count: 0, balance: 0 }, '90+': { count: 0, balance: 0 } };
+      const today = new Date();
+      today.setUTCHours(0, 0, 0, 0);
+      for (const r of rows) {
+        const balance = toMoney(r.billed_amount) - toMoney(r.paid_amount);
+        const ageDays = Math.floor((today.getTime() - new Date(isoDate(r.date_of_service)).getTime()) / 86400000);
+        const bucket = ageDays <= 30 ? '0-30' : ageDays <= 60 ? '31-60' : ageDays <= 90 ? '61-90' : '90+';
+        buckets[bucket].count += 1;
+        buckets[bucket].balance += balance;
+      }
+      for (const b of Object.values(buckets)) b.balance = Math.round(b.balance * 100) / 100;
+      const total = Math.round(Object.values(buckets).reduce((sum, b) => sum + b.balance, 0) * 100) / 100;
+      return { buckets, total };
+    }, { buckets: { '0-30': { count: 0, balance: 0 }, '31-60': { count: 0, balance: 0 }, '61-90': { count: 0, balance: 0 }, '90+': { count: 0, balance: 0 } }, total: 0 }),
+    ]);
+    // generatedAt (Pass 13.4): the server's wall-clock time for this
+    // response, so a future live re-test can tell a fresh dashboard
+    // from a stale one by comparing it with the clock — the stale
+    // first load on 3 Dec could not be dated from the payload alone.
+    res.json({ ok: true, dashboard, alerts, credentialsExpiring, revenue, activity, aging, generatedAt: new Date().toISOString() });
   } catch (err) {
     next(err);
   }
@@ -384,6 +539,123 @@ router.get('/:clinicId/audit', loadClinic, async (req, res, next) => {
       [req.clinic.id, limit]
     );
     res.json({ ok: true, audit: rows.map((r) => cleanRow(r)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Recent activity — the latest 5 audit_log rows for THIS clinic only
+ * (clinic_id = $1; the clinic_id IS NULL platform rows the audit view
+ * includes are NOT shown here), newest first, as plain human text.
+ *
+ * The text is built server-side from action + entity + entity_id only —
+ * never detail invented from nowhere. Known combos get a fixed phrase
+ * ("Claim #12 created", "Logo uploaded", "Signed in"); anything else
+ * falls back to a plain humanized "{action} {entity}" (e.g. "Update
+ * branding"). Empty -> [].
+ */
+const ACTIVITY_ENTITY_LABELS = {
+  claim: 'Claim',
+  patient: 'Patient',
+  authorization: 'Authorization',
+  session: 'Session',
+  denial: 'Denial',
+  referral: 'Referral',
+  verification: 'Verification',
+  provider: 'Provider',
+  location: 'Location',
+  fee_schedule: 'Fee schedule',
+  payer_rule: 'Payer rule',
+  payer_filing_limit: 'Filing limit',
+  branding: 'Branding',
+  clinic: 'Clinic',
+  user: 'User',
+  appeal_draft: 'Appeal draft',
+  era: 'ERA',
+  subscription: 'Subscription',
+  demo: 'Demo data',
+  agent_task: 'Agent task',
+  agent: 'Agent',
+  copay_payment: 'Copay payment',
+  vendor_credential: 'Vendor credential',
+  clinic_vendor_connection: 'Vendor connection',
+  connection: 'Connection',
+  automation_rule: 'Automation rule',
+  alert_digest: 'Alert digest',
+  ar_audit: 'AR audit',
+  push_subscription: 'Push subscription',
+  import: 'Import',
+  export: 'Export',
+};
+
+function humanizeWords(s) {
+  return String(s || '').replace(/[_-]+/g, ' ').trim();
+}
+
+function activityText(row) {
+  const action = String(row.action || '');
+  const entity = String(row.entity || '');
+  const label = ACTIVITY_ENTITY_LABELS[entity] || (humanizeWords(entity)
+    ? humanizeWords(entity).replace(/^./, (c) => c.toUpperCase())
+    : '');
+  const idSuffix = row.entity_id !== null && row.entity_id !== undefined ? ` #${row.entity_id}` : '';
+  const fixed = {
+    'logo-upload': 'Logo uploaded',
+    'logo-delete': 'Logo removed',
+    'cover-upload': 'Cover photo uploaded',
+    'cover-delete': 'Cover photo removed',
+    login: 'Signed in',
+    logout: 'Signed out',
+    signup: 'Signed up',
+    'baa-signed': 'BAA signed',
+    'password-change': 'Password changed',
+    'password-reset': 'Password reset',
+    // Zenvy Agent actions (Pass 13.2): the old fallback composed
+    // "Watch Agent" / "Brief Agent" / "Chat Agent" from the raw
+    // action + entity words — a clinic owner cannot tell what those
+    // mean. Plain words describing what actually happened instead.
+    // The watch checks the clinic for new denials, authorizations
+    // about to expire and old unpaid claims.
+    watch: 'Checked for new denials, expiring authorizations and unpaid claims',
+    brief: 'Opened the daily billing brief',
+    chat: 'Asked Zenvy Agent a question',
+  };
+  if (Object.prototype.hasOwnProperty.call(fixed, action)) return fixed[action];
+  // Pass 14.1: a theme change reads "Theme changed to Dark / Light",
+  // never the generic "Branding #<id> updated". The PATCH records
+  // the new mode in the audit detail (see src/routes/branding.js).
+  if (entity === 'branding' && action === 'update' && row.detail && typeof row.detail === 'object') {
+    const mode = row.detail.themePreset;
+    if (mode === 'dark' || mode === 'light') {
+      return `Theme changed to ${mode === 'dark' ? 'Dark' : 'Light'}`;
+    }
+  }
+  const verbs = { create: 'created', update: 'updated', delete: 'deleted', submit: 'submitted' };
+  if (Object.prototype.hasOwnProperty.call(verbs, action) && label) {
+    return `${label}${idSuffix} ${verbs[action]}`;
+  }
+  // Fallback: plain humanized "{action} {entity}" — nothing invented.
+  const actionWords = humanizeWords(action).replace(/^./, (c) => c.toUpperCase());
+  return [actionWords, label].filter(Boolean).join(' ');
+}
+
+router.get('/:clinicId/recent-activity', loadClinic, async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT id, action, entity, entity_id, detail, created_at FROM audit_log
+        WHERE clinic_id = $1
+        ORDER BY created_at DESC, id DESC LIMIT 5`,
+      [req.clinic.id]
+    );
+    res.json({
+      ok: true,
+      activity: rows.map((r) => ({
+        id: r.id,
+        text: activityText(r),
+        at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+      })),
+    });
   } catch (err) {
     next(err);
   }

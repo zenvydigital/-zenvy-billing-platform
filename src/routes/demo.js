@@ -30,6 +30,94 @@ const { loadClinicSampleData } = require('../sample-data');
 const router = express.Router();
 router.use(requireAuth, requireOwner);
 
+/* ------------------------------------------------------------------ */
+/* Agent-task cleanup (Pass 13.3, issue 4).                           */
+/*                                                                     */
+/* The 2 Dec demo wipe deleted appeal_drafts + denials + claims but   */
+/* left agent_tasks behind, so a Done task ("Appeal the oldest open   */
+/* denial", 3 of 3 steps, result referencing draft #1) survived while */
+/* its draft was gone — the task list showed a stale Done and Appeals */
+/* correctly showed "No appeal drafts yet". Demo remove must delete   */
+/* the tasks tied to the demo data it deletes, and nothing else.      */
+/*                                                                     */
+/* A task is tied to the deleted demo data when any id it references  */
+/* — draftId / denialId / claimId (or claimIds) in its stored input,  */
+/* its result, or any step detail — falls in the deleted sets. Ids    */
+/* are matched PER KEY (draft ids, denial ids and claim ids live in   */
+/* different tables and can collide numerically, so the three sets    */
+/* are never merged). Only tasks in the clinic being cleaned are      */
+/* ever considered, so an unrelated clinic's tasks can never match.   */
+/* Steps are deleted explicitly (the FK cascades on real Postgres,    */
+/* but the explicit delete keeps the remove working the same way in   */
+/* the pg-mem harness, which does not enforce cascades).              */
+/* ------------------------------------------------------------------ */
+
+/** Collect every id a stored JSON value references, split by key. */
+function collectTaskRefs(value, out) {
+  if (value === null || value === undefined) return;
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try { parsed = JSON.parse(parsed); } catch { return; }
+  }
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) collectTaskRefs(item, out);
+    return;
+  }
+  if (typeof parsed !== 'object') return;
+  for (const [key, val] of Object.entries(parsed)) {
+    if (key === 'draftId' && Number.isInteger(val)) out.draftIds.add(val);
+    else if (key === 'denialId' && Number.isInteger(val)) out.denialIds.add(val);
+    else if (key === 'claimId' && Number.isInteger(val)) out.claimIds.add(val);
+    else if (key === 'claimIds' && Array.isArray(val)) {
+      for (const id of val) if (Number.isInteger(id)) out.claimIds.add(id);
+    } else {
+      collectTaskRefs(val, out);
+    }
+  }
+}
+
+/**
+ * Delete the agent tasks (and their steps) in this clinic whose
+ * stored input / result / step details reference any of the deleted
+ * demo ids. Returns the number of tasks deleted. `q` is the
+ * transaction-bound query function of the surrounding remove.
+ */
+async function deleteTasksForDemoData(q, clinicId, deleted) {
+  const { rows } = await q(
+    `SELECT t.id, t.input, t.result, s.detail AS step_detail
+       FROM agent_tasks t LEFT JOIN agent_task_steps s ON s.task_id = t.id
+      WHERE t.clinic_id = $1`,
+    [clinicId]
+  );
+  const byTask = new Map();
+  for (const row of rows) {
+    if (!byTask.has(row.id)) byTask.set(row.id, []);
+    byTask.get(row.id).push(row);
+  }
+  let removed = 0;
+  for (const [taskId, taskRows] of byTask) {
+    const refs = { draftIds: new Set(), denialIds: new Set(), claimIds: new Set() };
+    for (const row of taskRows) {
+      collectTaskRefs(row.input, refs);
+      collectTaskRefs(row.result, refs);
+      collectTaskRefs(row.step_detail, refs);
+    }
+    const tied = [...refs.draftIds].some((id) => deleted.draftIds.has(id))
+      || [...refs.denialIds].some((id) => deleted.denialIds.has(id))
+      || [...refs.claimIds].some((id) => deleted.claimIds.has(id));
+    if (!tied) continue;
+    await q('DELETE FROM agent_task_steps WHERE task_id = $1', [taskId]);
+    await q('DELETE FROM agent_tasks WHERE id = $1', [taskId]);
+    removed += 1;
+  }
+  return removed;
+}
+
+/** Read the ids of the demo rows a remove is about to delete (read first — the deletes below erase them). */
+async function idsOf(q, sql, params) {
+  return new Set((await q(sql, params)).rows.map((r) => r.id));
+}
+
 router.post('/load', async (req, res, next) => {
   try {
     if (req.user.clinic_id !== null) {
@@ -93,6 +181,24 @@ router.post('/remove', async (req, res, next) => {
       const q = (t, p) => client.query(t, p);
       for (const demo of demos.rows) {
         const cid = demo.id;
+        // Agent tasks tied to this demo data go first (Pass 13.3,
+        // issue 4): a Done appeal task whose draft is deleted below
+        // must not survive as a stale Done. The ids are read before
+        // the deletes erase them.
+        const deleted = {
+          draftIds: await idsOf(q, 'SELECT id FROM appeal_drafts WHERE claim_id IN (SELECT id FROM claims WHERE clinic_id = $1)', [cid]),
+          denialIds: await idsOf(q, 'SELECT id FROM denials WHERE clinic_id = $1', [cid]),
+          claimIds: await idsOf(q, 'SELECT id FROM claims WHERE clinic_id = $1', [cid]),
+        };
+        await deleteTasksForDemoData(q, cid, deleted);
+        // The demo clinic row itself is deleted below, and
+        // agent_tasks.clinic_id is ON DELETE RESTRICT — so any task
+        // still left in this clinic (e.g. a weekly report with no
+        // demo references) must go too. Every task in a deleted demo
+        // clinic is demo data by definition; tasks in other clinics
+        // are never touched here.
+        await q('DELETE FROM agent_task_steps WHERE task_id IN (SELECT id FROM agent_tasks WHERE clinic_id = $1)', [cid]);
+        await q('DELETE FROM agent_tasks WHERE clinic_id = $1', [cid]);
         await q('DELETE FROM payer_calls WHERE clinic_id = $1', [cid]);
         await q('DELETE FROM payer_call_queue WHERE clinic_id = $1', [cid]);
         await q('DELETE FROM appeal_drafts WHERE claim_id IN (SELECT id FROM claims WHERE clinic_id = $1)', [cid]);
@@ -182,7 +288,7 @@ clinicDemo.post('/remove', async (req, res, next) => {
     const cid = req.clinic.id;
     const pool = getPool();
     const client = await pool.connect();
-    let removed = { patients: 0, claims: 0 };
+    let removed = { patients: 0, claims: 0, tasks: 0 };
     try {
       await client.query('BEGIN');
       const q = (t, p) => client.query(t, p);
@@ -192,6 +298,19 @@ clinicDemo.post('/remove', async (req, res, next) => {
       // real ERA lines have no delete path anywhere in the app.
       const demoPatients = `(SELECT id FROM patients WHERE clinic_id = $1 AND is_demo = TRUE)`;
       const demoClaims = `(SELECT id FROM claims WHERE clinic_id = $1 AND is_demo = TRUE)`;
+      // Agent tasks tied to the demo data go first (Pass 13.3,
+      // issue 4) — same stale-Done trap as the platform remove. The
+      // id sets below mirror the delete predicates that follow, so
+      // only tasks referencing rows this remove actually deletes
+      // are removed; an unrelated task in this clinic survives.
+      const deleted = {
+        draftIds: await idsOf(q, `SELECT id FROM appeal_drafts WHERE claim_id IN ${demoClaims}`, [cid]),
+        denialIds: await idsOf(q, `SELECT id FROM denials WHERE clinic_id = $1 AND claim_id IN ${demoClaims}`, [cid]),
+        claimIds: await idsOf(q,
+          `SELECT id FROM claims WHERE clinic_id = $1 AND (is_demo = TRUE OR session_id IN (SELECT id FROM sessions WHERE clinic_id = $1 AND patient_id IN ${demoPatients}))`,
+          [cid]),
+      };
+      removed.tasks = await deleteTasksForDemoData(q, cid, deleted);
       await q(`DELETE FROM era_lines WHERE clinic_id = $1 AND is_demo = TRUE`, [cid]);
       await q(`DELETE FROM payer_calls WHERE clinic_id = $1 AND claim_id IN ${demoClaims}`, [cid]);
       await q(`DELETE FROM appeal_drafts WHERE claim_id IN ${demoClaims}`, [cid]);

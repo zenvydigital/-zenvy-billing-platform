@@ -3,12 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b1f3a">
+<meta name="theme-color" content="#ffffff">
 <title>Zenvy Digitals — Billing Platform</title>
 <link rel="icon" href="/logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<!-- Roboto (Pass 14 Google font) — the CSS font stack falls back to
+     system fonts, so the page renders fine with no network. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div id="bootSplash"><img src="/logo.png" alt="Zenvy Digitals"><p>Loading Zenvy…</p></div>
 <div id="authView"></div>
 <div id="appView" class="hidden">
   <aside class="sidebar">
@@ -20,6 +25,7 @@
       </span>
     </div>
     <nav class="tabs" id="tabs" aria-label="Sections"></nav>
+    <button id="sideUserChip" class="side-user-chip hidden" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"></button>
   </aside>
   <div class="content">
     <header class="topbar">
@@ -27,14 +33,14 @@
         <select id="clinicSelect" class="clinicpick" aria-label="Clinic"></select>
       </div>
       <div class="spacer"></div>
-      <div id="whoBox" class="who hidden"></div>
-      <button id="logoutBtn" class="btn ghost small hidden">Sign out</button>
+      <button id="whoBox" class="who hidden" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account"></button>
     </header>
     <main>
       <div class="wrap">
         <div class="card" id="simBanner">
           <span class="pill sim">Simulation mode</span>
           <span class="muted"> — Clearinghouse submits and vendor connections run on the built-in simulator until the real vendor accounts and approvals are in place. Nothing here talks to a real payer yet.</span>
+          <span class="sim-short">Simulation mode — vendor connections run on the simulator, not real payers yet.</span>
         </div>
         <div id="tabContent">
           <div class="card skeleton" aria-busy="true">
@@ -48,9 +54,43 @@
     <footer>© Zenvy Digitals — ABA Billing, Handled Properly. · Questions? billing@zenvydigitals.online · <a href="/terms.html">Terms</a> · <a href="/privacy.html">Privacy</a> · <a href="/refund.html">Refund Policy</a></footer>
   </div>
 </div>
+<div id="userMenu" class="user-menu hidden" role="menu" aria-label="Account menu">
+  <!-- Pass 14.4: the top bar shows only the avatar, so the opened
+       menu carries the signed-in account (avatar + name + email) here,
+       filled by renderUserMenuHead() every time it opens. -->
+  <div id="userMenuHead" class="user-menu-head"></div>
+  <button type="button" role="menuitem" data-action="goto-profile">Edit profile</button>
+  <button type="button" role="menuitem" data-action="goto-settings">Settings</button>
+  <div class="menu-sep" aria-hidden="true"></div>
+  <button type="button" role="menuitem" data-action="user-sign-out">Sign out</button>
+</div>
+<button id="agentFab" class="agent-fab hidden" type="button" aria-label="Ask Zenvy Agent" aria-expanded="false" title="Ask Zenvy Agent"><img src="/agent-avatar.png" alt="" width="44" height="44"></button>
+<div id="agentFloat" class="agent-float hidden" role="dialog" aria-label="Zenvy Agent">
+  <div class="agent-float-head">
+    <img class="agent-avatar" src="/agent-avatar.png" width="36" height="36" alt="Zenvy Agent">
+    <div style="flex:1;min-width:0">
+      <strong>Zenvy Agent</strong>
+      <span class="muted" id="agentFloatMode" style="display:block;font-size:12px">Data-grounded</span>
+    </div>
+    <button class="btn ghost small" id="agentFloatClose" type="button" aria-label="Close agent panel">✕</button>
+  </div>
+  <div class="muted" id="agentFloatTask" style="font-size:13px;padding:0 14px"></div>
+  <div id="agentFloatLog" class="agent-float-log"></div>
+  <div class="agent-chips" id="agentFloatChips" style="padding:0 14px 8px"></div>
+  <div class="agent-float-input">
+    <input id="agentFloatInput" type="text" placeholder="Ask Zenvy Agent…" autocomplete="off" aria-label="Ask Zenvy Agent">
+    <button class="btn ghost small hidden" id="agentFloatMic" type="button" title="Speak your question" aria-label="Speak your question">🎙️</button>
+    <button class="btn small" id="agentFloatSend" type="button">Send</button>
+  </div>
+  <div style="padding:0 14px 12px">
+    <button class="btn ghost small hidden" id="agentFloatReadAloud" type="button" title="Read answers aloud">🔇 Read aloud: off</button>
+  </div>
+  <p class="muted hidden" id="agentFloatVoiceNote" style="padding:0 14px 12px;margin:-6px 0 0"></p>
+</div>
 <div id="toast"></div>
 <script src="/app.js"></script>
 <script src="/agent.js"></script>
+<script src="/pwa.js"></script>
 <script src="/screens/credentialing.js"></script>
 <script src="/screens/analytics.js"></script>
 <script src="/screens/era-auto.js"></script>
@@ -59,5 +99,7 @@
 <script src="/screens/locations.js"></script>
 <script src="/screens/branding.js"></script>
 <script src="/screens/self-service-integrations.js"></script>
+<script src="/screens/aging.js"></script>
+<script src="/screens/timesheet.js"></script>
 </body>
 </html>

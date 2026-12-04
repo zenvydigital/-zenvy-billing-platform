@@ -64,12 +64,44 @@ const app = express();
 // nosniff, Referrer-Policy) — first, before any route.
 app.use(securityHeaders);
 
+// Pass 13.4 (stale first load, 3 Dec): API responses must NEVER be
+// cached anywhere — not by the browser, not by the Vercel edge, not
+// by any proxy. Until this pass, GET /api/* responses carried NO
+// Cache-Control header at all (Express only sets an ETag), so any
+// intermediary was free to serve a stored copy — and the first
+// dashboard load of the 3 Dec re-test showed another moment's
+// figures ($14,200 open AR, 24 claims, 8 drafts) that never
+// reappeared. The service worker is already network-only for /api/*
+// (public/sw.js), and the client fetch below sends cache: 'no-store'
+// too; this header is the server-side leg, so a stale copy cannot
+// come from the CDN or a proxy even if the client or SW is bypassed.
+// Static app code gets its no-cache from express.static below (and
+// from vercel.json headers on Vercel, where static is served before
+// this app runs).
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
 // Paddle webhook first, with a RAW body parser — the signature is verified
 // against the exact request bytes, so the JSON parser must not run first.
 app.use('/api/paddle/webhook', express.raw({ type: 'application/json', limit: '2mb' }), require('./routes/paddle-webhook'));
 
 app.use(express.json({ limit: '2mb' }));
-app.use(express.static(path.join(__dirname, '..', 'public')));
+// Pass 13.3 (defense in depth for long-lived hosts): app code must
+// never be served stale from an HTTP cache. The service worker is
+// network-first for these files too; this header is the second line
+// of defence. (Vercel serves static via its own CDN, so this mainly
+// bites on self-hosted / Docker deploys.)
+app.use(express.static(path.join(__dirname, '..', 'public'), {
+  setHeaders(res, filePath) {
+    const base = path.basename(filePath);
+    if (filePath.endsWith('.html') || base === 'app.js' || base === 'agent.js'
+      || base === 'pwa.js' || base === 'sw.js' || base === 'style.css') {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
 
 app.get('/health', async (req, res) => {
   const db = await ping();
@@ -101,11 +133,19 @@ app.use('/api/clinics', require('./routes/clinics'));
 app.use('/api/clinics/:clinicId/subscription', require('./routes/subscriptions'));
 app.use('/api/clinics/:clinicId', require('./routes/patients'));
 app.use('/api/clinics/:clinicId', require('./routes/billing'));
+app.use('/api/clinics/:clinicId', require('./routes/timesheet')); // Pass 15: Timesheet Converter
 app.use('/api/clinics/:clinicId', require('./routes/era'));
 app.use('/api/clinics/:clinicId', require('./routes/csv'));
 app.use('/api/clinics/:clinicId', require('./routes/alerts'));
 app.use('/api/clinics/:clinicId', require('./routes/appeals'));
 app.use('/api/clinics/:clinicId/agent', require('./routes/agent'));
+app.use('/api/clinics/:clinicId', require('./routes/fee-schedules'));
+app.use('/api/clinics/:clinicId', require('./routes/underpayments'));
+app.use('/api/clinics/:clinicId/ar-audit', require('./routes/ar-audit'));
+app.use('/api/public/ar-audit', require('./routes/ar-audit').publicRouter);
+app.use('/api/clinics/:clinicId', require('./routes/payer-rules'));
+app.use('/api/clinics/:clinicId', require('./routes/timely-filing'));
+app.use('/api/clinics/:clinicId/push', require('./routes/push'));
 app.use('/api/clinics/:clinicId', require('./routes/integrations').clinic);
 // Pass 7 — advanced features (credentialing, analytics, locations,
 // copay, batch eligibility, branding, self-service vendor connections).

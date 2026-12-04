@@ -5,7 +5,7 @@
  * Paddle webhook when a transaction.completed event resolves to a clinic.
  *
  * Pass 9: built on the shared branded layout (src/email-layout.js) —
- * navy Zenvy header with the logo, gold rule, clean white body, footer
+ * Google-style white header with the logo, clean white body, footer
  * with billing@zenvydigitals.online and zenvydigitals.online — plus a
  * plain-text fallback carrying the same facts (amount, period, next
  * billing date). renderPaymentEmail() returns { subject, html, text }
@@ -27,7 +27,7 @@ const { sendEmail } = require('./resend');
 const { brandingFor, poweredByLine } = require('./branding');
 const { isoDate, toMoney } = require('./util');
 const {
-  LOGO_URL, SUPPORT_EMAIL, esc, emailLayout, textFooter,
+  LOGO_URL, SUPPORT_EMAIL, BLUE, esc, emailLayout, textFooter,
 } = require('./email-layout');
 
 const APP_URL = process.env.APP_BASE_URL || 'https://app.zenvydigitals.online';
@@ -53,7 +53,7 @@ function paymentBodyHtml({ clinic, amount, currency, periodStart, periodEnd, nex
 <li><strong>Billing period:</strong> ${period}</li>
 <li><strong>Next billing date:</strong> ${next}</li>
 </ul>
-<p>Your subscription continues at <strong>$500/month</strong>, month-to-month. You can manage billing — update your card or cancel at the end of the current period — from the billing portal in the app: <a href="${esc(APP_URL)}">${esc(APP_URL)}</a></p>
+<p>Your subscription continues at <strong>$500/month</strong>, month-to-month. You can manage billing — update your card or cancel at the end of the current period — from the billing portal in the app: <a href="${esc(APP_URL)}" style="color:${BLUE};">${esc(APP_URL)}</a></p>
 <p>Paddle also sends its own receipt automatically — this is the Zenvy copy for your records.</p>
 <p>Questions? Reply to this email or write to billing@zenvydigitals.online.</p>
 <p>— Zenvy Digitals · ABA Billing, Handled Properly</p>`;

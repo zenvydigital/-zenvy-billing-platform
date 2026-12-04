@@ -18,7 +18,7 @@
  *   (c) Verification / password-reset code email (Pass 8.1 + 8.2).
  *
  * Pass 9: every email is built on the shared branded layout
- * (src/email-layout.js) — navy Zenvy header with the logo, gold rule,
+ * (src/email-layout.js) — Google-style white header with the logo,
  * clean white body, footer with billing@zenvydigitals.online and
  * zenvydigitals.online — and carries a plain-text fallback with the
  * same facts (code, dates, links). The render functions
@@ -195,38 +195,58 @@ async function sendTrialEmails({ clinic, user, sampleDataLoaded }) {
  * Returns { subject, html, text }. The 6-digit code is shown large and
  * clear, expires in 30 minutes, and the email says to ignore it if it
  * was not requested. Purpose 'password_reset' gets its own subject
- * and wording. Subjects unchanged from Pass 8. Pass 10 adds the gold
+ * and wording. Subjects unchanged from Pass 8. Pass 10 adds the
  * call-to-action button ("Verify my account" / "Reset my password")
- * that opens the app — the code stays the only 6-digit run in the HTML.
+ * that opens the app — Pass 14.5 makes it Google blue; the code
+ * stays the only 6-digit run in the HTML.
+ *
+ * Pass 14.6 (Gmail code-card detection — the "Copy code" button is
+ * Gmail's own "Code Requested" card, it cannot be forced from the
+ * email, so the email is built for maximum detection): the code line
+ * is the FIRST thing in the body, right after "Hello," — no
+ * explanatory sentence before it — and it uses the canonical phrase
+ * "Your verification code is <code>" for BOTH purposes (the same
+ * wording Google's own verification emails use; the reset context
+ * is carried by the subject, the title and the sentence that
+ * follows). The visible heading is omitted (hideTitle) so nothing
+ * pushes the code down, and the code box is labelled "YOUR
+ * VERIFICATION CODE". The code still appears twice (plain line +
+ * box), both runs the same value: the plain line is the extraction
+ * anchor Gmail reads, the box is the visual prominence (Pass 10
+ * reasoning — no evidence the duplication itself confuses Gmail).
+ * The plain-text fallback mirrors the same order: greeting, code
+ * line, explanation. Whether Gmail's card appears can ONLY be
+ * confirmed by opening the live email in Gmail.
  */
 function renderCodeEmail({ code, purpose }) {
   const isReset = purpose === 'password_reset';
   const subject = isReset ? 'Your Zenvy password reset code' : 'Your Zenvy verification code';
   const line = isReset
-    ? 'You asked to reset the password for your Zenvy Billing Platform account. Enter this 6-digit code to set a new password:'
-    : 'To finish creating your Zenvy Billing Platform account, enter this 6-digit code:';
+    ? 'You asked to reset the password for your Zenvy Billing Platform account. Enter this verification code to set a new password:'
+    : 'To finish creating your Zenvy Billing Platform account, enter this verification code:';
   const reason = isReset
     ? 'You received this email because someone asked to reset the password for a Zenvy Billing Platform account with this email address.'
     : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
-  // Meta/Google style (Pass 10): labelled code box + gold button that
+  // Meta/Google style (Pass 10): labelled code box + blue button that
   // opens the app, where the code is entered. The button URL carries
   // no digits, so the code stays the first (and only) 6-digit run in
   // the HTML — Gmail's code card and /(\d{6})/ extraction keep working.
   const ctaLabel = isReset ? 'Reset my password' : 'Verify my account';
-  // Pass 10 fix: a plain, unstyled line with the code, early in the
-  // body, Meta-style ("Your verification code is 123456"). Gmail's
-  // "Code Requested" card is Gmail's own UI and cannot be forced from
-  // the email — it appears when Gmail detects a clean code in plain
-  // text near the top, which is what this line is for. The styled
-  // code box stays below it. The code now appears twice in the HTML
-  // (plain line + box) but it is still the ONLY 6-digit VALUE anywhere
-  // — both runs are the same code, so /(\d{6})/ extraction still finds
-  // the code first, and no other 6-digit token exists.
-  const plainCodeLine = isReset
-    ? `Your password reset code is ${esc(code)}`
-    : `Your verification code is ${esc(code)}`;
+  // Pass 10 fix, strengthened by Pass 14.6: a plain, unstyled line
+  // with the code, FIRST in the body (right after "Hello,") —
+  // "Your verification code is 123456", the exact phrase Google's
+  // own verification emails use. Gmail's "Code Requested" card is
+  // Gmail's own UI and cannot be forced from the email — it appears
+  // when Gmail detects a clean code in plain text near the top,
+  // which is what this line is for. The styled code box stays below
+  // it. The code now appears twice in the HTML (plain line + box)
+  // but it is still the ONLY 6-digit VALUE anywhere — both runs are
+  // the same code, so /(\d{6})/ extraction still finds the code
+  // first, and no other 6-digit token exists.
+  const plainCodeLine = `Your verification code is ${esc(code)}`;
   const html = emailLayout({
     title: isReset ? 'Reset your password' : 'Verify your email',
+    hideTitle: true,
     bodyHtml: `<p>Hello,</p>
 <p>${plainCodeLine}</p>
 <p>${line}</p>
@@ -241,9 +261,9 @@ ${ctaButton({ label: ctaLabel, url: APP_URL })}
 
 Hello,
 
-${line}
+Your verification code is ${code}
 
-Your code: ${code}
+${line}
 
 ${ctaLabel}: ${APP_URL}
 

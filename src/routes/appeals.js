@@ -44,6 +44,30 @@ router.post('/denials/:denialId/appeal-draft', requireWrite, async (req, res, ne
 
 router.get('/appeal-drafts', async (req, res, next) => {
   try {
+    // Pass 13.3, issue 4 — these stay INNER JOINs, deliberately. An
+    // orphan draft (denial / claim / patient gone, draft left) cannot
+    // occur, checked against every delete path in the app:
+    //   - appeal_drafts.denial_id and .claim_id are REFERENCES ...
+    //     ON DELETE RESTRICT, and claims.patient_id is too
+    //     (db/migrations/002_billing.sql) — Postgres itself refuses
+    //     to delete a denial, claim or patient a draft points at.
+    //   - The single-row deletes check first and refuse with 409:
+    //     DELETE /claims/:id blocks while denials exist (a draft
+    //     always implies a denial), DELETE /patients/:id blocks
+    //     while claims or denials exist (src/routes/billing.js,
+    //     src/routes/patients.js).
+    //   - All three bulk deletes (platform demo remove, clinic demo
+    //     remove, clinic delete) delete appeal_drafts BEFORE
+    //     denials / claims / patients (src/routes/demo.js,
+    //     src/routes/clinics.js).
+    //   - No other DELETE FROM denials / claims / patients exists.
+    // A LEFT JOIN would not help anyway: drafts carry no clinic_id
+    // of their own, so an orphan could not be attributed to a clinic
+    // for scoping (the WHERE below keys off the claim). If a future
+    // delete path ever breaks the invariant above, the draft would
+    // disappear from this list rather than leak across clinics —
+    // the safe failure. See test/pass13-3-appeals.test.js, which
+    // pins the 409 guards and the full draft lifecycle.
     const { rows } = await query(
       `SELECT ad.*, d.denial_code, d.status AS denial_status, d.appeal_deadline,
               c.date_of_service, c.cpt_code, p.initials AS patient_initials
@@ -56,6 +80,52 @@ router.get('/appeal-drafts', async (req, res, next) => {
       [req.clinic.id]
     );
     res.json({ ok: true, drafts: rows.map((r) => cleanRow(r, [], ['appeal_deadline', 'date_of_service'])) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Combined Appeals tab read (Pass 13.4) — ONE call for the whole
+ * render. renderAppeals() used to fire GET /appeal-drafts AND GET
+ * /denials in parallel: two serverless invocations, each with its
+ * own auth + clinic load + cold start, for two single-query reads.
+ * The tab showed skeletons for 10–25s live on its second visit.
+ * This endpoint runs the SAME two SELECTs as the canonical list
+ * endpoints below / in src/routes/billing.js (GET /denials) in one
+ * invocation and returns both lists together. The old endpoints are
+ * untouched and keep working — if either list query changes, change
+ * it here too.
+ */
+router.get('/appeals', async (req, res, next) => {
+  try {
+    const [drafts, denials] = await Promise.all([
+      query(
+        `SELECT ad.*, d.denial_code, d.status AS denial_status, d.appeal_deadline,
+                c.date_of_service, c.cpt_code, p.initials AS patient_initials
+           FROM appeal_drafts ad
+           JOIN denials d ON d.id = ad.denial_id
+           JOIN claims c ON c.id = ad.claim_id
+           JOIN patients p ON p.id = c.patient_id
+          WHERE c.clinic_id = $1
+          ORDER BY ad.created_at DESC`,
+        [req.clinic.id]
+      ),
+      query(
+        `SELECT d.*, p.initials AS patient_initials, c.date_of_service, c.cpt_code, c.billed_amount
+           FROM denials d
+           JOIN patients p ON p.id = d.patient_id
+           JOIN claims c ON c.id = d.claim_id
+          WHERE d.clinic_id = $1 ORDER BY d.appeal_deadline ASC NULLS LAST`,
+        [req.clinic.id]
+      ),
+    ]);
+    res.json({
+      ok: true,
+      drafts: drafts.rows.map((r) => cleanRow(r, [], ['appeal_deadline', 'date_of_service'])),
+      denials: denials.rows.map((r) => cleanRow(r, ['billed_amount'], ['appeal_deadline', 'date_of_service'])),
+      generatedAt: new Date().toISOString(),
+    });
   } catch (err) {
     next(err);
   }

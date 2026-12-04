@@ -10,7 +10,7 @@
  * Covers: branding GET/PATCH round-trip (name required, tagline max
  * 120 chars, accent colour must be #rrggbb, merge keeps omitted
  * fields, null clears tagline/accent); logo upload accept (small valid
- * PNG + small valid JPEG) and reject (wrong type, oversize >200KB,
+ * PNG + small valid JPEG) and reject (wrong type, oversize >500KB,
  * bad magic bytes, prefix/magic mismatch, missing/empty); logo delete
  * clears it; clinic scoping (clinic B cannot read or change clinic
  * A's branding, logo included); viewer accounts are read-only;
@@ -145,8 +145,8 @@ async function main() {
   const MISMATCH_PNG = `data:image/png;base64,${Buffer.from([
     0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00,
   ]).toString('base64')}`;
-  // Valid PNG header, then padding to 200KB + 1 byte decoded — oversize.
-  const oversizeBuf = Buffer.alloc(200 * 1024 + 1);
+  // Valid PNG header, then padding to 500KB + 1 byte decoded — oversize.
+  const oversizeBuf = Buffer.alloc(500 * 1024 + 1);
   oversizeBuf[0] = 0x89; oversizeBuf[1] = 0x50; oversizeBuf[2] = 0x4e; oversizeBuf[3] = 0x47;
   const OVERSIZE_PNG = `data:image/png;base64,${oversizeBuf.toString('base64')}`;
 
@@ -244,7 +244,7 @@ async function main() {
     ['text data URL (wrong type)', { logoDataUrl: 'data:text/plain;base64,aGVsbG8=' }],
     ['PNG prefix, bad magic bytes', { logoDataUrl: BAD_MAGIC_PNG }],
     ['PNG prefix, JPEG magic bytes', { logoDataUrl: MISMATCH_PNG }],
-    ['oversize logo (>200KB decoded)', { logoDataUrl: OVERSIZE_PNG }],
+    ['oversize logo (>500KB decoded)', { logoDataUrl: OVERSIZE_PNG }],
     ['missing logoDataUrl', {}],
     ['empty logoDataUrl', { logoDataUrl: '' }],
     ['non-string logoDataUrl', { logoDataUrl: 123 }],

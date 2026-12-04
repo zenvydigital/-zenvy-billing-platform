@@ -26,6 +26,10 @@ const EXPECTED_TABLES = [
   'clinic_vendor_connections',
   // Pass 8: email verification codes.
   'email_codes',
+  // Pass 12: fee schedules, payer rules + filing limits, push subscriptions.
+  'fee_schedules', 'payer_rules', 'payer_filing_limits', 'push_subscriptions',
+  // Pass 12 (agent tasks): background task runs + steps.
+  'agent_tasks', 'agent_task_steps',
 ];
 
 async function main() {

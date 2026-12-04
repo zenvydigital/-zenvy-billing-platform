@@ -12,6 +12,10 @@
  *   4. Authorization — must be linked, active, cover the CPT and the
  *      date of service, and have enough units remaining.
  *   5. Duplicates — same clinic + patient + date of service + CPT + units.
+ *   6. Payer-specific rules (Pass 12, #43) — the clinic's own per-payer
+ *      rules (modifier-required, units-max, auth-required, cpt-allowed,
+ *      note). No payer rule is ever invented by Zenvy; a clinic with no
+ *      rules configured gets no extra checks here.
  *
  * A claim CANNOT be marked submitted until scrub passes (enforced in the
  * submit route, not just the UI). Scrub results are stored on the claim
@@ -19,6 +23,7 @@
  */
 
 const { isValidCpt, isoDate, daysUntil } = require('./util');
+const { runPayerRules } = require('./payer-rules');
 
 async function runScrub(q, clinicId, claim) {
   const errors = [];
@@ -156,6 +161,17 @@ async function runScrub(q, clinicId, claim) {
       message: `A claim already exists for this patient, date and CPT (claim #${dup.rows[0].id}).`,
     });
   }
+
+  // 6. Payer-specific rules (Pass 12, #43) — the clinic's own rules for
+  // this claim's payer. The payer lives on the patient, not the claim.
+  let payer = null;
+  if (claim.patient_id) {
+    const pat = await q('SELECT payer FROM patients WHERE id = $1', [claim.patient_id]);
+    if (pat.rows.length > 0) payer = pat.rows[0].payer;
+  }
+  const payerResult = await runPayerRules(q, clinicId, claim, payer);
+  errors.push(...payerResult.errors);
+  warnings.push(...payerResult.warnings);
 
   return { passed: errors.length === 0, errors: [...errors, ...warnings] };
 }

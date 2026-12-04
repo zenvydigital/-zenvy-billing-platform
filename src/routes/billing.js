@@ -24,6 +24,7 @@ const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = req
 const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
 const { scoreClaim } = require('../risk');
+const { build837P, validateProvider } = require('../edi837p');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -348,6 +349,99 @@ router.post('/claims', requireWrite, async (req, res, next) => {
   }
 });
 
+/**
+ * Download scrubbed/ready claims as an EDI 837P file.
+ *
+ * FILE DOWNLOAD ONLY — nothing here submits a claim anywhere. The clinic
+ * uploads the downloaded file to its clearinghouse (Office Ally /
+ * Availity) themselves. Provider identifiers (NPI, Tax ID, Taxonomy,
+ * Diagnosis) are NOT stored in the app: the clinic types their own real
+ * identifiers in the download dialog and they arrive as query params.
+ *
+ * NOTE: this route MUST stay before GET /claims/:id — Express matches
+ * :id first and would swallow /claims/837p.
+ */
+router.get('/claims/837p', async (req, res, next) => {
+  try {
+    const idsParam = String(req.query.ids || '').trim();
+    if (!idsParam) {
+      throw new ApiError(400, 'Claim ids are required — add ?ids=1,2,3 to the download link.');
+    }
+    const ids = [];
+    for (const raw of idsParam.split(',')) {
+      const n = Number(String(raw).trim());
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new ApiError(400, `Claim id "${String(raw).trim()}" is not a valid claim id.`);
+      }
+      if (!ids.includes(n)) ids.push(n);
+    }
+    if (ids.length === 0) {
+      throw new ApiError(400, 'Claim ids are required — add ?ids=1,2,3 to the download link.');
+    }
+    let provider;
+    try {
+      provider = validateProvider({
+        npi: req.query.npi, taxId: req.query.taxId,
+        taxonomy: req.query.taxonomy, diagnosis: req.query.diagnosis,
+      });
+    } catch (err) {
+      throw new ApiError(400, err.message);
+    }
+    const placeholders = ids.map((_, i) => `$${i + 1}`).join(',');
+    const { rows } = await query(
+      `SELECT c.*, p.initials AS patient_initials, p.payer AS patient_payer, p.member_id,
+              a.auth_number
+         FROM claims c
+         JOIN patients p ON p.id = c.patient_id
+         LEFT JOIN authorizations a ON a.id = c.authorization_id
+        WHERE c.id IN (${placeholders}) AND c.clinic_id = $${ids.length + 1}
+        ORDER BY c.id`,
+      [...ids, req.clinic.id]
+    );
+    const found = new Map(rows.map((r) => [r.id, r]));
+    for (const id of ids) {
+      if (!found.has(id)) {
+        throw new ApiError(400, `Claim ${id} was not found in this clinic.`);
+      }
+    }
+    for (const id of ids) {
+      const claim = found.get(id);
+      if (claim.status !== 'ready') {
+        throw new ApiError(400, `Claim ${id} is ${claim.status} — only scrubbed/ready claims can be downloaded. Run the scrubber first.`);
+      }
+    }
+    let edi;
+    try {
+      edi = build837P({
+        clinic: req.clinic,
+        provider,
+        claims: rows.map((c) => ({
+          id: c.id,
+          date_of_service: c.date_of_service,
+          cpt_code: c.cpt_code,
+          units: c.units,
+          billed_amount: c.billed_amount,
+          notes: c.notes,
+          patient_initials: c.patient_initials,
+          member_id: c.member_id,
+          payer: c.patient_payer,
+          authorization_id: c.authorization_id,
+          auth_number: c.auth_number,
+        })),
+      });
+    } catch (err) {
+      throw new ApiError(400, err.message);
+    }
+    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ids[0], action: 'edi-837p-download', detail: { claim_ids: ids, count: ids.length } });
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="zenvy-837p-${stamp}.837"`);
+    res.send(edi);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/claims/:id', async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -486,6 +580,7 @@ router.post('/claims/:id/submit', requireWrite, async (req, res, next) => {
     const payerNumber = `SIM-${String(Math.floor(100000 + Math.random() * 900000))}`;
     const updated = await query(
       `UPDATE claims SET scrub_status = 'passed', scrub_errors = $1, status = 'submitted',
+        submitted_at = now(),
         clearinghouse_batch_ref = $2, payer_claim_number = $3, updated_at = now()
         WHERE id = $4 RETURNING *`,
       [JSON.stringify(result.errors), batchRef, payerNumber, claim.id]

@@ -1,0 +1,2928 @@
+'use strict';
+/* Zenvy Billing Platform — client app. Talks to the JSON API (cookie session). */
+
+const $ = (s) => document.querySelector(s);
+const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {} };
+
+const TABS = [
+  ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
+  ['verifications', 'Eligibility'], ['batch-eligibility', 'Batch Eligibility'],
+  ['authorizations', 'Authorizations'], ['credentialing', 'Credentialing'],
+  ['sessions', 'Sessions'], ['claims', 'Claims'], ['fee-schedules', 'Fee Schedules'],
+  ['underpayments', 'Underpayments'], ['payer-rules', 'Payer Rules'], ['timely-filing', 'Timely Filing'],
+  ['denials', 'Denials'],
+  ['appeals', 'Appeals'], ['era', 'ERA / Payments'],
+  ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['ar-audit', 'AR Audit'], ['analytics', 'Analytics'],
+  ['copay', 'Copays'], ['locations', 'Locations'],
+  ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
+  ['subscribe', 'Subscribe'], ['automation', 'Automation'], ['costs', 'Costs & Model'],
+  ['integrations', 'Integrations'], ['connections', 'My Connections'], ['portal', 'Clinic Portal'],
+];
+
+/* Pass 13 — inline SVG line icons, one per nav tab (no emoji, no
+   external icon font — the app must work offline). Each icon is a
+   24x24 line drawing stroked with currentColor. */
+const ICONS = {
+  dashboard: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  agent: '<rect x="6" y="9" width="12" height="10" rx="2"/><path d="M12 9V5"/><circle cx="12" cy="4" r="1"/><circle cx="9.5" cy="13.5" r="1"/><circle cx="14.5" cy="13.5" r="1"/><path d="M9 17h6"/>',
+  patients: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 15.2c2.6.3 4.7 1.8 5.5 4.3"/>',
+  referrals: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
+  verifications: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  'batch-eligibility': '<path d="M9 3H4v18h5"/><path d="M14 3h6v18h-6"/><path d="M7 12l1.5 1.5L11 11"/><path d="M16.5 12l1.5 1.5L20.5 11"/>',
+  authorizations: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 13l2 2 4-4"/>',
+  credentialing: '<circle cx="12" cy="9" r="5"/><path d="M9 13.5L7.5 21l4.5-2.5L16.5 21 15 13.5"/><path d="M12 7l.8 1.6 1.7.2-1.3 1.2.3 1.7-1.5-.8-1.5.8.3-1.7-1.3-1.2 1.7-.2z"/>',
+  sessions: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  claims: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/>',
+  'fee-schedules': '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  underpayments: '<path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/>',
+  'payer-rules': '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  'timely-filing': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M12 14v3l2 1.5"/>',
+  denials: '<path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/>',
+  appeals: '<path d="M12 4v16M6 20h12"/><path d="M5 7h14"/><path d="M7 7l-2.5 6a3 3 0 005 0L7 7zM17 7l-2.5 6a3 3 0 005 0L17 7z"/>',
+  era: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
+  'era-auto': '<path d="M20 12a8 8 0 11-2.3-5.6"/><path d="M20 3v5h-5"/>',
+  ar: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
+  'ar-audit': '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/><path d="M8.5 11l1.8 1.8L14 9"/>',
+  analytics: '<path d="M4 4v16h16"/><path d="M8 16v-5M12 16V8M16 16v-3"/>',
+  copay: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/>',
+  locations: '<path d="M12 21s-7-5.5-7-11a7 7 0 0114 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  import: '<path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/>',
+  audit: '<path d="M8 3h8l4 4v14H8z"/><path d="M16 3v4h4"/><path d="M11 12h5M11 16h5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
+  subscribe: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/>',
+  automation: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>',
+  costs: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  integrations: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
+  connections: '<path d="M10 14a5 5 0 007.1 0l2.4-2.4a5 5 0 00-7.1-7.1L11 5.9"/><path d="M14 10a5 5 0 00-7.1 0l-2.4 2.4a5 5 0 007.1 7.1L13 14.1"/>',
+  portal: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/>',
+};
+function iconFor(key) {
+  const inner = ICONS[key];
+  if (!inner) return '';
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform' };
+
+/* ABA CPT codes (B1 fix, Pass 13.2): the Sessions, Claims, Fee
+   Schedules and Payer Rules screens all build CPT dropdowns from
+   this list — it was referenced but never defined, so those four tabs
+   crashed with "CPTS is not defined" and showed "Could not load this
+   page". Same 8 codes as ABA_CPTS in src/util.js (97151–97158). */
+const CPTS = ['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158'];
+
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function money(n) { return '$' + (Number(n) || 0).toFixed(2); }
+function toast(msg, isErr) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = isErr ? 'err' : '';
+  t.style.display = 'block';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.style.display = 'none'; }, 4200);
+}
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({ ok: false, error: 'Bad response from the server.' }));
+  if (!r.ok) {
+    // Carry the parsed body on the error: callers that need more than the
+    // message (e.g. login's needsVerification flag) read err.body.
+    const err = new Error(j.error || `Request failed (${r.status}).`);
+    err.body = j;
+    err.status = r.status;
+    throw err;
+  }
+  return j;
+}
+const get = (p) => api('GET', p);
+const post = (p, b) => api('POST', p, b || {});
+const patch = (p, b) => api('PATCH', p, b || {});
+const del = (p) => api('DELETE', p);
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', inQ = false;
+  const pushF = () => { row.push(field); field = ''; };
+  const pushR = () => { pushF(); rows.push(row); row = []; };
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"') { if (text[i + 1] === '"') { field += '"'; i += 1; } else inQ = false; }
+      else field += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ',') pushF();
+    else if (c === '\n') pushR();
+    else if (c !== '\r') field += c;
+  }
+  if (field !== '' || row.length) pushR();
+  const clean = rows.filter((r) => r.some((x) => String(x).trim() !== ''));
+  if (!clean.length) return [];
+  const headers = clean[0].map((h) => String(h).trim());
+  return clean.slice(1).map((r) => {
+    const o = {};
+    headers.forEach((h, i) => { o[h] = r[i] !== undefined ? String(r[i]).trim() : ''; });
+    return o;
+  });
+}
+
+function readFileAsText(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('Could not read that file.'));
+    fr.readAsText(file);
+  });
+}
+
+function pillFor(status) {
+  const map = {
+    eligible: 'ok', paid: 'ok', passed: 'ok', active: 'ok', matched: 'ok', posted: 'ok',
+    valid: 'ok', connected: 'ok',
+    pending: 'warn', ready: 'warn', submitted: 'warn', partial: 'warn', appealing: 'warn',
+    expiring: 'warn', not_connected: 'warn',
+    denied: 'bad', failed: 'bad', ineligible: 'bad', unmatched: 'bad', open: 'bad',
+    expired: 'bad', exhausted: 'bad', lapsed: 'bad', error: 'bad',
+    draft: '', scheduled: '', new: '',
+  };
+  return `<span class="pill ${map[status] || ''}">${esc(status)}</span>`;
+}
+
+function isOwner() { return state.user && state.user.role === 'owner'; }
+function isZenvyOwner() { return state.user && state.user.role === 'owner' && state.user.clinic_id === null; }
+/** Owns a clinic: platform owner, clinic-scoped owner, or clinic owner. */
+function isClinicOwner() { return state.user && (state.user.role === 'owner' || state.user.role === 'clinic'); }
+function canWrite() { return state.user && state.user.role !== 'viewer'; }
+
+// ------------------------------------------------------------------ auth
+
+async function boot() {
+  try {
+    // A signed-in user landing on #subscribe goes straight to the app.
+    try {
+      const me = await get('/api/auth/me');
+      // The /me contract returns { me: {...} }; older builds used
+      // { user: {...} } — accept either so a backend rollout never
+      // signs a valid session out.
+      state.user = me.user || me.me || null;
+      if (location.hash === '#subscribe' || location.hash === '#trial') history.replaceState(null, '', location.pathname);
+      return showApp();
+    } catch { /* not signed in — fall through to the public views */ }
+    if (location.hash === '#subscribe') return showSubscribe();
+    if (location.hash === '#trial') return showSubscribe('The free trial has ended — subscribe for $500/month to start.');
+    const s = await get('/api/auth/status');
+    if (!s.usersExist) return showSetup();
+    return showLogin();
+  } catch (e) {
+    hideBootSplash();
+    $('#authView').innerHTML = `<div class="card"><h2>Server not reachable</h2><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  if (state.user) return; // signed in — the app owns the screen
+  if (location.hash === '#subscribe') showSubscribe();
+  else if (location.hash === '#trial') showSubscribe('The free trial has ended — subscribe for $500/month to start.');
+  else showLogin();
+});
+
+/** Hide the branded boot splash (B6) — called by every show* screen
+ *  as soon as it starts rendering, so the splash covers only the
+ *  session check, never the app itself. */
+function hideBootSplash() {
+  const s = document.getElementById('bootSplash');
+  if (s) s.classList.add('hidden');
+}
+
+function showSetup() {
+  hideBootSplash();
+  $('#authView').innerHTML = `
+    <div class="card auth-form">
+      <span class="pill">First run</span>
+      <h2>Create the Zenvy owner account</h2>
+      <p>No accounts exist yet. Create the first owner account — this signs you in as the Zenvy platform owner.</p>
+      <form class="grid" data-form="setup">
+        <label>Your name<input name="name" required></label>
+        <label>Email<input name="email" type="email" required></label>
+        <label>Password (8+ characters)<input name="password" type="password" minlength="8" required></label>
+        <span></span><span></span><span></span>
+        <button class="btn" type="submit">Create owner account</button>
+      </form>
+    </div>`;
+}
+
+function showLogin() {
+  hideBootSplash();
+  // The floating agent button is for signed-in users only.
+  document.getElementById('agentFab').classList.add('hidden');
+  document.getElementById('agentFloat').classList.add('hidden');
+  // Logged-out screens keep the Zenvy brand: reset any clinic theme.
+  document.documentElement.dataset.theme = 'zenvy';
+  clearCustomThemeVars();
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">ABA clinics only</span>
+        <h2>Billing that pays for itself.</h2>
+        <p>Zenvy Billing Platform tracks authorizations before they expire, scrubs every claim before it goes out, and chases denials oldest-first — so the money your clinic already earned actually arrives.</p>
+        <ul class="showcase-list">
+          <li><strong>$500/month</strong> per clinic — month-to-month, cancel any time</li>
+          <li><strong>Pay first to start</strong> — subscribe and your clinic is live the moment payment is confirmed</li>
+          <li>Authorizations with 30 / 14 / 7-day expiry alerts</li>
+          <li>Automatic claim scrubbing — a failed scrub blocks the submit</li>
+          <li>Denials &amp; appeals with deadlines, AR follow-up oldest-first</li>
+        </ul>
+        <p class="muted">Built by a billing company, not a software company. Your data is yours — export it any time.</p>
+        <div class="btnrow"><a class="btn" href="#subscribe">Subscribe — $500/month</a></div>
+      </div>
+      <div class="card auth-form">
+        <h2>Sign in</h2>
+        <p>Clinic owners sign in with the account they created at signup. Staff use the email and password their clinic owner gave them.</p>
+        <form class="grid" data-form="login">
+          <label>Email<input name="email" type="email" required></label>
+          <label>Password<input name="password" type="password" required></label>
+          <span></span>
+          <button class="btn" type="submit">Sign in</button>
+        </form>
+        <p class="muted"><a href="#" data-action="goto-forgot">Forgot password?</a></p>
+        <p class="muted">No account yet? <a href="#subscribe">Subscribe — $500/month</a>, pay first to start, cancel any time.</p>
+      </div>
+    </div>`;
+}
+
+/** Public paid signup — no login required. Linked from the website's Subscribe button. */
+function showSubscribe(notice) {
+  hideBootSplash();
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Subscribe — $500/month</span>
+        <h2>Your clinic, live from the first payment.</h2>
+        <p>Your own clinic workspace, from the first minute: add patients (initials only), track authorizations, create claims, watch the scrubber catch mistakes before a payer does.</p>
+        <ul class="showcase-list">
+          <li><strong>$500/month</strong> per clinic — month-to-month, cancel any time</li>
+          <li>Load sample data with one click to see it working, then remove it</li>
+          <li>Real patient data stays blocked until your BAA is signed</li>
+          <li>Free onboarding and data-import help from the Zenvy team</li>
+        </ul>
+        <p class="muted">One account per email. Questions? billing@zenvydigitals.online</p>
+      </div>
+      <div class="card auth-form">
+        ${notice ? `<p class="err-text">${esc(notice)}</p>` : ''}
+        <h2>Subscribe — $500/month</h2>
+        <p>Your clinic is ready the moment you verify your email — we send a 6-digit code to your work email, you enter it, then you subscribe on the Subscribe page and pay through Paddle. No waiting, no sales call.</p>
+        <form class="grid" data-form="subscribe">
+          <label>Clinic name<input name="clinicName" required placeholder="e.g. Bright Steps ABA"></label>
+          <label>Your name<input name="name" required></label>
+          <label>Work email<input name="email" type="email" required></label>
+          <label>Password (8+ characters)<input name="password" type="password" minlength="8" required></label>
+          <button class="btn" type="submit">Create my account</button>
+        </form>
+        <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
+        <p class="muted">By subscribing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
+      </div>
+    </div>`;
+}
+
+/** Email verification — shown after paid signup, or after a login that
+ *  reports the account is unverified. The 6-digit code expires in 30
+ *  minutes; "resend code" issues a fresh one (max 5 per hour). */
+function showVerifyCode(email, opts) {
+  hideBootSplash();
+  const o = opts || {};
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Check your email</span>
+        <h2>Enter the 6-digit code.</h2>
+        <p>We sent a code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Enter it below to activate your account.</p>
+        <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
+      </div>
+      <div class="card auth-form">
+        <h2>Verify your email</h2>
+        ${o.emailError ? `<p class="err-text">${esc(o.emailError)}</p>` : ''}
+        ${o.codeEmailSent === false && !o.emailError ? `<p class="err-text">We could not send the code — email billing@zenvydigitals.online</p>` : ''}
+        <form class="grid" data-form="verify-code">
+          <input type="hidden" name="email" value="${esc(email)}">
+          <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <button class="btn" type="submit">Verify my account</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="resend-code" data-email="${esc(email)}">Send a new code</a></p>
+        <p class="muted">Wrong email? <a href="#subscribe">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Forgot password — step 1: the email. The server answers the same way
+ *  whether the email has an account or not (no account enumeration). */
+function showForgot() {
+  hideBootSplash();
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Reset your password</span>
+        <h2>Locked out? It happens.</h2>
+        <p>Enter your work email and we will send a 6-digit reset code. It expires in 30 minutes.</p>
+      </div>
+      <div class="card auth-form">
+        <h2>Forgot password</h2>
+        <form class="grid" data-form="forgot-password">
+          <label>Work email<input name="email" type="email" required></label>
+          <button class="btn" type="submit">Send reset code</button>
+        </form>
+        <p class="muted">Remembered it? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Forgot password — step 2: code + new password. */
+function showReset(email) {
+  hideBootSplash();
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Reset your password</span>
+        <h2>Enter the code, choose a new password.</h2>
+        <p>We sent a 6-digit code to <strong>${esc(email)}</strong>. It expires in 30 minutes. Your new password must be at least 8 characters.</p>
+        <p class="muted">Resetting signs you out everywhere else — every other device must sign in again with the new password.</p>
+      </div>
+      <div class="card auth-form">
+        <h2>Set a new password</h2>
+        <form class="grid" data-form="reset-password">
+          <input type="hidden" name="email" value="${esc(email)}">
+          <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <label>New password (8+ characters)<input name="newPassword" type="password" minlength="8" required></label>
+          <button class="btn" type="submit">Set new password</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="goto-forgot">Send it again</a></p>
+      </div>
+    </div>`;
+}
+
+/** Top-bar signed-in user: the owner's uploaded profile photo when
+ *  one is saved (state.user.avatarDataUrl), else the initial letter —
+ *  never a broken image. The clinic logo is untouched by this: the
+ *  photo belongs to the person, the logo belongs to the clinic. */
+function renderWhoBox() {
+  const box = $('#whoBox');
+  if (!box || !state.user) return;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  const avatar = state.user.avatarDataUrl
+    ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
+    : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
+  box.innerHTML = `${avatar}<span class="who-text">${esc(state.user.name)}<br>${esc(state.user.email)} · ${esc(state.user.role)}</span>`;
+}
+
+/** Sidebar-bottom user chip (Design 4): the same person as the top
+ *  bar — avatar + name — opening the same account menu. It is the
+ *  second, always-visible way to reach "My profile". */
+function renderUserChip() {
+  const chip = document.getElementById('sideUserChip');
+  if (!chip || !state.user) return;
+  const initial = (state.user.name || '?').trim().charAt(0).toUpperCase();
+  const avatar = state.user.avatarDataUrl
+    ? `<img class="who-avatar photo" src="${esc(state.user.avatarDataUrl)}" alt="">`
+    : `<span class="who-avatar" aria-hidden="true">${esc(initial)}</span>`;
+  chip.innerHTML = `${avatar}<span class="chip-text"><span class="chip-name">${esc(state.user.name)}</span><span class="chip-sub">${esc(state.user.role)}</span></span><span class="chip-caret" aria-hidden="true">▾</span>`;
+}
+
+/** Account menu (top-bar whoBox + sidebar chip share it): "Edit
+ *  profile", "Settings", "Sign out". One menu element, positioned
+ *  next to whichever trigger opened it. Closes on outside-click,
+ *  Escape, or when an item is picked. */
+function toggleUserMenu(trigger) {
+  const menu = document.getElementById('userMenu');
+  if (!menu || !trigger) return;
+  const wasOpen = !menu.classList.contains('hidden');
+  closeUserMenu();
+  if (wasOpen) return;
+  const r = trigger.getBoundingClientRect();
+  menu.style.top = '';
+  menu.style.bottom = '';
+  menu.style.left = '';
+  menu.style.right = '';
+  if (trigger.id === 'sideUserChip') {
+    // Sidebar chip: open upwards, aligned with the chip's left edge.
+    menu.style.bottom = `${Math.max(8, window.innerHeight - r.top + 8)}px`;
+    menu.style.left = `${Math.max(8, r.left)}px`;
+  } else {
+    // Top bar: open downwards, right-aligned with the whoBox.
+    menu.style.top = `${r.bottom + 8}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  }
+  menu.classList.remove('hidden');
+  for (const id of ['whoBox', 'sideUserChip']) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-expanded', 'true');
+  }
+}
+
+function closeUserMenu() {
+  const menu = document.getElementById('userMenu');
+  if (menu) menu.classList.add('hidden');
+  for (const id of ['whoBox', 'sideUserChip']) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-expanded', 'false');
+  }
+}
+
+// Outside-click / Escape closes the account menu (registered once;
+// the whoBox/chip clicks themselves are ignored here because they
+// are the triggers, not outside clicks).
+document.addEventListener('click', (e) => {
+  const menu = document.getElementById('userMenu');
+  if (!menu || menu.classList.contains('hidden')) return;
+  if (e.target.closest('#userMenu, #whoBox, #sideUserChip')) return;
+  closeUserMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeUserMenu();
+});
+
+/** Sign out (from the account menu): ends this session, clears local
+ *  state and returns to the sign-in screen. */
+async function doLogout() {
+  try { await post('/api/auth/logout', {}); } catch { /* already out — still clear local state */ }
+  state.user = null;
+  state.clinics = [];
+  state.clinicId = null;
+  closeUserMenu();
+  history.replaceState(null, '', location.pathname);
+  $('#appView').classList.add('hidden');
+  $('#whoBox').classList.add('hidden');
+  const chip = document.getElementById('sideUserChip');
+  if (chip) chip.classList.add('hidden');
+  $('#clinicPicker').classList.add('hidden');
+  showLogin();
+}
+
+async function showApp() {
+  hideBootSplash();
+  $('#authView').innerHTML = '';
+  $('#appView').classList.remove('hidden');
+  $('#whoBox').classList.remove('hidden');
+  renderWhoBox();
+  renderUserChip();
+  document.getElementById('sideUserChip').classList.remove('hidden');
+  const { clinics } = await get('/api/clinics');
+  state.clinics = clinics;
+  // The clinic switcher is only useful when the user can see more
+  // than one clinic — a single-clinic user does not need it.
+  $('#clinicPicker').classList.toggle('hidden', clinics.length <= 1);
+  const sel = $('#clinicSelect');
+  sel.innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
+  state.clinicId = state.user.clinic_id || (clinics[0] && clinics[0].id);
+  if (state.clinicId) sel.value = String(state.clinicId);
+  // A clinic that has not subscribed yet (status 'none', or a legacy
+  // trial that has ended) lands on the Subscribe tab — the billing
+  // screens are gated server-side until the $500/month subscription
+  // is active. The platform owner keeps the dashboard.
+  if (!isZenvyOwner() && state.clinicId) {
+    const sel2 = clinics.find((c) => c.id === state.clinicId);
+    if (sel2) {
+      const today = new Date().toISOString().slice(0, 10);
+      const trialLive = sel2.subscription_status === 'trial' && sel2.trial_ends_at && String(sel2.trial_ends_at).slice(0, 10) >= today;
+      if (sel2.subscription_status !== 'active' && !trialLive) state.tab = 'subscribe';
+    }
+  }
+  sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; applyBranding(); renderTab(); };
+  await applyBranding();
+  renderTabs();
+  renderTab();
+  // PWA (Pass 12 #54): refresh install/push status now that the clinic
+  // is known, and start the in-app watch polling once. Pass 13.3: both
+  // are deferred ~1.5s so they never compete with the first tab's
+  // render — boot used to fire /vapid-key + /subscriptions + /watch
+  // alongside the dashboard's own calls. They still run, just after
+  // first paint. pwa.js is a separate fragment — guard so the app
+  // still works without it.
+  setTimeout(() => {
+    if (typeof pwaRefreshStatus === 'function') {
+      pwaRefreshStatus().then(() => { if (typeof renderPwaCard === 'function') renderPwaCard(); }).catch(() => {});
+    }
+    if (typeof pwaStartWatchPolling === 'function') pwaStartWatchPolling();
+  }, 1500);
+  // Floating agent (Pass 13.2, follow-up 5): the button lives on
+  // every screen once the user is signed in; the panel shares one
+  // conversation with the Agent tab. agent.js is a separate
+  // fragment — guard so the app still works without it.
+  document.getElementById('agentFab').classList.remove('hidden');
+  if (typeof initAgentFloat === 'function') initAgentFloat();
+}
+
+/* Theme-save gate (Pass 13.3, issue 2; hardened Pass 13.4): a theme
+ * preset click PATCHes /branding, and that PATCH takes seconds on
+ * live. While it is in flight the server still reports the OLD theme,
+ * so any render that reads branding mid-save (applyBranding, or a tab
+ * render that fetches /branding such as Settings) would paint the old
+ * theme back over the optimistic new one — the theme visibly reverted.
+ * The preset handler (screens/branding.js) registers its PATCH here;
+ * applyBranding() and renderTab() both await it first, so no render
+ * can read stale branding mid-save.
+ *
+ * Pass 13.4: awaiting the save is NOT enough. An applyBranding()
+ * whose GET was SENT before the save landed (e.g. a slow branding
+ * read still in flight when the user clicks a preset) returns the
+ * pre-save theme — and, with no guard, it would repaint Purple over
+ * the Dark the save just confirmed (proven by
+ * test/pass13-4-theme.test.js, scenario "stale applyBranding").
+ * Every applyBranding() therefore takes a generation number and a
+ * superseded one discards its result instead of painting it. The
+ * preset handler also applies the PATCH response's branding directly
+ * (no re-GET) and holds the pending theme in state.branding from
+ * click time, so renders mid-save see the picked theme. Registering
+ * a theme save invalidates every branding read that started before
+ * it (trackThemeSave bumps brandingSeq): such a read's GET was sent
+ * while the server still held the old theme, so its response must
+ * never paint over the confirmed new one — even when the save's own
+ * paint came straight from the PATCH response and no newer
+ * applyBranding() exists to supersede it. */
+let themeSavePromise = null;
+let brandingSeq = 0;
+function trackThemeSave(promise) {
+  themeSavePromise = promise;
+  // A theme save is starting: every branding read already in flight
+  // was sent while the server still held the OLD theme. Invalidate
+  // them now — their responses must never paint over the new theme.
+  brandingSeq += 1;
+  const clear = () => { if (themeSavePromise === promise) themeSavePromise = null; };
+  promise.then(clear, clear);
+  return promise;
+}
+async function awaitThemeSave() {
+  if (themeSavePromise) {
+    try { await themeSavePromise; } catch { /* the save's owner reports the failure */ }
+  }
+}
+
+/** Load this clinic's branding (name, logo, tagline, accent colour,
+ *  theme) and apply the accent + theme. Cosmetic only — a failed
+ *  fetch never blocks the app. */
+async function applyBranding() {
+  // Generation guard (Pass 13.4): capture the generation at ENTRY,
+  // before awaiting the save. A read that started before a theme save
+  // must never paint after it — not even if its continuation runs
+  // after the save was registered (the seq is assigned here, so a
+  // trackThemeSave() bump in between already supersedes it).
+  const seq = ++brandingSeq;
+  // Wait out an in-flight theme save first: reading branding now
+  // would return the pre-save theme and revert the optimistic paint.
+  await awaitThemeSave();
+  if (seq !== brandingSeq) return; // superseded while waiting — never touch state or paint
+  state.branding = null;
+  if (!state.clinicId) return;
+  try {
+    const { branding } = await get(`/api/clinics/${state.clinicId}/branding`);
+    if (seq !== brandingSeq) return; // superseded — a newer branding read started; never paint stale data
+    state.branding = branding;
+    document.documentElement.style.setProperty('--clinic-accent', branding.accentColor || '#1a73e8');
+    applyTheme(branding);
+    renderSideBrand(branding);
+  } catch { /* branding is cosmetic — keep the default accent */ }
+}
+
+/** Apply a resolved theme (from GET /branding) to the page. Presets
+ *  are pure CSS ([data-theme] on <html>); the Custom theme sets the
+ *  same variables inline from the clinic's own colours. */
+const THEME_VARS = ['--side-bg', '--side-text', '--side-muted', '--side-hover-bg', '--side-active-bg', '--side-active-text', '--side-active-bar', '--side-border', '--accent', '--gold-dark', '--bg', '--surface', '--topbar-bg', '--ink', '--ink-soft', '--muted', '--line', '--line-soft', '--hover'];
+function clearCustomThemeVars() {
+  for (const v of THEME_VARS) document.documentElement.style.removeProperty(v);
+}
+function applyTheme(branding) {
+  const root = document.documentElement;
+  const t = (branding && branding.theme) || null;
+  if (!t) { root.dataset.theme = 'purple'; clearCustomThemeVars(); return; }
+  root.dataset.theme = t.preset || 'purple';
+  if (t.preset === 'custom') {
+    const map = {
+      '--side-bg': t.sidebar, '--side-text': t.sidebarText, '--side-muted': t.sidebarMuted,
+      '--side-hover-bg': t.sidebarHover, '--side-active-bg': t.sidebarActive, '--side-active-text': t.sidebarText,
+      '--side-active-bar': t.accent, '--side-border': t.sidebarBorder, '--accent': t.accent,
+      // Custom themes pick their own accent, so the contrast-tuned
+      // graphics colour (--gold-dark) is the accent itself — presets
+      // get their tuned variant from the CSS theme blocks instead.
+      '--gold-dark': t.accent,
+      '--bg': t.bg, '--surface': t.surface, '--topbar-bg': t.surface,
+      '--ink': t.ink, '--ink-soft': t.inkSoft, '--muted': t.muted, '--line': t.line, '--line-soft': t.lineSoft, '--hover': t.hover,
+    };
+    for (const [k, v] of Object.entries(map)) {
+      if (v) root.style.setProperty(k, v);
+    }
+  } else {
+    clearCustomThemeVars();
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && t.sidebar && !String(t.sidebar).startsWith('linear')) meta.setAttribute('content', t.sidebar);
+}
+
+/** Sidebar brand block: the clinic's own round logo + name when it has
+ *  one, else the Zenvy mark. The "Powered by Zenvy Digitals" footer
+ *  line stays in the page footer either way. */
+function renderSideBrand(branding) {
+  const sb = document.querySelector('.side-brand');
+  if (!sb) return;
+  if (branding && branding.hasLogo) {
+    sb.innerHTML = `<img class="logo-mark round" src="${esc(branding.logoDataUrl)}" alt="Clinic logo"><span><span class="brand">${esc(branding.name)}</span><span class="brand-sub">ABA Billing Platform</span></span>`;
+  } else {
+    sb.innerHTML = `<img class="logo-mark" src="/logo.png" alt="Zenvy Digitals logo"><span><span class="brand">ZENVY <span>DIGITALS</span></span><span class="brand-sub">ABA Billing Platform</span></span>`;
+  }
+}
+
+function visibleTabs() {
+  return TABS.filter(([k]) => {
+    if (k === 'costs') return isZenvyOwner();
+    if (k === 'subscribe') return isClinicOwner();
+    if (k === 'portal') return state.user.clinic_id !== null;
+    // Automation is platform-level: the API (src/routes/automation.js,
+    // requireZenvyOwner) refuses clinic users with 403, so the tab must
+    // not be offered to them at all. (The clinic-facing automation
+    // status view in renderAutomation is unreachable while this gate
+    // stands — the tab is the only way in.)
+    if (k === 'automation') return isZenvyOwner();
+    return true;
+  });
+}
+
+function renderTabs() {
+  $('#tabs').innerHTML = visibleTabs().map(([k, label]) =>
+    `${TAB_GROUPS[k] ? `<div class="tab-group">${TAB_GROUPS[k]}</div>` : ''}<button class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${iconFor(k)}<span>${label}</span></button>`).join('');
+}
+
+/** Render generation (B8a): tab clicks are fire-and-forget, so a
+ *  slow first render (boot's dashboard) could finish AFTER a tab
+ *  click's render and overwrite the content while the sidebar
+ *  already showed the new tab — "first click only highlighted,
+ *  never navigated". Every renderTab() takes a generation number;
+ *  after each await, a stale render discards its result instead of
+ *  writing over the newer tab's content. */
+let renderSeq = 0;
+async function renderTab() {
+  // Wait out an in-flight theme save first (see the theme-save gate
+  // above): a tab render that fetches /branding mid-save would read
+  // the pre-save theme and paint it back over the optimistic new one.
+  await awaitThemeSave();
+  const seq = ++renderSeq;
+  renderTabs();
+  const el = $('#tabContent');
+  if (!state.clinicId) {
+    // Automation and Costs & Model are platform-level (Zenvy owner) and
+    // need no clinic selected. Settings still works so the first clinic
+    // can be created or the demo data loaded.
+    if (['automation', 'costs'].includes(state.tab) && isZenvyOwner()) {
+      el.innerHTML = skeletonHtml();
+      try {
+        const fn = TAB_RENDER[state.tab];
+        const html = await fn();
+        if (seq !== renderSeq) return; // stale — a newer tab click started
+        el.innerHTML = html;
+      } catch (e) {
+        if (seq !== renderSeq) return;
+        el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
+      }
+      return;
+    }
+    if (state.tab === 'settings' && isZenvyOwner()) {
+      el.innerHTML = renderNoClinicSettings();
+      return;
+    }
+    el.innerHTML = '<div class="card"><h2>No clinic selected</h2><p>Create a clinic or load the demo data from Settings.</p></div>';
+    return;
+  }
+  el.innerHTML = skeletonHtml();
+  try {
+    const fn = TAB_RENDER[state.tab] || renderDashboard;
+    const html = await fn();
+    if (seq !== renderSeq) return; // a newer tab click started — stale, do not write
+    el.innerHTML = html;
+    // Design 4 order (Pass 13.2): on the dashboard the header bar sits
+    // at the very top and the honest Simulation banner directly below
+    // it. The banner is a single shared element in the shell (above
+    // #tabContent); move it under .dash-head on the dashboard and back
+    // above the tab content on every other tab — never duplicated, and
+    // its wording is untouched.
+    const sim = document.getElementById('simBanner');
+    if (sim) {
+      const head = el.querySelector('.dash-head');
+      if (head) head.after(sim);
+      else el.before(sim);
+    }
+    // Fill any PWA card slot on this tab (dashboard / settings).
+    if (typeof renderPwaCard === 'function') renderPwaCard();
+  } catch (e) {
+    // 402 = subscription gate: this clinic has not subscribed (or its
+    // legacy trial ended). Send them to the Subscribe tab instead of a
+    // dead error card — the server already refused the data.
+    if (e.status === 402 && state.tab !== 'subscribe') {
+      state.tab = 'subscribe';
+      return renderTab();
+    }
+    if (seq !== renderSeq) return; // stale — do not overwrite the newer tab
+    el.innerHTML = `<div class="card"><h2>Could not load this page</h2><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+/** Loading skeleton (Pass 7 design polish) — shown while a tab fetches,
+ *  so the first paint never sits on a blank white card or bare "Loading…". */
+function skeletonHtml() {
+  if (state.tab === 'dashboard' || state.tab === 'ar' || state.tab === 'portal') {
+    return `<div class="card skeleton" aria-busy="true">
+      <span class="skel skel-title"></span>
+      <div class="skel-statgrid"><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span><span class="skel skel-stat"></span></div>
+      <span class="skel skel-line"></span>
+    </div>`;
+  }
+  return `<div class="card skeleton" aria-busy="true">
+    <span class="skel skel-title"></span>
+    <span class="skel skel-line"></span>
+    <span class="skel skel-line short"></span>
+    <span class="skel skel-row"></span>
+    <span class="skel skel-row"></span>
+    <span class="skel skel-row"></span>
+  </div>`;
+}
+
+function clinic() { return state.clinics.find((c) => c.id === state.clinicId); }
+function cid() { return state.clinicId; }
+
+/* Pass 13.3: load only the cache lists a tab actually needs.
+ * loadCache() with no args keeps the old behaviour (all three lists,
+ * 3 parallel calls). Tabs that only need one list pass it —
+ * e.g. loadCache(['claims']) for Denials — so a tab never fires 3
+ * parallel calls for lists it never reads. Only MISSING lists are
+ * fetched; already-cached lists are never re-fetched, and the cache
+ * is merged, never replaced, so a later tab can still fill the rest. */
+const CACHE_ENDPOINTS = { patients: 'patients', auths: 'authorizations', claims: 'claims' };
+async function loadCache(only) {
+  const want = only || ['patients', 'auths', 'claims'];
+  const missing = want.filter((k) => !state.cache[k]);
+  if (missing.length === 0) return state.cache;
+  const fetched = await Promise.all(missing.map(async (k) => {
+    const r = await get(`/api/clinics/${cid()}/${CACHE_ENDPOINTS[k]}`);
+    return [k, r[CACHE_ENDPOINTS[k]]];
+  }));
+  for (const [k, v] of fetched) state.cache[k] = v;
+  return state.cache;
+}
+
+function patientOptions(selected) {
+  const list = (state.cache.patients || []);
+  return list.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.initials)}${p.payer ? ' · ' + esc(p.payer) : ''}</option>`).join('');
+}
+function claimOptions(selected) {
+  const list = (state.cache.claims || []);
+  return list.map((c) => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>#${c.id} · ${esc(c.cpt_code)} · ${esc(c.date_of_service)} · ${money(c.billed_amount)} · ${esc(c.status)}</option>`).join('');
+}
+
+// --------------------------------------------------------------- dashboard
+
+async function renderDashboard() {
+  // Pass 13.3: ONE call. The dashboard used to fire 5 parallel calls
+  // (dashboard + alerts + credentials/expiring + analytics/revenue +
+  // recent-activity) — 5 serverless invocations, each holding a pooler
+  // client. GET /dashboard now returns all five sections in one
+  // response. Each section is read defensively: a missing section
+  // renders without it (empty alerts, "unavailable" chart/activity,
+  // no credential warnings) — never a crash.
+  const dash = await get(`/api/clinics/${cid()}/dashboard`);
+  const d = dash.dashboard;
+  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [] };
+  const creds = dash.credentialsExpiring || null;
+  const revenue = dash.revenue ? { revenue: dash.revenue } : null;
+  const activity = dash.activity ? { activity: dash.activity } : null;
+  const c = clinic();
+  const b = state.branding;
+  const steps = [
+    { label: 'Sign the BAA — real patient data stays blocked until then', done: !!c.baa_signed, sub: c.baa_signed ? 'Signed' : 'Not signed yet' },
+    { label: 'Add your first patient (initials only)', done: d.activePatients > 0, sub: `${d.activePatients} patient${d.activePatients === 1 ? '' : 's'}` },
+    { label: 'Add an authorization with its units', done: d.totalAuths > 0, sub: `${d.totalAuths} authorization${d.totalAuths === 1 ? '' : 's'}` },
+    { label: 'Create your first claim — the scrubber checks it before submit', done: d.totalClaims > 0, sub: `${d.totalClaims} claim${d.totalClaims === 1 ? '' : 's'}` },
+    { label: 'See money recovered on this dashboard', done: d.recoveredThisMonth > 0, sub: d.recoveredThisMonth > 0 ? money(d.recoveredThisMonth) : 'No payments yet' },
+  ];
+  const doneCount = steps.filter((s) => s.done).length;
+  const initial = (c.name || '?').trim().charAt(0).toUpperCase();
+  // Location comes only from the clinic's saved city/state (Settings) —
+  // never invented, never a placeholder. City-only or state-only shows
+  // just that part; neither saved shows no location line at all.
+  const location = [c.city, c.state].filter(Boolean).join(', ');
+  // Cover overlay title: "Clinic name • City, State", name alone when
+  // no location is saved. The BAA pill is the clinic's REAL BAA status
+  // — never "Licensed" or "Active", which the app does not know.
+  const coverTitle = location ? `${c.name} • ${location}` : c.name;
+  const baaPill = c.baa_signed ? 'BAA signed' : 'BAA not signed';
+  const chartHtml = revenueChartHtml(revenue);
+  const activityHtml = recentActivityHtml(activity);
+  return `
+  <div class="dash-head">
+    ${b && b.hasLogo
+      ? `<img class="clinic-logo" src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo">`
+      : `<span class="clinic-logo fallback" aria-hidden="true">${esc(initial)}</span>`}
+    <div class="dash-head-text">
+      <div class="clinic-name">${esc(c.name)} ${c.is_demo ? '<span class="pill">SAMPLE DATA</span>' : ''}</div>
+      ${location ? `<div class="clinic-location">${esc(location)}</div>` : ''}
+      ${b && b.tagline ? `<div class="clinic-tag">${esc(b.tagline)}</div>` : ''}
+      <div class="clinic-meta">BAA: ${c.baa_signed ? 'signed' : '<strong>not signed</strong>'} · Alerts: ${c.alerts_enabled ? 'on' : 'off'} · Authorizations expiring in 30 days: <strong>${d.authsExpiring30d}</strong> · Total claims: <strong>${d.totalClaims}</strong></div>
+    </div>
+  </div>
+  ${b && b.hasCover
+    ? `<div class="cover-banner"><img src="${esc(b.coverDataUrl)}" alt="Clinic cover photo"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div></div>`
+    : `<div class="cover-banner fallback"><div class="cover-overlay"><span class="cover-title">${esc(coverTitle)}</span><span class="pill cover-baa">${baaPill}</span></div>${isClinicOwner() ? `<button class="btn small ghost cover-add-btn" type="button" data-action="goto-appearance">Add a cover photo</button>` : ''}</div>`}
+  <div class="statrow">
+    <div class="stat hero"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/></svg></span><div class="l">Recovered this month</div><div class="n">${money(d.recoveredThisMonth)}</div><div class="s">${d.paidClaimsThisMonth} claim${d.paidClaimsThisMonth === 1 ? '' : 's'} paid</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span><div class="l">Open AR</div><div class="n">${money(d.openAr)}</div><div class="s">${d.openArClaims} claim${d.openArClaims === 1 ? '' : 's'} open</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></span><div class="l">Draft claims</div><div class="n">${money(d.draftBalance || 0)}</div><div class="s">${d.draftClaims || 0} draft${(d.draftClaims || 0) === 1 ? '' : 's'} ready</div></div>
+    <div class="stat"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/></svg></span><div class="l">Open denials</div><div class="n">${d.openDenials}</div><div class="s ${d.openDenials > 0 ? 'warn' : 'ok'}">${d.openDenials > 0 ? 'Needs review' : 'All clear'}</div></div>
+    <div class="chart-card">
+      <h3>Revenue (last 6 months)</h3>
+      <div class="sub">Recovered amounts from paid claims — your clinic's own figures.</div>
+      ${chartHtml}
+    </div>
+  </div>
+  <div class="dash-grid-2">
+    <div class="card">
+      <div class="check-head"><h2>Quick-Start checklist</h2><span class="pill">${doneCount}/5 completed</span></div>
+      <p>Five steps from an empty clinic to money recovered. ${d.hasSampleData ? 'Sample data is loaded — it is marked SAMPLE everywhere and never mixes with real patients.' : 'Not sure where to start? Load sample data below and click around first.'}</p>
+      <ul class="checklist checklist-2col">
+        ${steps.map((s) => `<li class="${s.done ? 'done' : 'todo'}"><span class="ck-title">${esc(s.label)}</span><span class="ck-sub">${esc(s.sub)}</span></li>`).join('')}
+      </ul>
+      ${isClinicOwner() ? `<div class="btnrow">
+        ${d.hasSampleData
+          ? `<button class="btn danger" data-action="demo-remove-own">Remove sample data</button>`
+          : `<button class="btn ghost" data-action="demo-load-own">Load sample data</button>`}
+        ${!c.baa_signed ? `<button class="btn ghost" data-action="goto-settings">Record the BAA in Settings</button>` : ''}
+      </div>` : ''}
+    </div>
+    <div class="card">
+      <h2>Recent activity</h2>
+      ${activityHtml}
+    </div>
+  </div>
+  <div class="card">
+    <h2>Phone app &amp; alerts</h2>
+    <div data-pwa-card></div>
+  </div>
+  <div class="card">
+    <h2>Needs attention</h2>
+    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
+      ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
+      : `
+      ${alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
+      ${alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
+      ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
+      ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
+  </div>`;
+}
+
+/** Short dollar figure for chart labels ($240, never $240.00). */
+function moneyShort(n) {
+  return '$' + Math.round(Number(n) || 0).toLocaleString('en-US');
+}
+
+/** Revenue chart (Pass 13): plain CSS bars from the clinic's own
+ *  recovered amounts (GET /analytics/revenue). All-zero months render
+ *  flat; an empty history says so honestly — never invented bars. */
+function revenueChartHtml(revenue) {
+  if (!revenue || !revenue.revenue || !Array.isArray(revenue.revenue.months)) {
+    return '<div class="chart-empty">Revenue chart is unavailable right now.</div>';
+  }
+  const months = revenue.revenue.months;
+  if (!months.length || (revenue.revenue.total || 0) <= 0) {
+    return '<div class="chart-empty">No payments yet — recovered amounts will appear here once claims are paid.</div>';
+  }
+  const max = Math.max(...months.map((m) => m.total), 0);
+  return `<div class="chart">${months.map((m) => {
+    const h = max > 0 ? Math.max(4, Math.round((m.total / max) * 88)) : 4;
+    return `<div class="bar-col"><span class="bar-val">${m.total > 0 ? moneyShort(m.total) : ''}</span><div class="bar ${m.total === 0 ? 'zero' : ''}" style="height:${h}px" title="${esc(m.label)}: ${money(m.total)}"></div><span class="bar-lab">${esc(m.label)}</span></div>`;
+  }).join('')}</div>`;
+}
+
+/** Recent activity (Pass 13): plain sentences from the clinic's own
+ *  audit_log (GET /recent-activity). Newest first, latest five. */
+function recentActivityHtml(activity) {
+  if (!activity || !Array.isArray(activity.activity)) {
+    return '<p class="muted">Activity is unavailable right now.</p>';
+  }
+  if (activity.activity.length === 0) return '<p class="muted">No activity yet.</p>';
+  return `<ul class="activity-list">${activity.activity.map((a) =>
+    `<li><span class="dot"></span><span>${esc(a.text)}</span><span class="when">${esc(timeAgo(a.at))}</span></li>`).join('')}</ul>`;
+}
+
+/** Relative time for activity rows ("2h ago", "3d ago", else a date). */
+function timeAgo(iso) {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+// --------------------------------------------------------------- patients
+
+async function renderPatients() {
+  const { patients } = await get(`/api/clinics/${cid()}/patients`);
+  return `
+  <div class="card">
+    <h2>Patients <span class="pill">initials only — never full names, never date of birth</span></h2>
+    <p>Real patients need the clinic's BAA signed first. ${clinic().baa_signed ? '' : '<strong>This clinic has not signed the BAA yet — patient entry is blocked.</strong>'}</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-patient">
+      <label>Initials (e.g. A.B.)<input name="initials" required maxlength="10"></label>
+      <label>Payer<input name="payer" placeholder="BCBS / Aetna / UHC"></label>
+      <label>Member ID<input name="member_id"></label>
+      <span></span><span></span><span></span>
+      <button class="btn" type="submit">Add patient</button>
+    </form>` : '<p>Viewer accounts are read-only.</p>'}
+    <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Status</th><th></th></tr></thead>
+    <tbody>${patients.map((p) => `<tr>
+      <td><strong>${esc(p.initials)}</strong>${p.is_demo ? ' <span class="pill">SAMPLE</span>' : ''}</td>
+      <td>${esc(p.payer)}</td><td>${esc(p.member_id)}</td><td>${pillFor(p.status)}</td>
+      <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="discharge-patient" data-id="${p.id}" ${p.status === 'discharged' ? 'disabled' : ''}>Discharge</button>
+        <button class="btn danger small" data-action="delete-patient" data-id="${p.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No patients yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// -------------------------------------------------------------- referrals
+
+async function renderReferrals() {
+  const { referrals } = await get(`/api/clinics/${cid()}/referrals`);
+  return `
+  <div class="card">
+    <h2>Referrals / Intake</h2>
+    <p>New referrals come in here. Convert one into a patient in one tap when the clinic takes them on.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-referral">
+      <label>Referral initials<input name="referral_initials" required maxlength="10"></label>
+      <label>Source<input name="source" placeholder="Website / Doctor / Parent"></label>
+      <label>Notes<input name="notes"></label>
+      <span></span>
+      <button class="btn" type="submit">Add referral</button>
+    </form>` : ''}
+    <table><thead><tr><th>Initials</th><th>Source</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+    <tbody>${referrals.map((r) => `<tr>
+      <td><strong>${esc(r.referral_initials)}</strong>${r.is_demo ? ' <span class="pill">SAMPLE</span>' : ''}</td>
+      <td>${esc(r.source)}</td><td>${pillFor(r.status)}</td><td>${esc(r.notes)}</td>
+      <td>${canWrite() ? `
+        ${r.status !== 'converted' ? `<button class="btn small" data-action="convert-referral" data-id="${r.id}">Convert to patient</button>` : ''}
+        <button class="btn danger small" data-action="delete-referral" data-id="${r.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No referrals yet.</td></tr>'}</tbody></table>
+    <div id="convertBox"></div>
+  </div>`;
+}
+
+// ----------------------------------------------------------- verifications
+
+async function renderVerifications() {
+  await loadCache(['patients']); // only patientOptions() is used here
+  const { verifications } = await get(`/api/clinics/${cid()}/verifications`);
+  return `
+  <div class="card">
+    <h2>Eligibility verifications</h2>
+    <p>Check coverage before the first session. EDI 270/271 references fill in when the clearinghouse goes live.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-verification">
+      <label>Patient<select name="patient_id">${patientOptions()}</select></label>
+      <label>Payer<input name="payer"></label>
+      <label>Status<select name="status"><option>pending</option><option>eligible</option><option>ineligible</option></select></label>
+      <label>Coverage start<input name="coverage_start" type="date"></label>
+      <label>Coverage end<input name="coverage_end" type="date"></label>
+      <label>Notes<input name="notes"></label>
+      <button class="btn" type="submit">Add verification</button>
+    </form>` : ''}
+    <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th></tr></thead>
+    <tbody>${verifications.map((v) => `<tr>
+      <td><strong>${esc(v.patient_initials)}</strong></td><td>${esc(v.payer)}</td><td>${pillFor(v.status)}</td>
+      <td>${v.coverage_start || v.coverage_end ? `${esc(v.coverage_start || '—')} → ${esc(v.coverage_end || '—')}` : '<span class="muted">not returned</span>'}</td><td>${esc(v.notes)}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ---------------------------------------------------------- authorizations
+
+async function renderAuthorizations() {
+  await loadCache(['patients']); // only patientOptions() is used here
+  const { authorizations } = await get(`/api/clinics/${cid()}/authorizations`);
+  return `
+  <div class="card">
+    <h2>Authorizations</h2>
+    <p>Unit tracking + 30 / 14 / 7-day expiry alerts. A claim cannot use more units than the authorization has left.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-authorization">
+      <label>Patient<select name="patient_id">${patientOptions()}</select></label>
+      <label>Auth number<input name="auth_number" required></label>
+      <label>Payer<input name="payer"></label>
+      <label>CPT codes (comma separated)<input name="cpt_codes" placeholder="97153,97155"></label>
+      <label>Total units<input name="total_units" type="number" min="0" value="0"></label>
+      <label>Units used<input name="units_used" type="number" min="0" value="0"></label>
+      <label>Copay per visit ($)<input name="copay_amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
+      <label>Start date<input name="start_date" type="date"></label>
+      <label>End date<input name="end_date" type="date"></label>
+      <button class="btn" type="submit">Add authorization</button>
+    </form>` : ''}
+    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
+    <tbody>${authorizations.map((a) => `<tr>
+      <td><strong>${esc(a.auth_number)}</strong></td><td>${esc(a.patient_initials)}</td>
+      <td>${esc(a.cpt_codes)}</td><td>${a.units_remaining} / ${a.total_units}</td>
+      <td>${a.copay_amount !== null && a.copay_amount !== undefined ? money(a.copay_amount) : '<span class="muted">—</span>'}</td>
+      <td>${esc(a.end_date || '')} ${a.days_left !== null && a.days_left <= 30 ? `<span class="pill warn">${a.days_left}d left</span>` : ''}</td>
+      <td>${pillFor(a.status)}</td>
+      <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="use-units" data-id="${a.id}" data-used="${a.units_used}">Log units used</button>
+        <button class="btn danger small" data-action="delete-auth" data-id="${a.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- sessions
+
+async function renderSessions() {
+  await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
+  const { sessions } = await get(`/api/clinics/${cid()}/sessions`);
+  return `
+  <div class="card">
+    <h2>Sessions</h2>
+    <p>A completed session becomes a draft claim in one tap.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-session">
+      <label>Patient<select name="patient_id">${patientOptions()}</select></label>
+      <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
+      <label>Session date<input name="session_date" type="date" required></label>
+      <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
+      <label>Units<input name="units" type="number" min="0" value="4"></label>
+      <label>Duration (min)<input name="duration_min" type="number" min="0" value="60"></label>
+      <label>Status<select name="status"><option>scheduled</option><option selected>completed</option><option>cancelled</option></select></label>
+      <button class="btn" type="submit">Add session</button>
+    </form>` : ''}
+    <table><thead><tr><th>Date</th><th>Patient</th><th>CPT</th><th>Units</th><th>Status</th><th></th></tr></thead>
+    <tbody>${sessions.map((s) => `<tr>
+      <td>${esc(s.session_date)}</td><td><strong>${esc(s.patient_initials)}</strong></td>
+      <td>${esc(s.cpt_code)}</td><td>${s.units}</td><td>${pillFor(s.status)}</td>
+      <td>${canWrite() ? `
+        ${s.status === 'completed' && !s.claim_id ? `<button class="btn small" data-action="session-to-claim" data-id="${s.id}">Create claim</button>` : ''}
+        ${s.claim_id ? `<span class="muted">Claim #${s.claim_id}</span>` : ''}
+        <button class="btn danger small" data-action="delete-session" data-id="${s.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No sessions yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ------------------------------------------------------------------ claims
+
+async function renderClaims() {
+  await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
+  const filter = state.claimFilter || '';
+  const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
+  return `
+  <div class="card">
+    <h2>Claims <span class="pill sim">Simulation mode — submit goes to the built-in simulator, not a real clearinghouse</span></h2>
+    <p>Every claim is scrubbed automatically before it can be submitted. A failed scrub blocks submission until it is fixed.</p>
+    <div class="btnrow">
+      <label>Filter <select id="claimFilter"><option value="">All statuses</option>${['draft', 'ready', 'submitted', 'partial', 'paid', 'denied'].map((s) => `<option ${filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+    </div>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-claim">
+      <label>Patient<select name="patient_id">${patientOptions()}</select></label>
+      <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
+      <label>Date of service<input name="date_of_service" type="date" required></label>
+      <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
+      <label>Units<input name="units" type="number" min="0" value="4"></label>
+      <label>Billed amount ($)<input name="billed_amount" type="number" min="0" step="0.01" value="0"></label>
+      <label>Notes<input name="notes"></label>
+      <button class="btn" type="submit">Add claim</button>
+    </form>` : ''}
+    <table><thead><tr><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
+    <tbody>${claims.map((c) => `<tr>
+      <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}</td>
+      <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
+      <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
+      <td>${pillFor(c.status)}</td>
+      <td>${pillFor(c.scrub_status)}${(() => {
+        const errs = (c.scrub_errors || []).filter((e) => e.severity === 'error');
+        const warns = (c.scrub_errors || []).filter((e) => e.severity === 'warning');
+        if (c.scrub_status === 'passed' && warns.length) {
+          return `<div><span class="pill warn">passed with warnings</span><details><summary>${warns.length} warning${warns.length === 1 ? '' : 's'}</summary><ul class="errlist">${warns.map((e) => `<li>${esc(e.message)}</li>`).join('')}</ul></details></div>`;
+        }
+        if (errs.length || warns.length) {
+          return `<details><summary>${(c.scrub_errors || []).length} issue${(c.scrub_errors || []).length === 1 ? '' : 's'}</summary><ul class="errlist">${(c.scrub_errors || []).map((e) => `<li><strong>${esc(e.severity)}:</strong> ${esc(e.message)}</li>`).join('')}</ul></details>`;
+        }
+        return '';
+      })()}</td>
+      <td>${c.risk_score !== null && c.risk_score !== undefined
+        ? `<strong>${c.risk_score}</strong> ${pillFor(c.risk_score >= 50 ? 'failed' : c.risk_score >= 25 ? 'pending' : 'passed')}${c.risk_factors && c.risk_factors.length ? `<details><summary>${c.risk_factors.length} factor(s)</summary><ul class="errlist">${c.risk_factors.map((f) => `<li><strong>+${f.points}:</strong> ${esc(f.message)}</li>`).join('')}</ul></details>` : ''}`
+        : '<span class="muted">not scored</span>'}</td>
+      <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="score-claim" data-id="${c.id}">Score risk</button>
+        <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}">Scrub</button>
+        ${['draft', 'ready'].includes(c.status) ? `<button class="btn small" data-action="submit-claim" data-id="${c.id}">Submit</button>` : ''}
+        <button class="btn ghost small" data-action="duplicate-claim" data-id="${c.id}">Duplicate</button>
+        ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
+        ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
+        <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="11">No claims yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ----------------------------------------------------------------- denials
+
+async function renderDenials() {
+  await loadCache(['claims']); // only claimOptions() is used here
+  const { denials } = await get(`/api/clinics/${cid()}/denials`);
+  return `
+  <div class="card">
+    <h2>Denials &amp; appeals</h2>
+    <p>Track every denial and its appeal deadline. Denials older than the deadline need a decision: appeal or write off.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="add-denial">
+      <label>Claim<select name="claim_id">${claimOptions()}</select></label>
+      <label>Denial code<input name="denial_code" placeholder="CO-97 / CO-197"></label>
+      <label>Reason<input name="reason"></label>
+      <label>Appeal deadline<input name="appeal_deadline" type="date"></label>
+      <label>Notes<input name="notes"></label>
+      <button class="btn" type="submit">Add denial</button>
+    </form>` : ''}
+    <table><thead><tr><th>Claim</th><th>Code</th><th>Reason</th><th>Deadline</th><th>Status</th><th></th></tr></thead>
+    <tbody>${denials.map((d) => `<tr>
+      <td>#${d.claim_id} · ${esc(d.patient_initials)} · ${esc(d.cpt_code)} · ${money(d.billed_amount)}</td>
+      <td><strong>${esc(d.denial_code)}</strong></td><td>${esc(d.reason)}</td>
+      <td>${esc(d.appeal_deadline || '')}</td><td>${pillFor(d.status)}</td>
+      <td>${canWrite() ? `<select data-action="denial-status" data-id="${d.id}">
+        ${['open', 'appealing', 'appealed', 'written-off'].map((s) => `<option ${d.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+      </select>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No denials — good news.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- appeals
+
+async function renderAppeals() {
+  const [drafts, denials] = await Promise.all([
+    get(`/api/clinics/${cid()}/appeal-drafts`),
+    get(`/api/clinics/${cid()}/denials`),
+  ]);
+  const selected = state.selectedAppeal ? drafts.drafts.find((d) => d.id === state.selectedAppeal) : null;
+  return `
+  <div class="card">
+    <h2>Appeal drafts</h2>
+    <p>Generate a payer-specific appeal letter from a denial, edit it, then mark it filed. Filing moves the denial to “appealing”. Deleting a draft never deletes the denial.</p>
+    ${canWrite() ? `
+    <h3>Generate a draft</h3>
+    <form class="grid" data-form="appeal-generate">
+      <label>Denial<select name="denial_id">${denials.denials.filter((d) => d.status !== 'written-off').map((d) => `<option value="${d.id}">Claim #${d.claim_id} · ${esc(d.denial_code || '')} · ${esc(d.patient_initials)} · deadline ${esc(d.appeal_deadline || '—')}</option>`).join('') || '<option value="">No denials to appeal</option>'}</select></label>
+      <button class="btn" type="submit">Generate draft</button>
+    </form>` : ''}
+    ${selected ? `
+    <h3>Edit draft #${selected.id} (${esc(selected.template)})</h3>
+    <form data-form="edit-appeal">
+      <input type="hidden" name="draft_id" value="${selected.id}">
+      <label>Letter text<textarea name="draft_text" rows="14" style="width:100%">${esc(selected.draft_text)}</textarea></label>
+      <div class="btnrow">
+        <label>Status <select name="status"><option value="draft" ${selected.status === 'draft' ? 'selected' : ''}>draft</option><option value="ready" ${selected.status === 'ready' ? 'selected' : ''}>ready</option></select></label>
+        <button class="btn" type="submit">Save draft</button>
+        <button class="btn ghost" type="button" data-action="appeal-edit-cancel">Close editor</button>
+      </div>
+    </form>` : ''}
+    <table><thead><tr><th>#</th><th>Claim</th><th>Denial</th><th>Template</th><th>Status</th><th></th></tr></thead>
+    <tbody>${drafts.drafts.map((d) => `<tr>
+      <td><strong>#${d.id}</strong></td>
+      <td>#${d.claim_id} · ${esc(d.patient_initials)} · ${esc(d.cpt_code)} · ${esc(d.date_of_service)}</td>
+      <td>${esc(d.denial_code || '')} · ${pillFor(d.denial_status)}</td>
+      <td>${esc(d.template)}</td><td>${pillFor(d.status)}</td>
+      <td>${canWrite() ? `
+        <a class="btn ghost small" href="/api/clinics/${cid()}/appeal-drafts/${d.id}/download">Download</a>
+        ${d.status !== 'filed' ? `<button class="btn ghost small" data-action="appeal-edit" data-id="${d.id}">Edit</button>
+        <button class="btn small" data-action="appeal-file" data-id="${d.id}">Mark filed</button>
+        <button class="btn danger small" data-action="appeal-delete" data-id="${d.id}">Delete</button>` : ''}` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No appeal drafts yet — generate one from a denial above.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// --------------------------------------------------------------------- ERA
+
+async function renderEra() {
+  const { era } = await get(`/api/clinics/${cid()}/era`);
+  return `
+  <div class="card">
+    <h2>ERA / payment posting <span class="pill">financial records — ERA lines are never deleted</span></h2>
+    <p>Import an ERA file (CSV with payer_claim_number, patient_initials, date_of_service, cpt_code, paid_amount). Lines auto-match by payer claim number first, then by patient + date + CPT. Unmatched lines stay listed until matched by hand.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="era-import">
+      <label>ERA file (CSV)<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <span></span><span></span>
+      <button class="btn" type="submit">Import ERA</button>
+    </form>
+    <div id="eraPreview"></div>` : ''}
+    <table><thead><tr><th>Payer claim #</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Paid</th><th>Status</th><th></th></tr></thead>
+    <tbody>${era.map((e) => `<tr>
+      <td>${esc(e.payer_claim_number)}</td><td>${esc(e.patient_initials)}</td><td>${esc(e.date_of_service)}</td>
+      <td>${esc(e.cpt_code)}</td><td>${money(e.paid_amount)}</td><td>${pillFor(e.status)}</td>
+      <td>${canWrite() ? `
+        ${e.status === 'unmatched' ? `<button class="btn small" data-action="match-era" data-id="${e.id}">Match to claim</button>` : ''}
+        ${e.status === 'matched' ? `<button class="btn small" data-action="post-era" data-id="${e.id}">Post payment</button>` : ''}
+      ` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No ERA lines yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ------------------------------------------------------------- AR & reports
+
+async function renderAr() {
+  const [ar, report] = await Promise.all([
+    get(`/api/clinics/${cid()}/ar`),
+    get(`/api/clinics/${cid()}/reports/weekly`),
+  ]);
+  const b = ar.ar.buckets;
+  return `
+  <div class="card">
+    <h2>AR aging — oldest first</h2>
+    <div class="statgrid">
+      ${Object.entries(b).map(([k, v]) => `<div class="stat"><div class="n">${money(v.balance)}</div><div class="l">${k} days · ${v.count} claim(s)</div></div>`).join('')}
+    </div>
+    <table><thead><tr><th>Patient</th><th>DOS</th><th>CPT</th><th>Billed</th><th>Paid</th><th>Balance</th><th>Age</th><th>Status</th></tr></thead>
+    <tbody>${ar.ar.items.map((c) => `<tr>
+      <td><strong>${esc(c.patient_initials)}</strong></td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
+      <td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td><td><strong>${money(c.balance)}</strong></td>
+      <td>${c.age_days}d</td><td>${pillFor(c.status)}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No open AR — everything is paid.</td></tr>'}</tbody></table>
+  </div>
+  <div class="card">
+    <h2>Weekly report</h2>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${report.report.week.claimsCreated}</div><div class="l">Claims created (7d)</div></div>
+      <div class="stat"><div class="n">${report.report.week.claimsSubmitted}</div><div class="l">Claims submitted (7d)</div></div>
+      <div class="stat"><div class="n">${money(report.report.week.recovered)}</div><div class="l">Recovered (7d)</div></div>
+      <div class="stat"><div class="n">${report.report.week.denialsOpened}</div><div class="l">Denials opened (7d)</div></div>
+      <div class="stat"><div class="n">${money(report.report.totals.totalRecovered)}</div><div class="l">Total recovered to date</div></div>
+      <div class="stat"><div class="n">${money(report.report.totals.openAr)}</div><div class="l">Open AR total</div></div>
+    </div>
+  </div>`;
+}
+
+// ----------------------------------------------------------- import/export
+
+async function renderImport() {
+  return `
+  <div class="card">
+    <h2>Bulk import — CSV</h2>
+    <p>Import patients, referrals, authorizations, claims or sessions. Download the template, fill it in Excel or Sheets, save as CSV, upload here. Full names and dates of birth are rejected — initials only.</p>
+    <form class="grid" data-form="csv-import">
+      <label>Type<select name="type"><option value="patients">Patients</option><option value="referrals">Referrals</option><option value="authorizations">Authorizations</option><option value="claims">Claims</option><option value="sessions">Sessions</option></select></label>
+      <label>CSV file<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <span></span>
+      <button class="btn" type="submit">Check rows (preview)</button>
+    </form>
+    <div id="csvPreview"></div>
+    <h3>Templates</h3>
+    <div class="btnrow">
+      ${['patients', 'referrals', 'authorizations', 'claims', 'sessions'].map((t) =>
+        `<a class="btn ghost" href="/api/clinics/${cid()}/templates/${t}">${t} template</a>`).join('')}
+    </div>
+    <h3>Export</h3>
+    <p class="muted">This export includes patient rows (initials and member IDs). Handle it as confidential — do not email it or store it outside the clinic’s own systems. Every export is recorded in the Audit Log.</p>
+    <div class="btnrow">
+      ${['patients', 'referrals', 'authorizations', 'claims', 'sessions', 'ar'].map((t) =>
+        `<a class="btn ghost" href="/api/clinics/${cid()}/export/${t}">Export ${t}</a>`).join('')}
+    </div>
+  </div>`;
+}
+
+// ------------------------------------------------------------------- audit
+
+/** Audit Log DETAIL (B7c): plain words, never raw JSON. Known shapes
+ *  get a sentence; anything else gets readable "key: value" pairs
+ *  (underscores become spaces, arrays join with ", "). */
+function auditDetailText(a) {
+  const d = (a && a.detail && typeof a.detail === 'object') ? a.detail : {};
+  const val = (v) => Array.isArray(v) ? v.join(', ') : (v && typeof v === 'object' ? JSON.stringify(v) : String(v));
+  if (a.entity === 'demo') {
+    if (a.action === 'remove') {
+      if (d.clinics_removed !== undefined) return `${d.clinics_removed} demo clinic(s) removed`;
+      return `Sample data removed — ${d.claims || 0} claim(s), ${d.patients || 0} patient(s)`;
+    }
+    if (a.action === 'load') return 'Sample data loaded';
+  }
+  if (a.entity === 'agent') {
+    if (a.action === 'chat') return `Asked a question (${d.mode || 'grounded'}${d.lang ? `, ${d.lang}` : ''})`;
+    if (a.action === 'watch') return `Checked for new denials, expiring authorizations and unpaid claims — ${d.items || 0} item(s), ${d.urgent || 0} urgent`;
+    if (a.action === 'brief') return `Daily brief — ${d.open_denials || 0} open denial(s), ${d.open_ar !== undefined ? money(d.open_ar) : '—'} open AR`;
+  }
+  if (a.entity === 'agent_action') {
+    return `Ran ${a.action}${d.draft_id ? ` — draft #${d.draft_id}` : ''}${d.oldest_first_claim ? ` — oldest claim #${d.oldest_first_claim}` : ''}${d.created !== undefined ? ` — ${d.created} created` : ''}${d.checked !== undefined ? ` — ${d.checked} checked` : ''}`;
+  }
+  if (a.entity === 'agent_task') return `Task ${a.action}${d.kind ? ` (${d.kind})` : ''}`;
+  if (a.entity === 'appeal_draft' && a.action === 'create') return `Draft created${d.template ? ` — ${d.template}` : ''}`;
+  const keys = Object.keys(d);
+  if (!keys.length) return '—';
+  return keys.map((k) => `${k.replace(/_/g, ' ')}: ${val(d[k])}`).join(', ');
+}
+
+async function renderAudit() {
+  const { audit: rows } = await get(`/api/clinics/${cid()}/audit?limit=200`);
+  return `
+  <div class="card">
+    <h2>Audit log <span class="pill">append-only — entries are never edited or deleted</span></h2>
+    <table><thead><tr><th>When</th><th>Who</th><th>Role</th><th>What</th><th>Detail</th></tr></thead>
+    <tbody>${rows.map((a) => `<tr>
+      <td>${esc((a.created_at || '').slice(0, 19).replace('T', ' '))}</td>
+      <td>${esc(a.actor_name)}</td><td>${esc(a.actor_role)}</td>
+      <td>${esc(a.action)} ${esc(a.entity)}${a.entity_id ? ' #' + a.entity_id : ''}</td>
+      <td class="muted">${esc(auditDetailText(a))}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No audit entries yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- settings
+
+const AVATAR_MAX_BYTES = 500 * 1024; // 500KB — must match the server cap
+
+/** "Your profile" card (Pass 13.1): the signed-in owner's photo, name
+ *  and email. The photo is the PERSON's picture — it appears in the
+ *  top bar next to their name and is completely separate from the
+ *  clinic logo (Settings → Clinic branding). Upload posts the data URL
+ *  to POST /api/auth/me/avatar; Remove deletes it. */
+function profileCardHtml() {
+  const u = state.user || {};
+  const initial = (u.name || '?').trim().charAt(0).toUpperCase();
+  const photo = u.avatarDataUrl
+    ? `<img class="profile-photo" src="${esc(u.avatarDataUrl)}" alt="Your profile photo">`
+    : `<span class="profile-photo fallback" aria-hidden="true">${esc(initial)}</span>`;
+  return `
+  <div class="card" id="profile">
+    <h2>Your profile</h2>
+    <p>Your photo appears in the top bar next to your name. It is your own picture — changing it never changes the clinic logo.</p>
+    <div class="profile-row">
+      ${photo}
+      <div><strong>${esc(u.name || '')}</strong><div class="muted">${esc(u.email || '')}</div></div>
+    </div>
+    <label>Upload a photo (PNG or JPEG, max 500KB)
+      <input type="file" data-input="profile-photo-file" accept="image/png,image/jpeg">
+    </label>
+    ${u.hasAvatar ? `<div class="btnrow"><button class="btn danger small" data-action="profile-remove-photo">Remove photo</button></div>` : ''}
+  </div>`;
+}
+
+async function renderSettings() {
+  const c = clinic();
+  // Parallel (B6): the three fetches are independent — awaiting them
+  // one by one tripled the Settings skeleton time on slow networks.
+  const [usersRes, digestsRes, brandingSection] = await Promise.all([
+    isClinicOwner() ? get(`/api/clinics/${cid()}/users`) : Promise.resolve({ users: [] }),
+    isClinicOwner() ? get(`/api/clinics/${cid()}/alert-digests?limit=10`) : Promise.resolve({ digests: [] }),
+    renderBranding(),
+  ]);
+  const users = usersRes.users;
+  const digests = digestsRes.digests;
+  return `
+  <div class="card">
+    <h2>Clinic settings</h2>
+    ${isClinicOwner() ? `
+    <form class="grid" data-form="clinic-flags">
+      <label class="check"><input type="checkbox" name="baa_signed" ${c.baa_signed ? 'checked' : ''}> BAA signed (allows real patient data)</label>
+      <label class="check"><input type="checkbox" name="alerts_enabled" ${c.alerts_enabled ? 'checked' : ''}> Email alerts enabled</label>
+      <label>Alert email<input name="alert_email" type="email" value="${esc(c.alert_email || '')}"></label>
+      <label>Contact name<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
+      <label>Contact email<input name="contact_email" type="email" value="${esc(c.contact_email || '')}"></label>
+      <label>City<input name="city" value="${esc(c.city || '')}"></label>
+      <label>State<input name="state" value="${esc(c.state || '')}"></label>
+      <button class="btn" type="submit">Save settings</button>
+    </form>` : '<p>Only the clinic owner can change these settings.</p>'}
+  </div>
+  ${isClinicOwner() ? `
+  <div class="card">
+    <h2>Subscription</h2>
+    <p>Status: <strong>${esc(c.subscription_status)}</strong> · Plan: ${esc(c.subscription_plan)}${c.trial_ends_at ? ` · Trial ends: ${esc(c.trial_ends_at)}` : ''}</p>
+    <div class="btnrow"><button class="btn ghost" data-action="goto-subscribe">Manage subscription</button></div>
+  </div>` : ''}
+  <div class="card">
+    <h2>Phone app &amp; alerts</h2>
+    <p class="muted">Install Zenvy on this phone and turn on push alerts for denials and authorizations expiring soon — next to the email-alert settings above.</p>
+    <div data-pwa-card></div>
+  </div>
+  ${profileCardHtml()}
+  ${brandingSection}
+  <div class="card">
+    <h2>Security</h2>
+    <p>Sign out everywhere ends your sessions on every device — use it if you think someone else has your password. Changing your password signs you out everywhere else too.</p>
+    <div class="btnrow"><button class="btn ghost" data-action="sign-out-everywhere">Sign out everywhere</button></div>
+    <form class="grid" data-form="change-password">
+      <label>Current password<input name="currentPassword" type="password" required></label>
+      <label>New password (8+ characters)<input name="newPassword" type="password" minlength="8" required></label>
+      <button class="btn" type="submit">Change password</button>
+    </form>
+  </div>
+  ${isClinicOwner() ? `
+  <div class="card">
+    <h2>Email alert digests</h2>
+    <p>One digest per day, when there is something to report. Delivery is recorded honestly — “sent” only after the email is accepted, “failed” with the reason otherwise. ${c.alerts_enabled ? '' : '<strong>Alerts are currently off for this clinic.</strong>'}</p>
+    <div class="btnrow"><button class="btn ghost" data-action="send-digest">Send today's digest now</button></div>
+    <table><thead><tr><th>Date</th><th>Items</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody>${digests.map((d) => `<tr>
+      <td>${esc(d.digest_date)}</td><td>${d.itemCount}</td><td>${pillFor(d.status === 'sent' ? 'passed' : d.status === 'failed' ? 'failed' : 'pending')}</td>
+      <td class="muted">${esc(d.error || (d.sent_at ? 'sent ' + d.sent_at.slice(0, 19).replace('T', ' ') : 'queued'))}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No digests yet.</td></tr>'}</tbody></table>
+  </div>` : ''}
+  ${isClinicOwner() ? `
+  <div class="card">
+    <h2>Clinic users</h2>
+    <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead>
+    <tbody>${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td>
+      <td>${u.id !== state.user.id ? `<button class="btn danger small" data-action="delete-user" data-id="${u.id}">Remove</button>` : '<span class="muted">you</span>'}</td></tr>`).join('')}</tbody></table>
+    <form class="grid" data-form="add-user">
+      <label>Name<input name="name" required></label>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Password (8+)<input name="password" type="password" minlength="8" required></label>
+      <label>Role<select name="role"><option>biller</option><option>viewer</option><option>clinic</option><option>owner</option></select></label>
+      <button class="btn" type="submit">Add user</button>
+    </form>
+  </div>` : ''}
+  ${isZenvyOwner() ? `
+  <div class="card">
+    <h2>Demo data</h2>
+    <p>Load a clearly-labelled sample clinic to show the platform working — no real patients. Remove it any time.</p>
+    <div class="btnrow">
+      <button class="btn" data-action="demo-load">Load demo data</button>
+      <button class="btn danger" data-action="demo-remove">Remove demo data</button>
+    </div>
+  </div>` : ''}
+  ${isZenvyOwner() ? `
+  <div class="card">
+    <h2>New clinic</h2>
+    <form class="grid" data-form="add-clinic">
+      <label>Clinic name<input name="name" required></label>
+      <label>City<input name="city"></label>
+      <label>State<input name="state"></label>
+      <label>Contact email<input name="contact_email" type="email"></label>
+      <button class="btn" type="submit">Create clinic</button>
+    </form>
+  </div>` : ''}
+  ${isZenvyOwner() && c ? `
+  <div class="card">
+    <h2>Delete clinic</h2>
+    <p>Deletes the clinic currently selected in the picker above — <strong>${esc(c.name)}</strong>. Its users go with it. A clinic that still holds billing records (patients, claims, sessions, authorizations, denials, referrals, ERA lines) cannot be deleted — remove that data first.</p>
+    <div class="btnrow"><button class="btn danger" data-action="delete-clinic">Delete “${esc(c.name)}”</button></div>
+  </div>` : ''}`;
+}
+
+// ------------------------------------------------------- Paddle checkout
+
+let paddleLoading = null; // in-flight Paddle.js <script> load promise
+function loadPaddle() {
+  if (window.Paddle) return Promise.resolve();
+  if (paddleLoading) return paddleLoading;
+  paddleLoading = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.paddle.com/paddle/v2/paddle.js';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Could not load the Paddle checkout script — check your connection and try again.'));
+    document.head.appendChild(s);
+  });
+  return paddleLoading;
+}
+
+/** Open Paddle checkout for the $500/month price (pri_01m8vc7jaa99zxdj0ah34cbq55).
+ *  Fails gracefully when the client-side token is not set: no dead checkout,
+ *  no silent failure — a clear message and the billing email instead.
+ *  On payment the Paddle webhook activates the subscription; this polls the
+ *  subscription endpoint until it flips to active (or 6 tries pass). */
+async function openPaddleCheckout() {
+  const cfg = await get('/api/config');
+  const p = cfg.paddle;
+  if (!p.configured || !p.clientToken) {
+    toast('Checkout is not set up yet — the Paddle client-side token is missing. Email billing@zenvydigitals.online and we will activate your subscription.', true);
+    return;
+  }
+  await loadPaddle();
+  // Paddle.js v2 takes only `token` in Initialize (live is the default);
+  // `environment` is NOT a valid option and throws
+  // "[PADDLE] Unknown option parameter 'environment'". Sandbox is selected
+  // via Paddle.Environment.set('sandbox') instead.
+  if (p.environment === 'sandbox') window.Paddle.Environment.set('sandbox');
+  window.Paddle.Initialize({
+    token: p.clientToken,
+    eventCallback(data) {
+      if (!data || !data.name) return;
+      if (data.name === 'checkout.completed') {
+        toast('Payment received — your subscription activates in a moment.');
+        let tries = 0;
+        const poll = async () => {
+          tries += 1;
+          try {
+            const r = await get(`/api/clinics/${cid()}/subscription`);
+            if (r.subscription.status === 'active' || tries >= 6) { state.cache = {}; renderTab(); return; }
+          } catch { /* keep polling */ }
+          setTimeout(poll, 3000);
+        };
+        setTimeout(poll, 3000);
+      } else if (data.name === 'checkout.error') {
+        toast('Checkout failed — ' + ((data.data && data.data.message) ? data.data.message : 'please try again.'), true);
+      }
+    },
+  });
+  window.Paddle.Checkout.open({
+    settings: { displayMode: 'overlay', theme: 'light', locale: 'en' },
+    items: [{ priceId: p.priceId, quantity: 1 }],
+    customer: { email: state.user.email },
+    customData: { clinic_id: String(cid()) },
+  });
+}
+
+// ------------------------------------------------------------- subscribe
+
+async function renderSubscribe() {
+  const c = clinic();
+  const [{ subscription: s }, cfg] = await Promise.all([
+    get(`/api/clinics/${cid()}/subscription`),
+    get('/api/config'),
+  ]);
+  const statusPill = { none: '', trial: 'warn', active: 'ok', paused: 'warn', cancelled: 'bad' }[s.status] || '';
+  const checkoutReady = cfg.paddle.configured && cfg.paddle.clientToken;
+  const actions = [];
+  if (s.status === 'none' || s.status === 'cancelled') {
+    if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Subscribe — $500/month</button>`);
+  }
+  if (s.status === 'trial') {
+    // LEGACY trial only — the clinic keeps access until trialEndsAt,
+    // then must subscribe like everyone else. No new trial can start.
+    if (checkoutReady) actions.push(`<button class="btn" data-action="sub-activate">Activate — $500/month</button>`);
+    actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel</button>`);
+  }
+  if (s.status === 'active') {
+    actions.push(`<button class="btn ghost" data-action="sub-pause">Pause subscription</button>`);
+    actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel subscription</button>`);
+  }
+  if (s.status === 'paused') {
+    actions.push(`<button class="btn" data-action="sub-resume">Resume subscription</button>`);
+    actions.push(`<button class="btn danger" data-action="sub-cancel">Cancel subscription</button>`);
+  }
+  return `
+  <div class="card subscribe-card">
+    <div class="sub-status"><h2>Subscribe — Zenvy Billing Platform</h2><span class="pill ${statusPill}">${esc(s.status)}</span></div>
+    <div class="price-hero">
+      <div><span class="price">$${s.priceMonthly}</span><span class="per">/month</span></div>
+      <div class="price-note">${esc(c.name)} · Plan: <strong>${esc(s.plan)}</strong>${s.trialEndsAt ? ` · Trial ends: <strong>${esc(s.trialEndsAt)}</strong>` : ''}</div>
+    </div>
+    <p>${s.status === 'none' ? 'Your account is created — <strong>pay $500/month to start using Zenvy</strong>. Your subscription starts the moment Paddle confirms your payment.' : ''}${cfg.paddle.configured
+      ? `Checkout ready — Paddle (${esc(cfg.paddle.environment)}). Your card is charged by Paddle, $500/month, cancel any time. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.`
+      : '<strong>Online checkout is being set up</strong> — the Subscribe button will appear here once checkout is ready. To activate now, email <a href="mailto:billing@zenvydigitals.online">billing@zenvydigitals.online</a> and we will activate your subscription.'}</p>
+    <h3>Billing</h3>
+    <ul class="sub-facts">
+      <li><strong>Price:</strong> $500/month, month-to-month — no contract.</li>
+      <li><strong>Auto-renew:</strong> ${s.autoRenew ? 'ON — your subscription renews automatically each month until you cancel it.' : 'OFF.'}</li>
+      <li><strong>Next billing date:</strong> ${s.nextBillingDate ? esc(s.nextBillingDate) : '—'}</li>
+      <li><strong>Payment method:</strong> ${s.paymentMethodLast4 ? `Card ending in ${esc(s.paymentMethodLast4)} (charged by Paddle)` : 'No card on file — add one at checkout, or see the Paddle customer portal.'}</li>
+    </ul>
+    ${s.cancelAtPeriodEnd ? `<p class="err-text">Cancellation is scheduled — access continues until ${s.nextBillingDate ? esc(s.nextBillingDate) : 'the end of the current period'}.</p>` : ''}
+    <div class="btnrow">${actions.join('')}${s.manageBilling && s.manageBilling.configured ? `<button class="btn ghost" data-action="manage-billing">Manage billing (Paddle portal)</button>` : ''}</div>
+  </div>
+  <div class="card">
+    <h2>What you get for $500/month</h2>
+    <ul class="plan-list">
+      <li>Authorizations tracked before they expire (30 / 14 / 7-day alerts)</li>
+      <li>Claims scrubbed before submission — a failed scrub blocks the submit</li>
+      <li>Denials followed up, oldest first, with appeal deadlines</li>
+      <li>Email alert digests, CSV import/export, weekly reports</li>
+      <li>Free onboarding and data-import help — we set your clinic up with you</li>
+    </ul>
+    <h3>Does it pay for itself?</h3>
+    <p>One $240 paid claim covers almost half a month. Most clinics recover the $500 from a single overturned denial — if it does not recover more than it costs, you walk away. That is the deal.</p>
+    <h3>Honest answers</h3>
+    <ul>
+      <li><strong>Free trial:</strong> none — new clinics pay $500/month first to start.</li>
+      <li><strong>Contract:</strong> none — month-to-month, cancel any time.</li>
+      <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
+      <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
+    </ul>
+  </div>`;
+}
+
+// ------------------------------------------------------------ automation
+
+async function renderAutomation() {
+  // Clinic users see THEIR clinic's automation status (what runs for
+  // them); the platform-level rules and Run-now stay Zenvy-owner only.
+  if (!isZenvyOwner()) {
+    const c = clinic();
+    const [alerts, digests] = await Promise.all([
+      get(`/api/clinics/${cid()}/alerts`),
+      get(`/api/clinics/${cid()}/alert-digests?limit=5`).catch(() => ({ digests: [] })),
+    ]);
+    const auths = alerts.alerts.authExpiries;
+    const deadlines = alerts.alerts.appealDeadlines;
+    return `
+  <div class="card">
+    <h2>Automation — ${esc(c.name)}</h2>
+    <p>These checks run for your clinic every morning in the daily sweep. Rules and manual runs are managed by Zenvy — this page shows what is watching out for you.</p>
+    <table><thead><tr><th>Automation</th><th>Status</th><th>What it does for you</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Authorization expiry alerts</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>Warns 30 / 14 / 7 days before an authorization ends. ${auths.length ? `<strong>${auths.length} authorization${auths.length === 1 ? '' : 's'} expiring within 30 days.</strong>` : 'Nothing expiring within 30 days.'}</td></tr>
+      <tr><td><strong>Appeal deadline alerts</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>Warns when a denial's appeal deadline is within 14 days. ${deadlines.length ? `<strong>${deadlines.length} deadline${deadlines.length === 1 ? '' : 's'} coming up.</strong>` : 'No deadlines within 14 days.'}</td></tr>
+      <tr><td><strong>Daily email digest</strong></td><td>${pillFor(c.alerts_enabled ? 'active' : 'draft')}</td><td>One email a day (when there is something to report) to ${esc(c.alert_email || 'your alert email')}. ${c.alerts_enabled ? '' : '<strong>Alerts are off for this clinic — turn them on in Settings.</strong>'}</td></tr>
+      <tr><td><strong>Claim scrubber</strong></td><td>${pillFor('active')}</td><td>Every claim is scrubbed automatically before it can be submitted — a failed scrub blocks the submit.</td></tr>
+    </tbody></table>
+  </div>
+  <div class="card">
+    <h2>Recent digests</h2>
+    <table><thead><tr><th>Date</th><th>Items</th><th>Status</th></tr></thead>
+    <tbody>${(digests.digests || []).map((d) => `<tr>
+      <td>${esc(d.digest_date)}</td><td>${d.itemCount}</td><td>${pillFor(d.status === 'sent' ? 'passed' : d.status === 'failed' ? 'failed' : 'pending')}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="3">No digests yet.</td></tr>'}</tbody></table>
+    ${isClinicOwner() ? `<div class="btnrow"><button class="btn ghost" data-action="send-digest">Send today's digest now</button></div>` : ''}
+  </div>`;
+  }
+  const [{ rules }, { runs }] = await Promise.all([
+    get('/api/automation/rules'),
+    get('/api/automation/runs?limit=20'),
+  ]);
+  return `
+  <div class="card">
+    <h2>Automation <span class="pill">Zenvy owner only</span></h2>
+    <p>Four rules run every morning in the daily sweep. Turn any rule off and the sweep skips it; run history is below.</p>
+    <p class="muted">Daily sweep: automated checks ~07:45 PKT, alert digest ~08:30 PKT — triggered by an external scheduler calling <code>POST /api/internal/run-daily</code> (CRON_SECRET header). Render free has no cron jobs, so the endpoint is the schedule.</p>
+    <div class="btnrow"><button class="btn" data-action="run-daily">Run daily sweep now</button></div>
+    <table><thead><tr><th>Rule</th><th>On</th><th>Last run</th></tr></thead>
+    <tbody>${rules.map((r) => `<tr>
+      <td><strong>${esc(r.label)}</strong></td>
+      <td><input type="checkbox" data-rule="${esc(r.key)}" ${r.enabled ? 'checked' : ''}></td>
+      <td>${esc(r.lastRunAt ? r.lastRunAt.slice(0, 19).replace('T', ' ') : 'never')}</td>
+    </tr>`).join('')}</tbody></table>
+  </div>
+  <div class="card">
+    <h2>Run history</h2>
+    <table><thead><tr><th>When</th><th>Rule</th><th>Result</th><th>Error</th></tr></thead>
+    <tbody>${runs.map((x) => `<tr>
+      <td>${esc((x.started_at || '').slice(0, 19).replace('T', ' '))}</td>
+      <td>${esc(x.label || x.rule_key)}</td>
+      <td class="muted">${esc(JSON.stringify(x.result || {}))}</td>
+      <td>${esc(x.error || '')}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No runs yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ------------------------------------------------------------------ costs
+
+async function renderCosts() {
+  const { costs } = await get('/api/zenvy/costs');
+  return `
+  <div class="card">
+    <h2>Costs &amp; Model <span class="pill">Zenvy owner only — clinics never see this page</span></h2>
+    <p>What the platform costs to run, and what it earns. Price: <strong>$${costs.priceMonthly}/month per clinic</strong> — new clinics pay first, no free trial.</p>
+    <table><thead><tr><th>Cost</th><th>Per month</th></tr></thead>
+    <tbody>${costs.monthlyCosts.map((c) => `<tr><td>${esc(c.item)}</td><td>${esc(c.cost)}</td></tr>`).join('')}</tbody></table>
+    <h3>Profit</h3>
+    <table><thead><tr><th>Clinics</th><th>Revenue</th><th>Paddle fees</th><th>Hosting</th><th>Net</th><th></th></tr></thead>
+    <tbody>${costs.profit.map((p) => `<tr>
+      <td><strong>${p.clinics}</strong></td><td>$${p.revenue.toLocaleString()}</td><td>$${p.paddleFees}</td>
+      <td>$${p.hosting}</td><td><strong>$${p.net.toLocaleString()}</strong></td><td>${esc(p.note)}</td>
+    </tr>`).join('')}</tbody></table>
+    <ul>${costs.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+  </div>`;
+}
+
+// ----------------------------------------------------------- integrations
+
+async function renderIntegrations() {
+  await loadCache(['claims']); // only claimOptions() is used here
+  const [{ integrations, simulation, note, split, bridge }, batches] = await Promise.all([
+    get('/api/integrations'),
+    get(`/api/clinics/${cid()}/edi/batches`),
+  ]);
+  return `
+  <div class="card">
+    <h2>Integrations <span class="pill sim">Simulation mode — no live vendor connection yet</span></h2>
+    <p>${esc(note)}</p>
+    <p><strong>What syncs where:</strong> sessions, attendance, authorizations and the client roster flow in from your EHR; claim status, payments, denials and AR flow back out. For clearinghouses the flows are the EDI transactions (837 claims out; 276/277 status and 835 ERA in).</p>
+    <p>${esc(split)}</p>
+    <p>${esc(bridge)} <a href="#" data-action="goto-tab" data-tab="import">Import / Export</a> handles ERA files, aging reports and CSVs.</p>
+    <p>Connect your own systems yourself on the <a href="#" data-action="goto-tab" data-tab="connections">My Connections</a> page — no waiting on Zenvy, about 5 minutes per system.</p>
+    <table><thead><tr><th>Vendor</th><th>What it does</th><th>EDI</th><th>Syncs in →</th><th>Syncs out ←</th><th>Mode</th><th>Authorization steps (clinic must complete)</th><th style="min-width:160px">Zenvy owner</th></tr></thead>
+    <tbody>${integrations.map((v) => `<tr>
+      <td><strong>${esc(v.label)}</strong><br><span class="muted">${esc(v.kind)}</span></td>
+      <td>${esc(v.what)}</td><td>${esc(v.edi)}</td>
+      <td><ul>${(v.syncIn || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></td>
+      <td><ul>${(v.syncOut || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></td>
+      <td>${pillFor(v.mode === 'live' ? 'passed' : v.mode === 'simulation' ? 'pending' : 'draft')}<br><span class="muted">${esc(v.mode)}</span></td>
+      <td><ol>${v.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></td>
+      <td>${isZenvyOwner() ? `
+        ${v.mode !== 'simulation' ? `<button class="btn ghost small" data-action="conn-mode" data-id="${v.vendor}" data-mode="simulation">Set simulation</button>` : ''}
+        ${v.mode !== 'off' ? `<button class="btn ghost small" data-action="conn-mode" data-id="${v.vendor}" data-mode="off">Turn off</button>` : ''}
+        <button class="btn small" data-action="conn-mode" data-id="${v.vendor}" data-mode="live">Request live</button>` : '<span class="muted">Zenvy owner only</span>'}</td>
+    </tr>`).join('')}</tbody></table>
+  </div>
+  <div class="card">
+    <h2>EDI — batches &amp; status checks</h2>
+    <p>837 claim batches go out through the clearinghouse (simulation for now). 270/271 eligibility references live on each verification; 835 ERA import is on the ERA tab. Use the 276/277 check to ask the clearinghouse where a submitted claim stands.</p>
+    ${canWrite() ? `
+    <form class="grid" data-form="edi-status-check">
+      <label>Claim<select name="claim_id">${(state.cache.claims || []).filter((c) => ['submitted', 'partial', 'paid', 'denied'].includes(c.status)).map((c) => `<option value="${c.id}">#${c.id} · ${esc(c.cpt_code)} · ${esc(c.date_of_service)} · ${esc(c.status)}</option>`).join('') || '<option value="">No submitted claims</option>'}</select></label>
+      <button class="btn" type="submit">Run 276/277 check</button>
+    </form>
+    <div id="ediResult"></div>` : ''}
+    <h3>837 batches</h3>
+    <table><thead><tr><th>Batch</th><th>Claims</th><th>Billed</th><th>Paid</th></tr></thead>
+    <tbody>${batches.batches.map((b) => `<tr>
+      <td><strong>${esc(b.batchRef)}</strong> <span class="pill sim">SIM</span></td>
+      <td>${b.claimCount}</td><td>${money(b.totalBilled)}</td><td>${money(b.totalPaid)}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="4">No batches yet — submit a claim first.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// ------------------------------------------------------------------ portal
+
+async function renderPortal() {
+  const { portal } = await get('/api/portal');
+  const d = portal.dashboard;
+  const b = portal.branding || {};
+  return `
+  <div class="card"${b.accentColor ? ` style="border-left:4px solid ${esc(b.accentColor)}"` : ''}>
+    <h2>${b.hasLogo ? `<img src="${esc(b.logoDataUrl)}" alt="${esc(b.name)} logo" style="max-height:32px;max-width:140px;vertical-align:middle;margin-right:10px;object-fit:contain;">` : ''}${esc(portal.clinic.name)} — Clinic Portal</h2>
+    ${b.tagline ? `<p class="muted" style="margin-top:-6px">${esc(b.tagline)}</p>` : ''}
+    <p>Your clinic’s billing at a glance. This view shows only your clinic’s data — nothing from any other clinic.</p>
+    <p>Subscription: <strong>${esc(portal.subscription.status)}</strong> · $${portal.subscription.priceMonthly}/month${portal.subscription.trialEndsAt ? ` · trial ends ${esc(portal.subscription.trialEndsAt)}` : ''}</p>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${money(d.recoveredThisMonth)}</div><div class="l">Recovered this month</div></div>
+      <div class="stat"><div class="n">${money(d.openAr)}</div><div class="l">Open AR (${d.openArClaims} claims)</div></div>
+      <div class="stat"><div class="n">${d.openDenials}</div><div class="l">Open denials</div></div>
+      <div class="stat"><div class="n">${d.authsExpiring30d}</div><div class="l">Auths expiring in 30 days</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Recent claims</h2>
+    <table><thead><tr><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Billed</th><th>Paid</th><th>Status</th><th>Risk</th></tr></thead>
+    <tbody>${portal.claims.map((c) => `<tr>
+      <td><strong>#${c.id}</strong></td><td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td>
+      <td>${esc(c.cpt_code)}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
+      <td>${pillFor(c.status)}</td><td>${c.risk_score !== null && c.risk_score !== undefined ? `<strong>${c.risk_score}</strong>` : '<span class="muted">—</span>'}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No claims yet.</td></tr>'}</tbody></table>
+  </div>
+  <div class="card">
+    <h2>Accounts receivable — oldest first</h2>
+    <table><thead><tr><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Balance</th><th>Age</th></tr></thead>
+    <tbody>${portal.ar.map((c) => `<tr>
+      <td><strong>#${c.id}</strong></td><td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td>
+      <td>${esc(c.cpt_code)}</td><td>${money(c.balance)}</td><td>${c.age_days} days</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">Nothing outstanding.</td></tr>'}</tbody></table>
+  </div>
+  <div class="card">
+    <h2>Alerts</h2>
+    ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0
+      ? '<p>Nothing expiring soon.</p>'
+      : `${portal.alerts.authExpiries.map((x) => `<div class="alert-item warn">Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</div>`).join('')}
+         ${portal.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}`}
+  </div>
+  <p class="muted" style="text-align:center">${esc(portal.poweredBy || 'Powered by Zenvy Digitals')}</p>`;
+}
+
+const TAB_RENDER = {
+  dashboard: renderDashboard, patients: renderPatients, referrals: renderReferrals,
+  verifications: renderVerifications,
+  // Fragment renderers live in /screens/*.js, loaded AFTER app.js — so
+  // their references must resolve at CALL time, not at this map's eval
+  // time (a bare reference here throws ReferenceError and kills the app).
+  'batch-eligibility': (...a) => renderBatchEligibility(...a),
+  agent: (...a) => renderAgent(...a),
+  credentialing: (...a) => renderCredentialing(...a),
+  authorizations: renderAuthorizations,
+  sessions: renderSessions, claims: renderClaims,
+  'fee-schedules': renderFeeSchedules, underpayments: renderUnderpayments,
+  'payer-rules': renderPayerRules, 'timely-filing': renderTimelyFiling,
+  denials: renderDenials,
+  appeals: renderAppeals,
+  era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
+  'ar-audit': renderArAudit,
+  analytics: (...a) => renderAnalytics(...a),
+  copay: (...a) => renderCopay(...a), locations: (...a) => renderLocations(...a),
+  import: renderImport,
+  audit: renderAudit, settings: renderSettings,
+  subscribe: renderSubscribe, automation: renderAutomation, costs: renderCosts,
+  integrations: renderIntegrations, connections: (...a) => renderClinicConnections(...a), portal: renderPortal,
+};
+
+/** Settings view when no clinic exists yet (first clinic / demo data). */
+function renderNoClinicSettings() {
+  return `
+  <div class="card">
+    <h2>No clinic yet</h2>
+    <p>Create your first clinic, or load the demo data to look around first.</p>
+    <form class="grid" data-form="add-clinic">
+      <label>Clinic name<input name="name" required></label>
+      <label>City<input name="city"></label>
+      <label>State<input name="state"></label>
+      <label>Contact email<input name="contact_email" type="email"></label>
+      <button class="btn" type="submit">Create clinic</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2>Demo data</h2>
+    <p>Load a clearly-labelled sample clinic to show the platform working — no real patients. Remove it any time.</p>
+    <div class="btnrow">
+      <button class="btn" data-action="demo-load">Load demo data</button>
+      <button class="btn danger" data-action="demo-remove">Remove demo data</button>
+    </div>
+  </div>`;
+}
+
+// ------------------------------------------------- Pass 12: fee schedules
+
+function feeScheduleFormHtml(row, pre) {
+  const isEdit = !!row;
+  const payer = row ? row.payer : (pre ? pre.payer : '');
+  const cpt = row ? row.cpt_code : (pre ? pre.cpt : '97153');
+  const rate = row ? row.rate : '';
+  const eff = row ? (row.effective_from || '') : '';
+  const active = row ? !!row.is_active : true;
+  return `
+  <form class="grid" data-form="${isEdit ? 'edit-fee-schedule' : 'add-fee-schedule'}">
+    ${isEdit ? `<input type="hidden" name="fee_id" value="${row.id}">` : ''}
+    <label>Payer — exactly as on the patient<input name="payer" required value="${esc(payer)}" placeholder="Aetna"></label>
+    <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>Rate $/unit<input name="rate" type="number" min="0" step="0.01" required value="${esc(rate)}" placeholder="25.00"></label>
+    <label>Effective from<input name="effective_from" type="date" value="${esc(eff)}"></label>
+    <label class="check"><input type="checkbox" name="is_active" ${active ? 'checked' : ''}> Active</label>
+    <button class="btn" type="submit">${isEdit ? 'Save rate' : 'Add rate'}</button>
+    ${isEdit ? `<button class="btn ghost" type="button" data-action="fee-edit-cancel">Cancel</button>` : ''}
+  </form>
+  <p class="err-text" id="feeErr" style="display:none"></p>`;
+}
+
+async function renderFeeSchedules() {
+  const { feeSchedules = [] } = await get(`/api/clinics/${cid()}/fee-schedules`);
+  const pre = state.feePrefill || null;
+  state.feePrefill = null;
+  const editRow = state.editFeeId ? feeSchedules.find((f) => f.id === state.editFeeId) : null;
+  const owner = isClinicOwner();
+  return `
+  <div class="card">
+    <h2>Fee schedules</h2>
+    <p>Your contracted rate per payer + CPT, in dollars per unit. The payer name must match the patient payer name exactly, or the rate will not match any claim.</p>
+    ${owner ? feeScheduleFormHtml(editRow, pre) : '<p>Only the clinic owner can add or change rates — viewer and biller accounts are read-only here.</p>'}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>CPT</th><th>Rate $/unit</th><th>Effective from</th><th>Active</th><th></th></tr></thead>
+    <tbody>${feeSchedules.map((f) => `<tr>
+      <td><strong>${esc(f.payer)}</strong></td><td>${esc(f.cpt_code)}</td><td>${money(f.rate)}</td>
+      <td>${esc(f.effective_from || '—')}</td>
+      <td>${f.is_active ? pillFor('active') : '<span class="pill">inactive</span>'}</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-fee-schedule" data-id="${f.id}">Edit</button>
+        <button class="btn danger small" data-action="delete-fee-schedule" data-id="${f.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No fee schedules yet — add the contracted rate for each payer + CPT.</td></tr>'}</tbody></table></div>
+  </div>`;
+}
+
+// -------------------------------------------------- Pass 12: underpayments
+
+async function renderUnderpayments() {
+  const r = await get(`/api/clinics/${cid()}/underpayments`);
+  const underpaid = (r.underpaid || []).slice().sort((a, b) => (b.shortfall || 0) - (a.shortfall || 0));
+  const noRate = r.noRate || [];
+  const totals = r.totals || { underpaidCount: 0, totalShortfall: 0 };
+  const owner = isClinicOwner();
+  return `
+  <div class="card">
+    <h2>Underpayments</h2>
+    <p>A paid claim is underpaid when the payer paid less than your contracted rate (fee schedule) × units. Only paid or partial claims with a payment over $0 are checked.</p>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${totals.underpaidCount}</div><div class="l">claims underpaid</div></div>
+      <div class="stat hero"><div class="n">${money(totals.totalShortfall)}</div><div class="l">Total shortfall</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Underpaid claims</h2>
+    ${underpaid.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Expected</th><th>Shortfall</th></tr></thead>
+    <tbody>${underpaid.map((u) => {
+      const cls = u.shortfall >= u.expected_amount / 2 ? 'shortfall-red' : 'shortfall-amber';
+      return `<tr>
+      <td><strong>#${u.claim_id}</strong></td><td>${esc(u.patient_initials)}</td><td>${esc(u.payer || '—')}</td>
+      <td>${esc(u.cpt_code)}</td><td>${u.units}</td><td>${money(u.billed_amount)}</td><td>${money(u.paid_amount)}</td>
+      <td>${money(u.expected_amount)}</td><td><span class="${cls}">${money(u.shortfall)}</span></td>
+    </tr>`;}).join('')}</tbody></table></div>` : '<p>No underpayments found — every paid claim met its contracted rate.</p>'}
+  </div>
+  <div class="card">
+    <h2>No rate on file — these are NOT underpayments</h2>
+    <p class="muted">These paid claims have no contracted rate for their payer + CPT, so no shortfall can be computed. Add a rate on the Fee Schedules tab and they will be checked next time.</p>
+    ${noRate.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>CPT</th><th>Units</th><th>Paid</th><th></th></tr></thead>
+    <tbody>${noRate.map((u) => `<tr>
+      <td><strong>#${u.claim_id}</strong></td><td>${esc(u.patient_initials)}</td><td>${esc(u.payer || '—')}</td>
+      <td>${esc(u.cpt_code)}</td><td>${u.units}</td><td>${money(u.paid_amount)}</td>
+      <td>${owner ? `<button class="btn small" data-action="underpay-add-rate" data-payer="${esc(u.payer || '')}" data-cpt="${esc(u.cpt_code)}">Add rate</button>` : '<span class="muted">Owner only</span>'}</td>
+    </tr>`).join('')}</tbody></table></div>` : '<p>Every paid claim has a rate on file.</p>'}
+  </div>`;
+}
+
+// ------------------------------------------------------- Pass 12: AR audit
+
+function arAuditReportHtml(rep) {
+  const buckets = [['0-30', '0–30 days'], ['31-60', '31–60 days'], ['61-90', '61–90 days'], ['90+', '90+ days']];
+  const bad = rep.badRows || { count: 0, sample: [] };
+  return `
+  <div class="card">
+    <h2>AR audit result <span class="pill">${esc(rep.source === 'live' ? 'Live data' : 'Uploaded file')}</span></h2>
+    <div class="big">${money(rep.totalAr)}</div>
+    <p class="muted">Total open AR · ${rep.rowsAnalyzed} row(s) analysed${rep.rowsReceived !== undefined ? ` of ${rep.rowsReceived} received` : ''}</p>
+    <div class="statgrid">
+      ${buckets.map(([k, label]) => `<div class="stat"><div class="n">${money((rep.bucketTotals || {})[k] || 0)}</div><div class="l">${label} · ${(rep.bucketCounts || {})[k] || 0} claim(s)</div></div>`).join('')}
+    </div>
+    <h3>At-risk vs actionable</h3>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${money(rep.atRisk)}</div><div class="l">At-risk $ — 90+ days old or denied (counted once when both apply)</div></div>
+      <div class="stat"><div class="n">${money(rep.actionable)}</div><div class="l">Actionable $ — non-denied, 0–90 days</div></div>
+    </div>
+    <p class="muted">At-risk and actionable are computed from the file/live data only.</p>
+    <h3>Top 5 payers</h3>
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Claims</th><th>Amount</th></tr></thead>
+    <tbody>${(rep.topPayers || []).map((p) => `<tr><td><strong>${esc(p.payer)}</strong></td><td>${p.count}</td><td>${money(p.amount)}</td></tr>`).join('') || '<tr class="empty-row"><td colspan="3">No payers in this report.</td></tr>'}</tbody></table></div>
+    <h3>Oldest items — follow up in this order</h3>
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Claim</th><th>Patient</th><th>Amount</th><th>Age</th><th>Date of service</th></tr></thead>
+    <tbody>${(rep.oldestItems || []).map((it) => `<tr><td>${esc(it.payer)}</td><td>${esc(it.claim || '—')}</td><td>${esc(it.patient || '—')}</td><td><strong>${money(it.amount)}</strong></td><td>${it.ageDays} days</td><td>${esc(it.date || '—')}</td></tr>`).join('') || '<tr class="empty-row"><td colspan="6">No open items.</td></tr>'}</tbody></table></div>
+    <h3>Denied claims (${rep.deniedCount} · ${money(rep.deniedTotal)})</h3>
+    ${(rep.deniedItems || []).length ? `<div class="table-wrap"><table><thead><tr><th>Claim</th><th>Payer</th><th>Patient</th><th>Amount</th><th>Code</th><th>Reason</th></tr></thead>
+    <tbody>${rep.deniedItems.map((it) => `<tr><td>${esc(it.claim || '—')}</td><td>${esc(it.payer)}</td><td>${esc(it.patient || '—')}</td><td><strong>${money(it.amount)}</strong></td><td>${esc(it.denialCode || '—')}</td><td>${esc(it.reason || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p>No denied claims in this report.</p>'}
+    <h3>Next actions</h3>
+    <ol>${(rep.nextActions || []).map((a) => `<li>${esc(String(a).replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ol>
+    ${rep.unmatchedEraLines > 0 ? `<p><strong>${rep.unmatchedEraLines} unmatched ERA payment(s) totalling ${money(rep.unmatchedEraTotal)}</strong> — match them on the ERA tab so the AR above isn't overstated.</p>` : ''}
+    ${bad.count > 0 ? `<h3>Rows that could not be used (${bad.count})</h3>
+    <p class="muted">These rows were left out of every total. Showing the first ${bad.sample.length}.</p>
+    <div class="table-wrap"><table><thead><tr><th>Row</th><th>Reason</th></tr></thead>
+    <tbody>${bad.sample.map((b) => `<tr><td>${esc(b.row)}</td><td>${esc(b.reason)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${rep.note ? `<p class="muted">${esc(rep.note)}</p>` : ''}
+  </div>`;
+}
+
+async function renderArAudit() {
+  const source = state.arAuditSource || 'upload';
+  const rep = state.arAuditReport || null;
+  const err = state.arAuditErr || null;
+  return `
+  <div class="card">
+    <h2>AR Audit <span class="pill">self-serve Free AR Audit</span></h2>
+    <p>Upload your aging report (CSV) or run the same audit on this clinic's live data. Nothing is stored — the file is analysed and discarded. Every figure is computed from the rows supplied only; no recovery percentage or forecast is estimated.</p>
+    <div class="btnrow">
+      <button class="btn ${source === 'upload' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="upload">Upload aging report</button>
+      <button class="btn ${source === 'live' ? '' : 'ghost'}" data-action="ar-audit-source" data-source="live">Use my live data</button>
+    </div>
+    <p class="muted" id="arAuditProgress" style="display:none" role="status">Running your AR audit — checking every row…</p>
+    ${err ? `<p class="err-text">${esc(err)}</p>` : ''}
+    ${source === 'upload' ? `
+    <form class="grid" data-form="ar-audit-upload">
+      <label>Aging report (CSV file)<input type="file" name="file" accept=".csv,text/csv"></label>
+      <label>Or paste CSV text<textarea name="csvText" rows="4" placeholder="payer,claim,patient,amount,date_of_service,denied"></textarea></label>
+      <button class="btn" type="submit">Run audit on this file</button>
+    </form>
+    <p class="err-text" id="arAuditErr" style="display:none"></p>
+    <div class="btnrow"><a class="btn ghost" href="data:text/csv;charset=utf-8,payer%2Cclaim%2Cpatient%2Camount%2Cdate_of_service%2Cdenied%0A" download="ar-aging-template.csv">Download blank template (CSV)</a></div>
+    <p class="muted">Template headers: payer, claim, patient, amount, date_of_service, denied. Amounts like $1,234.56 work; dates as YYYY-MM-DD or MM/DD/YYYY; denied as yes/no.</p>` : `
+    <p>Builds the same report from this clinic's own claims, denials and ERA lines — no file needed.</p>
+    <div class="btnrow"><button class="btn" data-action="ar-audit-live">Run audit on live data</button></div>`}
+  </div>
+  ${rep ? arAuditReportHtml(rep) : ''}`;
+}
+
+// ------------------------------------------- Pass 12: payer rules + limits
+
+function payerRuleConfigText(rule) {
+  const cfg = rule.config || {};
+  switch (rule.rule_type) {
+    case 'modifier-required': return `Modifier ${esc(cfg.modifier || '—')} required`;
+    case 'units-max': return `At most ${esc(cfg.maxUnits !== undefined && cfg.maxUnits !== null ? cfg.maxUnits : '—')} unit(s) per claim`;
+    case 'auth-required': return 'Authorization required on every claim';
+    case 'cpt-allowed': return `Allowed CPTs: ${esc((cfg.cptCodes || []).join(', ') || '—')}`;
+    case 'note': return esc(cfg.text || '');
+    default: return esc(JSON.stringify(cfg));
+  }
+}
+
+function payerRuleFormHtml(rule, ruleTypes) {
+  const isEdit = !!rule;
+  const type = rule ? rule.rule_type : (ruleTypes[0] || 'modifier-required');
+  const cfg = rule ? (rule.config || {}) : {};
+  const cpt = rule ? (rule.cpt_code || '') : '';
+  const field = (forType, inner) => `<div data-config-for="${forType}" style="${forType === type ? '' : 'display:none'}">${inner}</div>`;
+  return `
+  <form class="grid" data-form="${isEdit ? 'edit-payer-rule' : 'add-payer-rule'}">
+    ${isEdit ? `<input type="hidden" name="rule_id" value="${rule.id}">` : ''}
+    <label>Payer<input name="payer" required value="${esc(rule ? rule.payer : '')}" placeholder="Aetna"></label>
+    <label>CPT<select name="cpt_code"><option value="">All CPTs</option>${CPTS.map((c) => `<option value="${c}" ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>Rule type<select name="rule_type">${ruleTypes.map((t) => `<option ${t === type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    ${field('modifier-required', `<label>Modifier<input name="modifier" value="${esc(cfg.modifier || '')}" placeholder="59"></label>`)}
+    ${field('units-max', `<label>Max units<input name="maxUnits" type="number" min="1" step="1" value="${esc(cfg.maxUnits !== undefined && cfg.maxUnits !== null ? cfg.maxUnits : '')}"></label>`)}
+    ${field('auth-required', `<p class="muted">No extra setting needed — the rule fires when a claim has no authorization linked.</p>`)}
+    ${field('cpt-allowed', `<span>Allowed CPTs</span><span>${CPTS.map((c) => `<label class="check"><input type="checkbox" name="cptCodes" value="${c}" ${(cfg.cptCodes || []).includes(c) ? 'checked' : ''}> ${c}</label>`).join(' ')}</span>`)}
+    ${field('note', `<label>Note<textarea name="noteText" rows="2">${esc(cfg.text || '')}</textarea></label>`)}
+    <label class="check"><input type="checkbox" name="is_active" ${rule ? (rule.is_active ? 'checked' : '') : 'checked'}> Active</label>
+    <button class="btn" type="submit">${isEdit ? 'Save rule' : 'Add rule'}</button>
+    ${isEdit ? `<button class="btn ghost" type="button" data-action="rule-edit-cancel">Cancel</button>` : ''}
+  </form>
+  <p class="err-text" id="prErr" style="display:none"></p>`;
+}
+
+/** Show only the config field that belongs to the selected rule type. */
+function togglePayerRuleConfig(form) {
+  if (!form) return;
+  const sel = form.querySelector('select[name="rule_type"]');
+  if (!sel) return;
+  form.querySelectorAll('[data-config-for]').forEach((el) => {
+    el.style.display = el.dataset.configFor === sel.value ? '' : 'none';
+  });
+}
+
+async function renderPayerRules() {
+  const [rulesRes, limitsRes] = await Promise.all([
+    get(`/api/clinics/${cid()}/payer-rules`),
+    get(`/api/clinics/${cid()}/filing-limits`),
+  ]);
+  const rules = rulesRes.payerRules || rulesRes.rules || [];
+  const ruleTypes = rulesRes.ruleTypes || ['modifier-required', 'units-max', 'auth-required', 'cpt-allowed', 'note'];
+  const limits = limitsRes.filingLimits || [];
+  const owner = isClinicOwner();
+  const editRule = state.editRuleId ? rules.find((x) => x.id === state.editRuleId) : null;
+  return `
+  <div class="card">
+    <h2>Payer rules</h2>
+    <p><strong>Rules are your clinic's own settings — Zenvy ships no payer defaults. A rule only fires for the payer and CPT you set.</strong></p>
+    <p class="muted">Active rules are checked by the claim scrubber. A "note" rule never fails a scrub — it only warns the biller.</p>
+    ${owner ? payerRuleFormHtml(editRule, ruleTypes) : '<p>Only the clinic owner can add or change rules — viewer and biller accounts are read-only here.</p>'}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>CPT</th><th>Type</th><th>Rule</th><th>Active</th><th></th></tr></thead>
+    <tbody>${rules.map((x) => `<tr>
+      <td><strong>${esc(x.payer)}</strong></td>
+      <td>${x.cpt_code ? esc(x.cpt_code) : '<span class="muted">All CPTs</span>'}</td>
+      <td>${esc(x.rule_type)}</td>
+      <td>${payerRuleConfigText(x)}</td>
+      <td>${owner ? `<input type="checkbox" data-action="toggle-payer-rule" data-id="${x.id}" ${x.is_active ? 'checked' : ''} aria-label="Rule active">` : (x.is_active ? 'Yes' : 'No')}</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-payer-rule" data-id="${x.id}">Edit</button>
+        <button class="btn danger small" data-action="delete-payer-rule" data-id="${x.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No payer rules yet — the scrubber runs its standard checks only.</td></tr>'}</tbody></table></div>
+  </div>
+  <div class="card">
+    <h2>Filing limits</h2>
+    <p class="muted">How many days each payer allows from the date of service to file a claim. A payer with no limit here uses the 365-day default.</p>
+    ${owner ? `<form class="grid" data-form="add-filing-limit">
+      <label>Payer<input name="payer" required placeholder="Aetna"></label>
+      <label>Limit (days)<input name="limit_days" type="number" min="1" step="1" required placeholder="90"></label>
+      <button class="btn" type="submit">Add limit</button>
+    </form>
+    <p class="err-text" id="flErr" style="display:none"></p>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>Payer</th><th>Limit (days)</th><th></th></tr></thead>
+    <tbody>${limits.map((l) => `<tr>
+      <td><strong>${esc(l.payer)}</strong></td><td>${l.limit_days} days</td>
+      <td>${owner ? `
+        <button class="btn ghost small" data-action="edit-filing-limit" data-id="${l.id}" data-days="${l.limit_days}">Edit</button>
+        <button class="btn danger small" data-action="delete-filing-limit" data-id="${l.id}">Delete</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="3">No filing limits set — every payer uses the 365-day default.</td></tr>'}</tbody></table></div>
+  </div>`;
+}
+
+// ------------------------------------------------- Pass 12: timely filing
+
+const BAND_LABEL = { ok: 'OK', 'due-soon': 'Due soon', urgent: 'Urgent', expiring: 'Expiring', expired: 'Expired', filed: 'Filed' };
+const BAND_PILL = { ok: 'ok', 'due-soon': 'warn', urgent: 'urgent', expiring: 'bad', expired: 'expired', filed: 'ok' };
+
+function timelyClaimDetailHtml(it) {
+  return `
+  <div class="card">
+    <h2>Claim #${it.claim_id} <span class="pill ${BAND_PILL[it.band] || ''}">${BAND_LABEL[it.band] || esc(it.band)}</span></h2>
+    <div class="statgrid">
+      <div class="stat"><div class="n">${esc(it.patient_initials)}</div><div class="l">Patient</div></div>
+      <div class="stat"><div class="n">${esc(it.payer || '—')}</div><div class="l">Payer</div></div>
+      <div class="stat"><div class="n">${esc(it.cpt_code)} · ${it.units} unit(s)</div><div class="l">CPT</div></div>
+      <div class="stat"><div class="n">${money(it.billed_amount)}</div><div class="l">Billed</div></div>
+      <div class="stat"><div class="n">${esc(it.date_of_service)}</div><div class="l">Date of service</div></div>
+      <div class="stat"><div class="n">${esc(it.deadline)}</div><div class="l">Filing deadline (${it.limit_days} days${it.limit_source === 'default-365' ? ' — 365-day default' : ''})</div></div>
+      <div class="stat"><div class="n">${it.days_left} day(s)</div><div class="l">Days left</div></div>
+      <div class="stat"><div class="n">${it.filed_on_time === true ? 'Yes' : it.filed_on_time === false ? 'No — filed late' : 'Not filed yet'}</div><div class="l">Filed on time</div></div>
+    </div>
+    <p class="muted">Status: ${esc(it.status)}${it.submitted_at ? ` · submitted ${esc(String(it.submitted_at).slice(0, 10))}` : ''}.</p>
+    <div class="btnrow">
+      <button class="btn ghost" data-action="goto-tab" data-tab="claims">Open in Claims</button>
+      <button class="btn ghost" data-action="timely-claim-close">Close detail</button>
+    </div>
+  </div>`;
+}
+
+async function renderTimelyFiling() {
+  const r = await get(`/api/clinics/${cid()}/timely-filing`);
+  const items = r.items || [];
+  const counts = r.counts || {};
+  const attention = r.attention || 0;
+  const detail = state.timelyClaimId ? items.find((i) => i.claim_id === state.timelyClaimId) : null;
+  return `
+  <div class="card">
+    <h2>Timely filing</h2>
+    <p>Every payer gives a filing window from the date of service — miss it and the denial is unrecoverable. Claims are listed most urgent first; click a row to see the claim detail.</p>
+    <div class="statgrid">
+      <div class="stat hero"><div class="n">${attention}</div><div class="l">claims need attention</div></div>
+      <div class="stat"><div class="n">${counts.ok || 0}</div><div class="l">OK</div></div>
+      <div class="stat"><div class="n">${counts['due-soon'] || 0}</div><div class="l">Due soon</div></div>
+      <div class="stat"><div class="n">${counts.urgent || 0}</div><div class="l">Urgent</div></div>
+      <div class="stat"><div class="n">${counts.expiring || 0}</div><div class="l">Expiring</div></div>
+      <div class="stat"><div class="n">${counts.expired || 0}</div><div class="l">Expired</div></div>
+      <div class="stat"><div class="n">${counts.filed || 0}</div><div class="l">Filed</div></div>
+    </div>
+  </div>
+  ${detail ? timelyClaimDetailHtml(detail) : ''}
+  <div class="card">
+    <h2>Claims by deadline</h2>
+    ${items.length ? `<div class="table-wrap"><table><thead><tr><th>Claim #</th><th>Patient</th><th>Payer</th><th>Status</th><th>Date of service</th><th>Deadline</th><th>Days left</th><th>Filed on time</th><th>Band</th></tr></thead>
+    <tbody>${items.map((it) => `<tr data-action="timely-claim" data-id="${it.claim_id}" style="cursor:pointer" title="Open claim detail">
+      <td><strong>#${it.claim_id}</strong></td><td>${esc(it.patient_initials)}</td><td>${esc(it.payer || '—')}</td>
+      <td>${pillFor(it.status)}</td><td>${esc(it.date_of_service)}</td>
+      <td>${esc(it.deadline)}${it.limit_source === 'default-365' ? `<br><span class="muted">365-day default — <a href="#" data-action="goto-tab" data-tab="payer-rules">set this payer's real limit</a></span>` : `<br><span class="muted">${it.limit_days}-day limit</span>`}</td>
+      <td>${it.days_left} day${it.days_left === 1 ? '' : 's'}</td>
+      <td>${it.filed_on_time === true ? 'Yes' : it.filed_on_time === false ? 'No' : 'Not filed yet'}</td>
+      <td><span class="pill ${BAND_PILL[it.band] || ''}">${BAND_LABEL[it.band] || esc(it.band)}</span></td>
+    </tr>`).join('')}</tbody></table></div>` : '<p>No open claims to track — paid claims are done.</p>'}
+  </div>`;
+}
+
+// ------------------------------------------------------- Pass 12: PWA card
+
+/** Phone app + push alerts card (Pass 12 #54). Renders into every
+ *  [data-pwa-card] slot on the current tab (dashboard + settings).
+ *  pwa.js calls this on install-prompt / install events when present.
+ *  Reads the global pwaStatus that pwa.js maintains; safe to call
+ *  before pwa.js has refreshed it (shows the not-set-up states).
+ *  Pass 13.2: while VAPID is not configured on the server, the card
+ *  says NOTHING about push alerts — it must not announce a missing
+ *  feature on every dashboard. The in-app watch alerts (which work
+ *  today with no server push) and the install prompt still show. */
+function pwaCardHtml() {
+  if (typeof pwaStatus === 'undefined' || !pwaStatus) {
+    return '<p class="muted">Phone app &amp; alerts are loading…</p>';
+  }
+  const s = pwaStatus;
+  let install = '';
+  if (s.installed) install = '<p><strong>Installed on this phone ✓</strong></p>';
+  else if (s.installable) install = '<p>Install Zenvy on this phone for one-tap access.</p><div class="btnrow"><button class="btn" data-action="pwa-install">Install app</button></div>';
+  let alerts = '';
+  if (!s.supported) alerts = '<p>Push alerts aren\'t supported in this browser.</p>';
+  else if (!s.vapidConfigured) alerts = ''; // VAPID not set up yet — no line at all (Pass 13.2)
+  else if (!s.subscribed) alerts = '<p>Get denial and auth-expiry alerts on this phone, even when the app is closed.</p><div class="btnrow"><button class="btn" data-action="pwa-subscribe">Turn on phone alerts</button></div>';
+  else alerts = '<p><strong>Alerts on for this phone</strong></p><div class="btnrow"><button class="btn ghost" data-action="pwa-unsubscribe">Turn off</button></div>';
+  const inApp = s.supported ? '<p class="muted">While the app is open, new urgent denials and authorizations expiring within 7 days also alert here.</p>' : '';
+  return install + alerts + inApp;
+}
+
+function renderPwaCard() {
+  document.querySelectorAll('[data-pwa-card]').forEach((slot) => {
+    slot.innerHTML = pwaCardHtml();
+    // Hide the whole card only when nothing remains in it (Pass 13.2):
+    // a dashboard card with an empty slot and no other content goes
+    // away entirely; the Settings card keeps its explainer paragraph
+    // above the slot, so it stays.
+    const card = slot.closest('.card');
+    if (card) {
+      const hasOther = [...card.children].some((el) => el !== slot && el.tagName !== 'H2' && el.textContent.trim() !== '');
+      card.classList.toggle('hidden', slot.innerHTML.trim() === '' && !hasOther);
+    }
+  });
+}
+
+// ------------------------------------------------------------ form handling
+
+function formData(form) {
+  const data = {};
+  for (const el of new FormData(form).entries()) data[el[0]] = el[1];
+  // Unchecked checkboxes must read as false.
+  for (const cb of form.querySelectorAll('input[type="checkbox"]')) data[cb.name] = cb.checked;
+  return data;
+}
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target;
+  if (!form.dataset || !form.dataset.form) return;
+  e.preventDefault();
+  const kind = form.dataset.form;
+  // Forms owned by screen fragments (branding, credentialing) wire
+  // themselves on #tabContent — the global handler must not re-render
+  // over them (it would close the inline editor they just opened).
+  if (kind === 'branding' || kind === 'add-credential' || kind === 'edit-credential') return;
+  try {
+    const data = formData(form);
+    if (kind === 'setup') {
+      await post('/api/auth/register', data);
+      const me = await get('/api/auth/me');
+      state.user = me.user || me.me || null;
+      toast('Owner account created — welcome.');
+      return showApp();
+    }
+    if (kind === 'login') {
+      try {
+        const r = await post('/api/auth/login', data);
+        state.user = r.user;
+        toast('Signed in.');
+        return showApp();
+      } catch (err) {
+        // Unverified account: the server says so in the 403 body — send
+        // them to the code screen instead of a dead "incorrect" error.
+        if (err.body && err.body.needsVerification && err.body.email) {
+          toast('Please verify your email first — we sent you a 6-digit code.', true);
+          return showVerifyCode(err.body.email, {});
+        }
+        throw err;
+      }
+    }
+    if (kind === 'subscribe') {
+      const r = await post('/api/public/start-signup', data);
+      if (r.needsVerification) {
+        // The account exists but stays inactive until the emailed code
+        // is entered — never sign them in before verification.
+        history.replaceState(null, '', location.pathname);
+        toast('Account created — check your email for the 6-digit code.');
+        return showVerifyCode(r.email, { codeEmailSent: r.codeEmailSent, emailError: r.emailError });
+      }
+      state.user = r.user;
+      history.replaceState(null, '', location.pathname);
+      toast('Account created — complete your $500/month subscription to start.');
+      return showApp();
+    }
+    if (kind === 'verify-code') {
+      const r = await post('/api/public/verify-email', { email: data.email, code: data.code });
+      state.user = r.user;
+      history.replaceState(null, '', location.pathname);
+      toast('Email verified — welcome to Zenvy. Complete your $500/month subscription on the Subscribe page to start.');
+      return showApp();
+    }
+    if (kind === 'forgot-password') {
+      const r = await post('/api/public/forgot-password', { email: data.email });
+      toast(r.message || 'If an account exists for that email, a reset code is on its way.');
+      return showReset(data.email);
+    }
+    if (kind === 'reset-password') {
+      const r = await post('/api/public/reset-password', { email: data.email, code: data.code, newPassword: data.newPassword });
+      toast(r.message || 'Password updated — sign in with your new password.');
+      return showLogin();
+    }
+    if (kind === 'add-patient') {
+      await post(`/api/clinics/${cid()}/patients`, data);
+      toast('Patient added.');
+    } else if (kind === 'add-referral') {
+      await post(`/api/clinics/${cid()}/referrals`, data);
+      toast('Referral added.');
+    } else if (kind === 'add-verification') {
+      await post(`/api/clinics/${cid()}/verifications`, { ...data, patient_id: Number(data.patient_id) });
+      toast('Verification added.');
+    } else if (kind === 'add-authorization') {
+      await post(`/api/clinics/${cid()}/authorizations`, { ...data, patient_id: Number(data.patient_id) });
+      toast('Authorization added.');
+    } else if (kind === 'add-session') {
+      await post(`/api/clinics/${cid()}/sessions`, {
+        ...data, patient_id: Number(data.patient_id),
+        authorization_id: data.authorization_id ? Number(data.authorization_id) : undefined,
+      });
+      toast('Session added.');
+    } else if (kind === 'add-claim') {
+      await post(`/api/clinics/${cid()}/claims`, {
+        ...data, patient_id: Number(data.patient_id),
+        authorization_id: data.authorization_id ? Number(data.authorization_id) : undefined,
+      });
+      toast('Claim added — run the scrubber before submitting.');
+    } else if (kind === 'add-denial') {
+      await post(`/api/clinics/${cid()}/denials`, { ...data, claim_id: Number(data.claim_id) });
+      toast('Denial recorded.');
+    } else if (kind === 'clinic-flags') {
+      const r = await patch(`/api/clinics/${cid()}`, data);
+      state.clinics = state.clinics.map((c) => (c.id === r.clinic.id ? r.clinic : c));
+      toast('Settings saved.');
+    } else if (kind === 'add-user') {
+      await post('/api/auth/register', { ...data, clinic_id: cid() });
+      toast('User added.');
+    } else if (kind === 'add-clinic') {
+      const r = await post('/api/clinics', data);
+      state.clinics.push(r.clinic);
+      $('#clinicSelect').innerHTML = state.clinics.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+      toast('Clinic created.');
+    } else if (kind === 'appeal-generate') {
+      const r = await post(`/api/clinics/${cid()}/denials/${data.denial_id}/appeal-draft`, {});
+      state.selectedAppeal = r.draft.id;
+      toast(`Appeal draft generated (${r.templateLabel}). Edit it before filing.`);
+    } else if (kind === 'edit-appeal') {
+      await patch(`/api/clinics/${cid()}/appeal-drafts/${data.draft_id}`, { draft_text: data.draft_text, status: data.status });
+      state.selectedAppeal = null;
+      toast('Appeal draft saved.');
+    } else if (kind === 'edi-status-check') {
+      const r = await post(`/api/clinics/${cid()}/claims/${data.claim_id}/status-check`, {});
+      const box = $('#ediResult');
+      if (box) {
+        box.innerHTML = `<p><strong>276/277 check:</strong> ${esc(r.answer.message)}<br><span class="muted">276 ref ${esc(r.edi276Ref)} · 277 ref ${esc(r.edi277Ref)} · Simulation mode</span></p>`;
+      }
+      toast(r.answer.message);
+    } else if (kind === 'era-import') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const rows = parseCsv(await readFileAsText(file));
+      const r = await post(`/api/clinics/${cid()}/era/import`, { rows });
+      $('#eraPreview').innerHTML = `<p><strong>Imported ${r.summary.total} ERA line(s):</strong> ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.</p>`;
+      toast(`ERA imported: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
+    } else if (kind === 'era-auto-import') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const rows = parseCsv(await readFileAsText(file));
+      const r = await post(`/api/clinics/${cid()}/era/import`, { rows, auto_post: !!data.auto_post });
+      const box = $('#eraAutoResult');
+      if (box) box.innerHTML = `<p><strong>Imported ${r.summary.total} ERA line(s):</strong> ${r.summary.matched} matched (${Math.round(r.summary.matchRate * 100)}% match rate), ${r.summary.autoPosted} auto-posted, ${r.summary.unmatched} unmatched.</p>`;
+      toast(`ERA imported: ${r.summary.matched} matched, ${r.summary.autoPosted} auto-posted.`);
+    } else if (kind === 'batch-eligibility') {
+      // NOTE: app.js formData() collapses same-name checkboxes, so read
+      // the checked boxes directly instead of using `data`.
+      const patientIds = [...form.querySelectorAll('input[name="patient_ids"]:checked')].map((cb) => Number(cb.value));
+      const r = await post(`/api/clinics/${cid()}/verifications/batch`, { patient_ids: patientIds });
+      toast(`Batch verification started: ${r.summary.created} created, ${r.summary.skipped} already pending.`);
+    } else if (kind === 'record-verification-result') {
+      if (data.coverage_start && data.coverage_end && data.coverage_end < data.coverage_start) {
+        toast('Coverage end cannot be before coverage start.', true);
+        return;
+      }
+      const body = { coverage_start: data.coverage_start || null, coverage_end: data.coverage_end || null, notes: data.notes || null };
+      if (data.result === 'eligible') body.status = 'eligible';
+      else if (data.result === 'not_eligible') body.status = 'ineligible';
+      else if (data.result === 'needs_info') { body.status = 'pending'; body.notes = `Needs info — ${data.notes || 'waiting on the payer.'}`; }
+      await patch(`/api/clinics/${cid()}/verifications/${data.verification_id}`, body);
+      toast('Verification result recorded.');
+    } else if (kind === 'add-location') {
+      await post(`/api/clinics/${cid()}/locations`, { name: data.name, city: data.city, state: data.state, timezone: data.timezone });
+      toast('Location added.');
+    } else if (kind === 'edit-location') {
+      const body = {};
+      for (const f of ['name', 'city', 'state', 'timezone']) if (data[f]) body[f] = data[f];
+      if (data.is_primary) body.is_primary = true;
+      await patch(`/api/clinics/${cid()}/locations/${data.location_id}`, body);
+      toast('Location updated.');
+    } else if (kind === 'record-copay-payment') {
+      const body = {
+        patient_id: Number(data.patient_id), amount: Number(data.amount),
+        method: data.method || 'phone', paid_at: data.paid_at || undefined, notes: data.notes || undefined,
+      };
+      if (data.claim_id) body.claim_id = Number(data.claim_id);
+      await post(`/api/clinics/${cid()}/copay/payments`, body);
+      toast('Copay payment recorded.');
+    } else if (kind === 'assign-location') {
+      const body = { location_id: data.location_id ? Number(data.location_id) : null };
+      if (data.patient_id) { body.entity = 'patient'; body.id = Number(data.patient_id); }
+      else if (data.claim_id) { body.entity = 'claim'; body.id = Number(data.claim_id); }
+      else if (data.authorization_id) { body.entity = 'authorization'; body.id = Number(data.authorization_id); }
+      else { toast('Choose a patient, claim or authorization to assign.', true); return; }
+      await post(`/api/clinics/${cid()}/locations/assign`, body);
+      toast('Location assigned.');
+    } else if (kind === 'conn-credentials') {
+      const vendor = form.dataset.vendor;
+      const fields = {};
+      for (const el of new FormData(form).entries()) fields[el[0]] = el[1];
+      await post(`/api/clinics/${cid()}/connections/${vendor}/credentials`, { fields });
+      toast('Credentials saved (encrypted). Test the connection next.');
+    } else if (kind === 'conn-sync') {
+      const vendor = form.dataset.vendor;
+      const body = {};
+      for (const f of ['sync_enabled', 'sync_sessions', 'sync_authorizations', 'sync_claims', 'sync_era']) {
+        if (data[f] !== undefined) body[f] = !!data[f];
+      }
+      await patch(`/api/clinics/${cid()}/connections/${vendor}`, body);
+      toast('Sync settings saved.');
+    } else if (kind === 'change-password') {
+      await post('/api/auth/change-password', { currentPassword: data.currentPassword, newPassword: data.newPassword });
+      toast('Password changed — you are signed out everywhere else.');
+    } else if (kind === 'add-fee-schedule' || kind === 'edit-fee-schedule') {
+      const isEdit = kind === 'edit-fee-schedule';
+      const body = {
+        payer: data.payer, cpt_code: data.cpt_code, rate: Number(data.rate),
+        effective_from: data.effective_from || null, is_active: !!data.is_active,
+      };
+      try {
+        if (isEdit) {
+          await patch(`/api/clinics/${cid()}/fee-schedules/${data.fee_id}`, body);
+          state.editFeeId = null;
+          toast('Fee schedule updated.');
+        } else {
+          await post(`/api/clinics/${cid()}/fee-schedules`, body);
+          toast('Fee schedule added.');
+        }
+      } catch (err) {
+        const box = $('#feeErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'ar-audit-upload') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const ta = form.querySelector('textarea[name="csvText"]');
+      const prog = document.getElementById('arAuditProgress');
+      const submitBtn = form.querySelector('button[type="submit"]');
+      try {
+        let csvText = ta ? ta.value : '';
+        if (file) csvText = await readFileAsText(file);
+        if (!csvText.trim()) throw new Error('Upload a CSV file or paste your aging report first.');
+        // Progress (B8c): the audit takes >8 s on live data with no
+        // feedback. Show progress and disable the button while it runs.
+        if (prog) prog.style.display = 'block';
+        if (submitBtn) submitBtn.disabled = true;
+        const r = await post(`/api/clinics/${cid()}/ar-audit`, { csvText });
+        state.arAuditReport = r.report;
+        state.arAuditSource = 'upload';
+        state.arAuditErr = null;
+        toast('AR audit ready.');
+      } catch (err) {
+        if (prog) prog.style.display = 'none';
+        if (submitBtn) submitBtn.disabled = false;
+        const box = $('#arAuditErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'add-payer-rule' || kind === 'edit-payer-rule') {
+      const isEdit = kind === 'edit-payer-rule';
+      const cfg = {};
+      if (data.rule_type === 'modifier-required') cfg.modifier = (data.modifier || '').trim();
+      else if (data.rule_type === 'units-max') cfg.maxUnits = Number(data.maxUnits);
+      else if (data.rule_type === 'cpt-allowed') cfg.cptCodes = [...form.querySelectorAll('input[name="cptCodes"]:checked')].map((cb) => cb.value);
+      else if (data.rule_type === 'note') cfg.text = (data.noteText || '').trim();
+      const body = { payer: data.payer, cpt_code: data.cpt_code || null, rule_type: data.rule_type, config: cfg, is_active: !!data.is_active };
+      try {
+        if (isEdit) {
+          await patch(`/api/clinics/${cid()}/payer-rules/${data.rule_id}`, body);
+          state.editRuleId = null;
+          toast('Payer rule updated.');
+        } else {
+          await post(`/api/clinics/${cid()}/payer-rules`, body);
+          toast('Payer rule added.');
+        }
+      } catch (err) {
+        const box = $('#prErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'add-filing-limit') {
+      try {
+        await post(`/api/clinics/${cid()}/filing-limits`, { payer: data.payer, limit_days: Number(data.limit_days) });
+        toast('Filing limit added.');
+      } catch (err) {
+        const box = $('#flErr');
+        if (box) { box.textContent = err.message; box.style.display = 'block'; }
+        else toast(err.message, true);
+        return;
+      }
+    } else if (kind === 'csv-import') {
+      const file = form.querySelector('input[type="file"]').files[0];
+      const rows = parseCsv(await readFileAsText(file));
+      const type = data.type;
+      const prev = await post(`/api/clinics/${cid()}/import/${type}/preview`, { rows });
+      const box = $('#csvPreview');
+      box.innerHTML = `
+        <p><strong>Preview:</strong> ${prev.summary.ready} ready, ${prev.summary.needsFixing} need fixing, ${prev.summary.duplicates} duplicates.</p>
+        <table><thead><tr><th>Row</th><th>Status</th><th>Issues</th></tr></thead>
+        <tbody>${prev.preview.map((v, i) => `<tr><td>${i + 1}</td><td>${pillFor(v.status === 'ready' ? 'passed' : v.status === 'duplicate' ? 'pending' : 'failed')}</td><td>${esc(v.errors.join('; '))}</td></tr>`).join('')}</tbody></table>
+        ${prev.summary.ready > 0 ? `<div class="btnrow"><button class="btn" id="csvDoImport">Import ${prev.summary.ready} ready row(s)</button></div>` : ''}`;
+      const btn = $('#csvDoImport');
+      if (btn) {
+        btn.onclick = async () => {
+          try {
+            const r2 = await post(`/api/clinics/${cid()}/import/${type}`, { rows });
+            toast(`Imported: ${r2.inserted} inserted, ${r2.skipped} skipped, ${r2.failed.length} failed.`);
+            state.cache = {};
+            renderTab();
+          } catch (err2) { toast(err2.message, true); }
+        };
+      }
+      return; // preview only; do not re-render yet
+    }
+    state.cache = {};
+    renderTab();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// ------------------------------------------------------------ click actions
+
+/** Two-step destructive buttons (Pass 13.2, B2): a single stray click
+ *  must never wipe data. window.confirm() alone is not enough — a
+ *  headless browser auto-accepts it, so one accidental click on
+ *  "Remove sample data" deleted the test clinic's sample rows
+ *  mid-test (audit "remove demo", 02:01 PKT). First click only ARMS
+ *  the button (label changes, 6-second window); only a second,
+ *  deliberate click on the same button runs the action. The button is
+ *  re-created on every render, so no armed state ever survives a
+ *  re-render. */
+const ARM_MS = 6000;
+function armButton(btn, armLabel) {
+  if (btn.dataset.armed === '1') {
+    btn.dataset.armed = '';
+    btn.textContent = btn.dataset.origLabel || 'Remove';
+    clearTimeout(btn._armTimer);
+    return true; // second click — proceed
+  }
+  btn.dataset.origLabel = btn.textContent;
+  btn.dataset.armed = '1';
+  btn.textContent = armLabel;
+  clearTimeout(btn._armTimer);
+  btn._armTimer = setTimeout(() => {
+    btn.dataset.armed = '';
+    btn.textContent = btn.dataset.origLabel || 'Remove';
+  }, ARM_MS);
+  return false; // first click — armed only
+}
+
+document.addEventListener('click', async (e) => {
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn) {
+    state.tab = tabBtn.dataset.tab;
+    state.cache = {};
+    renderTab();
+    return;
+  }
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  // Actions owned by screen fragments (credentialing, branding) wire
+  // themselves on #tabContent — the global handler must not re-render
+  // over them (it would close the inline editor they just opened).
+  if (action.startsWith('cred-') || action.startsWith('brand-')) return;
+  const id = btn.dataset.id;
+  try {
+    if (action === 'goto-tab') {
+      state.tab = btn.dataset.tab;
+      state.cache = {};
+      renderTab();
+      return;
+    } else if (action === 'set-primary-location') {
+      await patch(`/api/clinics/${cid()}/locations/${id}`, { is_primary: true });
+      toast('Primary location updated.');
+    } else if (action === 'delete-location') {
+      if (!confirm('Deleting a location unlinks its patients, claims and authorizations back to the main location — nothing is deleted with it.')) return;
+      await del(`/api/clinics/${cid()}/locations/${id}`);
+      toast('Location deleted.');
+    } else if (action === 'conn-test') {
+      const r = await post(`/api/clinics/${cid()}/connections/${id}/test`, {});
+      toast(r.reason || (r.testResult === 'passed' ? 'Connection test passed.' : 'Connection test failed.'), r.testResult !== 'passed');
+    } else if (action === 'conn-delete') {
+      if (!confirm('Remove the saved credentials for this system? The connection goes back to “not connected”.')) return;
+      await del(`/api/clinics/${cid()}/connections/${id}`);
+      toast('Credentials removed.');
+    } else if (action === 'sign-out-everywhere') {
+      if (!confirm('Sign out everywhere? Your sessions on every device end, including this one — you will need to sign in again.')) return;
+      await post('/api/auth/sessions/revoke-all', {});
+      state.user = null;
+      state.clinics = [];
+      state.clinicId = null;
+      closeUserMenu();
+      history.replaceState(null, '', location.pathname);
+      $('#appView').classList.add('hidden');
+      $('#whoBox').classList.add('hidden');
+      const chip = document.getElementById('sideUserChip');
+      if (chip) chip.classList.add('hidden');
+      $('#clinicPicker').classList.add('hidden');
+      showLogin();
+      return;
+    } else if (action === 'delete-patient') {
+      if (!confirm('Delete this patient? Their referrals are unlinked and closed.')) return;
+      await del(`/api/clinics/${cid()}/patients/${id}`);
+      toast('Patient deleted.');
+    } else if (action === 'discharge-patient') {
+      await patch(`/api/clinics/${cid()}/patients/${id}`, { status: 'discharged' });
+      toast('Patient discharged.');
+    } else if (action === 'delete-referral') {
+      if (!confirm('Delete this referral?')) return;
+      await del(`/api/clinics/${cid()}/referrals/${id}`);
+      toast('Referral deleted.');
+    } else if (action === 'convert-referral') {
+      const payer = prompt('Payer for the new patient (optional):', '') || undefined;
+      const memberId = prompt('Member ID for the new patient (optional):', '') || undefined;
+      const r = await post(`/api/clinics/${cid()}/referrals/${id}/convert`, { payer, member_id: memberId });
+      toast(`Referral converted — patient ${r.patient.initials} created.`);
+    } else if (action === 'use-units') {
+      const n = prompt('How many units were used?', '1');
+      if (n === null) return;
+      const used = Number(btn.dataset.used || 0) + Number(n);
+      if (!Number.isFinite(used) || used < 0) { toast('Enter a valid number of units.', true); return; }
+      await patch(`/api/clinics/${cid()}/authorizations/${id}`, { units_used: used });
+      toast('Units updated.');
+    } else if (action === 'delete-auth') {
+      if (!confirm('Delete this authorization? Its sessions are unlinked and kept.')) return;
+      const r = await del(`/api/clinics/${cid()}/authorizations/${id}`);
+      toast(`Authorization deleted (${r.sessionsUnlinked || 0} session(s) unlinked).`);
+    } else if (action === 'delete-session') {
+      if (!confirm('Delete this session?')) return;
+      await del(`/api/clinics/${cid()}/sessions/${id}`);
+      toast('Session deleted.');
+    } else if (action === 'session-to-claim') {
+      const r = await post(`/api/clinics/${cid()}/sessions/${id}/create-claim`, {});
+      toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
+    } else if (action === 'scrub-claim') {
+      const r = await post(`/api/clinics/${cid()}/claims/${id}/scrub`, {});
+      const warns = (r.scrub.errors || []).filter((x) => x.severity === 'warning');
+      if (!r.scrub.passed) {
+        toast(`Scrub failed: ${r.scrub.errors.filter((x) => x.severity === 'error').map((x) => x.message).join(' ')}`, true);
+      } else if (warns.length) {
+        toast(`Scrub passed with warnings — ${warns.map((x) => x.message).join(' ')}`);
+      } else {
+        toast('Scrub passed — claim is ready to submit.');
+      }
+    } else if (action === 'score-claim') {
+      const r = await post(`/api/clinics/${cid()}/claims/${id}/risk`, {});
+      toast(`Denial risk ${r.risk.score}/100 (${r.risk.band}) — ${r.risk.factors.length} factor(s).`, r.risk.band === 'high');
+    } else if (action === 'edi-status-check') {
+      const r = await post(`/api/clinics/${cid()}/claims/${id}/status-check`, {});
+      toast(`${r.answer.message} (277 ref ${r.edi277Ref}, simulation)`);
+    } else if (action === 'appeal-edit') {
+      state.selectedAppeal = Number(id);
+    } else if (action === 'appeal-edit-cancel') {
+      state.selectedAppeal = null;
+    } else if (action === 'appeal-file') {
+      const r = await post(`/api/clinics/${cid()}/appeal-drafts/${id}/file`, {});
+      toast(`Appeal filed — denial is now ${r.denialStatus}.`);
+    } else if (action === 'appeal-delete') {
+      if (!confirm('Delete this appeal draft? The denial itself is kept.')) return;
+      await del(`/api/clinics/${cid()}/appeal-drafts/${id}`);
+      toast('Appeal draft deleted.');
+    } else if (action === 'conn-mode') {
+      const r = await post(`/api/integrations/${id}/mode`, { mode: btn.dataset.mode });
+      toast(`${r.vendor}: mode is now ${r.mode}.`);
+    } else if (action === 'submit-claim') {
+      const r = await post(`/api/clinics/${cid()}/claims/${id}/submit`, {});
+      toast(`Submitted (simulation) — batch ${r.claim.clearinghouse_batch_ref}, payer claim ${r.claim.payer_claim_number}.`);
+    } else if (action === 'duplicate-claim') {
+      const r = await post(`/api/clinics/${cid()}/claims/${id}/duplicate`, {});
+      toast(`Claim duplicated as draft #${r.claim.id}.`);
+    } else if (action === 'record-payment') {
+      const amt = prompt('Payment amount ($):', '');
+      if (amt === null) return;
+      await post(`/api/clinics/${cid()}/claims/${id}/record-payment`, { amount: Number(amt) });
+      toast('Payment recorded.');
+    } else if (action === 'delete-claim') {
+      if (!confirm('Delete this claim? Any linked session is unlinked and can be billed again.')) return;
+      const r = await del(`/api/clinics/${cid()}/claims/${id}`);
+      toast('Claim deleted. ' + (r.note || ''));
+    } else if (action === 'edit-fee-schedule') {
+      state.editFeeId = Number(id);
+    } else if (action === 'fee-edit-cancel') {
+      state.editFeeId = null;
+    } else if (action === 'delete-fee-schedule') {
+      if (!confirm('Delete this fee schedule rate? Underpayment checks for this payer + CPT will stop until a rate is added again.')) return;
+      await del(`/api/clinics/${cid()}/fee-schedules/${id}`);
+      toast('Fee schedule deleted.');
+    } else if (action === 'underpay-add-rate') {
+      state.feePrefill = { payer: btn.dataset.payer || '', cpt: btn.dataset.cpt || '97153' };
+      state.tab = 'fee-schedules';
+    } else if (action === 'ar-audit-source') {
+      state.arAuditSource = btn.dataset.source || 'upload';
+    } else if (action === 'ar-audit-live') {
+      const prog = document.getElementById('arAuditProgress');
+      if (prog) prog.style.display = 'block';
+      btn.disabled = true;
+      try {
+        const r = await get(`/api/clinics/${cid()}/ar-audit/live`);
+        state.arAuditReport = r.report;
+        state.arAuditSource = 'live';
+        state.arAuditErr = null;
+        toast('Live AR audit ready.');
+      } catch (err) {
+        state.arAuditErr = err.message;
+        toast(err.message, true);
+      } finally {
+        if (prog) prog.style.display = 'none';
+        btn.disabled = false;
+      }
+    } else if (action === 'edit-payer-rule') {
+      state.editRuleId = Number(id);
+    } else if (action === 'rule-edit-cancel') {
+      state.editRuleId = null;
+    } else if (action === 'toggle-payer-rule') {
+      await patch(`/api/clinics/${cid()}/payer-rules/${id}`, { is_active: btn.checked });
+      toast(btn.checked ? 'Payer rule active.' : 'Payer rule paused.');
+    } else if (action === 'delete-payer-rule') {
+      if (!confirm('Delete this payer rule? The scrubber will stop applying it.')) return;
+      await del(`/api/clinics/${cid()}/payer-rules/${id}`);
+      toast('Payer rule deleted.');
+    } else if (action === 'edit-filing-limit') {
+      const days = prompt('Filing limit in days for this payer:', btn.dataset.days || '365');
+      if (days === null) return;
+      const n = Number(days);
+      if (!Number.isInteger(n) || n < 1) { toast('Enter a whole number of days, 1 or more.', true); return; }
+      await patch(`/api/clinics/${cid()}/filing-limits/${id}`, { limit_days: n });
+      toast('Filing limit updated.');
+    } else if (action === 'delete-filing-limit') {
+      if (!confirm('Delete this filing limit? The payer falls back to the 365-day default.')) return;
+      await del(`/api/clinics/${cid()}/filing-limits/${id}`);
+      toast('Filing limit deleted.');
+    } else if (action === 'timely-claim') {
+      state.timelyClaimId = Number(id);
+    } else if (action === 'timely-claim-close') {
+      state.timelyClaimId = null;
+    } else if (action === 'pwa-install') {
+      if (typeof pwaInstall === 'function') { await pwaInstall(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
+    } else if (action === 'pwa-subscribe') {
+      if (typeof pwaSubscribe === 'function') { await pwaSubscribe(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
+    } else if (action === 'pwa-unsubscribe') {
+      if (typeof pwaUnsubscribe === 'function') { await pwaUnsubscribe(); if (typeof renderPwaCard === 'function') renderPwaCard(); }
+    } else if (action === 'goto-subscribe') {
+      state.tab = 'subscribe';
+      renderTab();
+    } else if (action === 'goto-settings') {
+      closeUserMenu();
+      state.tab = 'settings';
+      renderTab();
+    } else if (action === 'goto-profile') {
+      // Account menu → "Edit profile": Settings, scrolled straight to
+      // the "Your profile" card (id="profile").
+      closeUserMenu();
+      state.tab = 'settings';
+      state.cache = {};
+      await renderTab();
+      const el = document.getElementById('profile');
+      if (el) el.scrollIntoView({ block: 'start' });
+    } else if (action === 'goto-appearance') {
+      // Cover "Add a cover photo" button: Settings, scrolled to the
+      // Appearance & theme card where the cover upload lives.
+      closeUserMenu();
+      state.tab = 'settings';
+      state.cache = {};
+      await renderTab();
+      const el = document.getElementById('appearance');
+      if (el) el.scrollIntoView({ block: 'start' });
+    } else if (action === 'user-sign-out') {
+      closeUserMenu();
+      await doLogout();
+    } else if (action === 'profile-remove-photo') {
+      // Owner's own profile photo (Settings → Your profile). Separate
+      // from the clinic logo — removing it never touches branding.
+      if (!confirm('Remove your profile photo?')) return;
+      try {
+        await del('/api/auth/me/avatar');
+        if (state.user) { state.user.hasAvatar = false; state.user.avatarDataUrl = null; }
+        renderWhoBox();
+        toast('Profile photo removed.');
+        renderTab();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    } else if (action === 'goto-login') {
+      history.replaceState(null, '', location.pathname);
+      showLogin();
+    } else if (action === 'goto-forgot') {
+      history.replaceState(null, '', location.pathname);
+      showForgot();
+    } else if (action === 'resend-code') {
+      const email = btn.dataset.email;
+      if (!email) return;
+      const r = await post('/api/public/resend-code', { email });
+      if (r.codeEmailSent === false) toast(r.emailError || 'We could not send the code — email billing@zenvydigitals.online', true);
+      else toast(r.message || 'A new code is on its way — check your inbox (and spam).');
+    } else if (action === 'manage-billing') {
+      const r = await get(`/api/clinics/${cid()}/subscription/billing-portal`);
+      if (r.url) window.open(r.url, '_blank', 'noopener');
+      else toast(r.note || 'Paddle checkout is not set up yet — the customer portal link appears once a subscription exists.', true);
+    } else if (action === 'demo-load-own') {
+      await post(`/api/clinics/${cid()}/demo/load`, {});
+      toast('Sample data loaded — look around, it is all marked SAMPLE.');
+    } else if (action === 'demo-remove-own') {
+      // Two-step (B2): arm on first click, remove only on the second.
+      if (!armButton(btn, 'Click again to remove sample data')) return;
+      if (!confirm('Remove all sample data from this clinic? Your real data stays.')) return;
+      await post(`/api/clinics/${cid()}/demo/remove`, {});
+      toast('Sample data removed.');
+    } else if (action === 'sub-activate') {
+      // Opens Paddle checkout ($500/month). Activation comes from the Paddle
+      // webhook once payment succeeds — this never marks a clinic active
+      // without a payment. The /activate API endpoint stays as the manual
+      // (owner) fallback and for tests; the button no longer calls it.
+      await openPaddleCheckout();
+    } else if (action === 'sub-pause') {
+      await post(`/api/clinics/${cid()}/subscription/pause`, {});
+      toast('Subscription paused — resume any time.');
+    } else if (action === 'sub-resume') {
+      await post(`/api/clinics/${cid()}/subscription/resume`, {});
+      toast('Subscription resumed.');
+    } else if (action === 'sub-cancel') {
+      if (!confirm('Cancel this subscription? The clinic can re-subscribe any time.')) return;
+      const r = await post(`/api/clinics/${cid()}/subscription/cancel`, {});
+      toast(r.note || 'Subscription cancelled.');
+    } else if (action === 'run-daily') {
+      const r = await post('/api/automation/run-daily', {});
+      const ran = Object.values(r.sweep.rules).filter((x) => x.ran).length;
+      toast(`Daily sweep finished — ${ran} rule(s) ran.`);
+    } else if (action === 'send-digest') {
+      const r = await post(`/api/clinics/${cid()}/alerts/send-digest`, {});
+      toast(r.sent ? `Digest sent (${r.items} item(s)).` : r.note, !!(r.digest && r.digest.status === 'failed'));
+    } else if (action === 'match-era') {
+      await loadCache();
+      const claimId = prompt('Match this ERA line to which claim ID?\n' + (state.cache.claims || []).map((c) => `#${c.id} ${c.cpt_code} ${c.date_of_service} ${money(c.billed_amount)} (${c.status})`).join('\n'));
+      if (!claimId) return;
+      await post(`/api/clinics/${cid()}/era/${id}/match`, { claim_id: Number(claimId) });
+      toast('ERA line matched.');
+    } else if (action === 'post-era') {
+      const r = await post(`/api/clinics/${cid()}/era/${id}/post`, {});
+      toast(`Payment posted — claim is now ${r.claimStatus}.`);
+    } else if (action === 'delete-user') {
+      if (!confirm('Remove this user from the clinic?')) return;
+      await del(`/api/clinics/${cid()}/users/${id}`);
+      toast('User removed.');
+    } else if (action === 'delete-clinic') {
+      const c = clinic();
+      if (!c) { toast('No clinic selected.', true); return; }
+      if (!confirm(`Delete clinic "${c.name}"? This permanently removes the clinic and its users. A clinic that still holds billing records cannot be deleted.`)) return;
+      await del(`/api/clinics/${c.id}`);
+      toast(`Clinic "${c.name}" deleted.`);
+      const { clinics } = await get('/api/clinics');
+      state.clinics = clinics;
+      $('#clinicSelect').innerHTML = clinics.map((x) => `<option value="${x.id}">${esc(x.name)}${x.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
+      state.clinicId = clinics[0] ? clinics[0].id : null;
+      if (state.clinicId) $('#clinicSelect').value = String(state.clinicId);
+    } else if (action === 'demo-load') {
+      const r = await post('/api/demo/load', {});
+      toast('Demo data loaded — see the new "Demo Clinic — SAMPLE DATA" in the clinic picker.');
+      state.clinics.push({ id: r.demo.clinicId, name: r.demo.name, is_demo: true });
+      $('#clinicSelect').innerHTML = state.clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
+    } else if (action === 'demo-remove') {
+      // Two-step (B2): arm on first click, remove only on the second.
+      if (!armButton(btn, 'Click again to remove ALL demo data')) return;
+      if (!confirm('Remove ALL demo data?')) return;
+      const r = await post('/api/demo/remove', {});
+      toast(`Demo data removed (${r.removed} clinic(s)).`);
+      const { clinics } = await get('/api/clinics');
+      state.clinics = clinics;
+      $('#clinicSelect').innerHTML = clinics.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+      state.clinicId = clinics[0] ? clinics[0].id : null;
+      if (state.clinicId) $('#clinicSelect').value = String(state.clinicId);
+    }
+    state.cache = {};
+    renderTab();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  if (e.target.dataset && e.target.dataset.input === 'profile-photo-file') {
+    // Your-profile photo upload (Settings): PNG/JPEG, max 500KB.
+    const input = e.target;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      toast('Photo must be a PNG or JPEG image.', true);
+      input.value = '';
+      return;
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      toast('Photo must be 500KB or smaller — please use a smaller image.', true);
+      input.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(new Error('Could not read that file.'));
+        fr.readAsDataURL(file);
+      });
+      const r = await post('/api/auth/me/avatar', { dataUrl });
+      if (state.user) { state.user.hasAvatar = true; state.user.avatarDataUrl = r.avatarDataUrl || dataUrl; }
+      renderWhoBox();
+      await renderTab();
+      toast('Profile photo updated.');
+    } catch (err) {
+      toast(err.message, true);
+    }
+    input.value = '';
+    return;
+  }
+  if (e.target.matches && e.target.matches('select[name="rule_type"]')) {
+    togglePayerRuleConfig(e.target.closest('form'));
+    return;
+  }
+  if (e.target.id === 'claimFilter') {
+    state.claimFilter = e.target.value;
+    renderTab();
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.rule) {
+    try {
+      await patch(`/api/automation/rules/${e.target.dataset.rule}`, { enabled: e.target.checked });
+      toast(`Automation rule ${e.target.checked ? 'on' : 'off'}.`);
+    } catch (err) {
+      toast(err.message, true);
+      renderTab();
+    }
+    return;
+  }
+  if (e.target.dataset && e.target.dataset.action === 'denial-status') {
+    try {
+      await patch(`/api/clinics/${cid()}/denials/${e.target.dataset.id}`, { status: e.target.value });
+      toast('Denial status updated.');
+    } catch (err) {
+      toast(err.message, true);
+      renderTab();
+    }
+  }
+});
+
+$('#whoBox').addEventListener('click', (e) => toggleUserMenu(e.currentTarget));
+const sideChip = document.getElementById('sideUserChip');
+if (sideChip) sideChip.addEventListener('click', (e) => toggleUserMenu(e.currentTarget));
+
+boot();

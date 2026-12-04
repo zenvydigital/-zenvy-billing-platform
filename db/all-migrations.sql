@@ -1,15 +1,24 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 24 tables, seeds the 5 automation rules + 11 vendor
+-- -> Run. It creates all 30 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
 -- widens the user/audit role checks for the 'clinic' role (Pass 5),
 -- adds email verification (Pass 8: users.email_verified + email_codes)
 -- and the billing fields (Pass 8: paddle_next_billed_at, last4,
 -- cancel-at-period-end).
+-- Pass 12 (branch pass12): fee schedules (017), payer rules + filing
+-- limits + claims.submitted_at (018), push subscriptions (019).
+-- Pass 12 (agent tasks): agent_tasks + agent_task_steps (020).
+-- Pass 13 (branch pass12): themes + cover photo (021).
+-- Pass 13.1 (branch pass12): owner profile picture, separate from the clinic logo (022).
+-- Pass 14 (branch pass12): Google colours — Light / Dark only (024).
+--   Supersedes 023 (Purple default): 'dark' stays 'dark', everything else -> 'light',
+--   default 'light', CHECK re-added for ('light', 'dark'). Run the whole file
+--   (023 then 024) — the net result is the Pass 14 state.
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 016_billing_fields.sql, in order, with exactly FOUR adjustments so this
+-- 024_google_themes.sql, in order, with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -17,19 +26,24 @@
 --   (2) 004_pass3.sql's two ADD COLUMN statements use IF NOT EXISTS.
 --   (3) 008_locations.sql's three ADD COLUMN location_id use IF NOT EXISTS.
 --   (4) 009_copay.sql's ADD COLUMN copay_amount uses IF NOT EXISTS.
+--   (5) 013_security.sql's ADD CONSTRAINT users_token_version_check is
+--       preceded by DROP CONSTRAINT IF EXISTS (2 Dec 2026: the plain
+--       ADD CONSTRAINT aborted a re-run at this line with error 42710
+--       "constraint already exists", before 017–020 could apply).
 -- Everything else (CREATE TABLE/INDEX IF NOT EXISTS, INSERT ... ON CONFLICT
--- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS) was
--- already idempotent. 015/016 need no adjustment (IF NOT EXISTS +
--- idempotent UPDATE). The footer records all 16 files in schema_migrations,
--- so a later `npm run migrate` (Render/local) skips them as already applied.
+-- DO NOTHING, CREATE OR REPLACE FUNCTION, DROP TRIGGER IF EXISTS, and the
+-- DROP-then-ADD constraint pairs in 006/011) was already idempotent.
+-- 016 needs no adjustment (IF NOT EXISTS + idempotent UPDATE). The footer
+-- records all 22 files in schema_migrations, so a later `npm run migrate`
+-- (Render/local) skips them as already applied.
 --
 -- After running: verify with the two checks in DEPLOY.md (audit trigger
 -- blocks UPDATE on audit_log; pg_trigger lists audit_log_no_update).
--- Re-running this file on real Postgres is safe (CREATE TABLE IF NOT
--- EXISTS is a no-op there). pg-mem cannot re-run it — that is an emulator
--- limit, not a SQL problem; the file has never run on real Postgres yet
--- (no Postgres exists on the build VM), so its first live run is the
--- Supabase SQL Editor step in DEPLOY.md.
+-- Re-running this file on real Postgres is safe (every statement above
+-- is a no-op the second time). pg-mem cannot re-run it — that is an
+-- emulator limit, not a SQL problem. First live run: 2 Dec 2026,
+-- 001–016 applied in the Supabase SQL Editor; the 017–020 re-run is
+-- the second live run.
 -- NEVER put credentials in this file. No secrets are in it.
 -- ============================================================================
 
@@ -757,6 +771,10 @@ ALTER TABLE clinics ADD COLUMN IF NOT EXISTS accent_color TEXT;
 -- until the first revoke-all for its clinic.
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+-- (all-migrations.sql adjustment: DROP first — a plain ADD CONSTRAINT
+-- errors on a re-run because the constraint already exists, which
+-- aborted the file at this line on 2 Dec 2026 before 017–020 applied.)
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_token_version_check;
 ALTER TABLE users ADD CONSTRAINT users_token_version_check CHECK (token_version >= 0);
 
 -- ==================== 014_reconciliation.sql ====================
@@ -821,6 +839,254 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   filename TEXT PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- ----------------------------------------------------------------------------
+-- 017_fee_schedules.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 017_fee_schedules.sql — payer fee schedules (Pass 12, catalog #40)
+-- Zenvy Digitals Billing Platform.
+--
+-- Contracted rate per CPT per payer, stored per clinic. Underpayment
+-- detection (catalog #39, src/underpayments.js) compares what a payer
+-- actually paid on a claim against rate * units from this table.
+--
+-- App-layer rules these tables rely on (enforced in code, not DDL):
+--   * payer is free text (the payer name as it appears on patients.payer);
+--     it is trimmed on write, never invented.
+--   * cpt_code must be a valid ABA code (97151-97158) — validated in
+--     src/routes/fee-schedules.js, not here.
+--   * Only ONE active rate per (clinic, payer, cpt_code): the UNIQUE
+--     constraint below enforces it. A renegotiated rate is a PATCH of
+--     the existing row (or deactivate the old row and create a new one
+--     after changing the payer/cpt), never a second live row.
+--   * A claim whose payer/CPT has NO rate on file is never treated as
+--     underpaid — it is reported separately as 'no-rate'.
+
+CREATE TABLE IF NOT EXISTS fee_schedules (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  cpt_code TEXT NOT NULL,
+  rate NUMERIC(12,2) NOT NULL CHECK (rate > 0),
+  effective_from DATE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer, cpt_code)
+);
+CREATE INDEX IF NOT EXISTS idx_fee_schedules_clinic_payer ON fee_schedules(clinic_id, payer);
+CREATE INDEX IF NOT EXISTS idx_fee_schedules_clinic_cpt ON fee_schedules(clinic_id, cpt_code);
+
+-- ----------------------------------------------------------------------------
+-- 018_payer_rules.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 018_payer_rules.sql — Pass 12 (#43 payer-specific scrubbing rules,
+-- #64 timely filing deadline tracker).
+--
+-- PAYER RULES ARE CLINIC-CONFIGURED, NEVER INVENTED: this migration ships
+-- ZERO payer-specific defaults. The tables only hold the RULE TYPES
+-- (modifier-required, units-max, auth-required, cpt-allowed, note) and the
+-- clinic fills in its own per-payer values. A payer rule that was never
+-- configured simply never fires.
+--
+-- payer_rules: one rule per (clinic, payer, CPT-or-all, rule type).
+--   rule_type 'note' is informational only — it never fails a scrub.
+-- payer_filing_limits: one timely-filing limit (days) per (clinic, payer).
+--   A payer with no row here falls back to 365 days (labelled
+--   'default-365' in the tracker output, never presented as a real rule).
+-- claims.submitted_at: stamped when a claim's status becomes 'submitted'
+--   (see the submit route) so the tracker can tell filed-on-time from
+--   filed-late. pg-mem compatible (plain DDL, no plpgsql).
+
+CREATE TABLE IF NOT EXISTS payer_rules (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  cpt_code TEXT,
+  rule_type TEXT NOT NULL
+    CHECK (rule_type IN ('modifier-required', 'units-max', 'auth-required', 'cpt-allowed', 'note')),
+  config JSONB NOT NULL DEFAULT '{}',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer, cpt_code, rule_type)
+);
+CREATE INDEX IF NOT EXISTS idx_payer_rules_clinic_payer ON payer_rules(clinic_id, payer);
+
+CREATE TABLE IF NOT EXISTS payer_filing_limits (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  payer TEXT NOT NULL,
+  limit_days INTEGER NOT NULL CHECK (limit_days > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, payer)
+);
+CREATE INDEX IF NOT EXISTS idx_payer_filing_limits_clinic ON payer_filing_limits(clinic_id);
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+
+-- ----------------------------------------------------------------------------
+-- 019_push_subscriptions.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 019_push_subscriptions.sql — Pass 12 (#54 PWA + push notifications).
+--
+-- One row per browser/device that opted in to push alerts for a clinic.
+-- The browser's push endpoint is globally unique (one device = one
+-- endpoint), and the p256dh/auth keys are the encryption keys the
+-- server needs to send that device a payload — they are opaque
+-- browser material, never a password or credential. Deleting a clinic
+-- removes its subscriptions with it. pg-mem compatible (plain DDL).
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  endpoint TEXT NOT NULL UNIQUE,
+  keys JSONB NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+
+-- ----------------------------------------------------------------------------
+-- 020_agent_tasks.sql (Pass 12)
+-- ----------------------------------------------------------------------------
+-- 020_agent_tasks.sql — Pass 12 (Zenvy Agent task-run model).
+--
+-- DB-backed background tasks: the owner gives the agent a job in plain
+-- words ("appeal this denial", "prepare my weekly report") and the
+-- agent breaks it into steps, works through them, and reports back.
+-- The app runs on serverless, where a function instance can freeze
+-- mid-task — so tasks live in the database, not in memory. Starting a
+-- task returns immediately; the server works the steps asynchronously,
+-- and a later status poll resumes a task whose updated_at went stale
+-- (see src/agent-tasks.js). Steps are quick and idempotent, so a
+-- resumed task never repeats a side effect (e.g. an appeal draft is
+-- reused, never created twice).
+--
+-- Guardrails: a task only ever PREPARES work through the existing
+-- orchestrator (src/agent.js runAction) — no payer submissions, no
+-- payments, no deletes. Every task start + completion is audited
+-- (entity 'agent_task'). pg-mem compatible (plain DDL).
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+  id SERIAL PRIMARY KEY,
+  clinic_id INTEGER NOT NULL REFERENCES clinics(id) ON DELETE RESTRICT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  input JSONB NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'running', 'waiting-approval', 'done', 'failed')),
+  result JSONB,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_clinic ON agent_tasks(clinic_id);
+
+CREATE TABLE IF NOT EXISTS agent_task_steps (
+  id SERIAL PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'running', 'done', 'failed', 'skipped')),
+  detail JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_task_steps_task ON agent_task_steps(task_id);
+
+-- ----------------------------------------------------------------------------
+-- 021_themes.sql (Pass 13)
+-- ----------------------------------------------------------------------------
+-- 021_themes.sql — Pass 13 (design + themes + clinic branding)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- Each clinic picks a dashboard theme: one of four presets (zenvy navy+gold
+-- default, purple, teal light, dark) or 'custom' with manual sidebar /
+-- accent colours + light/dark mode. Custom values are stored even while a
+-- preset is active, so returning to Custom restores them; the API only
+-- resolves them when the preset is 'custom' (see src/themes.js).
+-- The clinic may also upload a cover photo for the dashboard header,
+-- stored as a data URL (TEXT) like the logo — the app runs on Vercel
+-- serverless where the filesystem is ephemeral, so a file upload would
+-- vanish on the next deploy. Cover images are capped at 1MB decoded
+-- (PNG or JPEG only) — enforced in the API, see src/routes/branding.js.
+
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_preset TEXT NOT NULL DEFAULT 'zenvy'
+  CHECK (theme_preset IN ('zenvy', 'purple', 'teal', 'dark', 'custom'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_sidebar TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_accent TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS theme_mode TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS cover_data TEXT;
+
+-- ----------------------------------------------------------------------------
+-- 022_avatar.sql (Pass 13.1)
+-- ----------------------------------------------------------------------------
+-- 022_avatar.sql — Pass 13.1 (owner profile picture, separate from clinic logo)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- The clinic owner's PROFILE picture is separate from the clinic LOGO
+-- (branding, clinics.logo_data): the avatar belongs to the signed-in
+-- user, not the clinic, so it lives on users.avatar_data. A clinic
+-- owner changing their own photo must never change the clinic logo,
+-- and a logo change must never touch the avatar.
+-- Stored as a data URL (TEXT) like the logo/cover — the app runs on
+-- Vercel serverless where the filesystem is ephemeral, so a file upload
+-- would vanish on the next deploy. Avatars are capped at 500KB decoded
+-- (PNG or JPEG only) — enforced in the API, see src/routes/auth.js.
+-- No disk storage, no paid service.
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_data TEXT;
+
+-- ----------------------------------------------------------------------------
+-- 023_purple_default.sql (Pass 13.2)
+-- ----------------------------------------------------------------------------
+-- 023_purple_default.sql — Pass 13.2 (Purple is the default theme)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- Rza picked Design 4 (Purple) as the app's look, so Purple becomes the
+-- default theme for every clinic. The Zenvy Navy + Gold preset (the logo
+-- style) stays available as a one-tap choice — nothing is removed.
+-- The theme feature is 1 day old and only the test clinic has used it
+-- (switched to Purple, then back to Navy in the browser test), so no
+-- clinic has an explicit navy choice to protect: every stored 'zenvy'
+-- row moves to 'purple' with this migration.
+
+ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'purple';
+UPDATE clinics SET theme_preset = 'purple' WHERE theme_preset = 'zenvy';
+
+-- ----------------------------------------------------------------------------
+-- 024_google_themes.sql (Pass 14)
+-- ----------------------------------------------------------------------------
+-- 024_google_themes.sql — Pass 14 (Google colours: Light / Dark only)
+-- Zenvy Digitals Billing Platform. Plain Postgres DDL (no extensions, no triggers)
+-- so the migration also runs in the pg-mem smoke test.
+--
+-- The theme system is now exactly two modes: 'light' (Google Day) and
+-- 'dark' (Google Night). The old presets are gone: 'dark' stays 'dark',
+-- EVERYTHING else ('zenvy', 'purple', 'teal', 'custom', anything) becomes
+-- 'light', and the column default becomes 'light'. This SUPERSEDES
+-- migration 023 (Purple default) — 023 must NOT be run on its own.
+-- The CHECK constraint from 021 only allowed the old preset ids, so it
+-- is dropped and re-added for ('light', 'dark') BEFORE the UPDATE —
+-- otherwise updating rows to 'light' would violate the old CHECK.
+-- Two DROP statements, because the two engines name the original inline
+-- CHECK differently (same convention as 006_pass5.sql / 010_integrations.sql):
+-- real Postgres calls it clinics_theme_preset_check (its
+-- <table>_<column>_check convention), while pg-mem (test only) calls it
+-- clinics_constraint_3. Each DROP is IF EXISTS, so on either engine the
+-- name that does not exist is a harmless no-op.
+-- theme_sidebar / theme_accent / theme_mode are KEPT (nullable, unused):
+-- no columns are dropped.
+
+ALTER TABLE clinics DROP CONSTRAINT IF EXISTS clinics_theme_preset_check;
+ALTER TABLE clinics DROP CONSTRAINT IF EXISTS clinics_constraint_3;
+ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
+UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
+ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -837,5 +1103,13 @@ INSERT INTO schema_migrations (filename) VALUES
   ('013_security.sql'),
   ('014_reconciliation.sql'),
   ('015_email_verification.sql'),
-  ('016_billing_fields.sql')
+  ('016_billing_fields.sql'),
+  ('017_fee_schedules.sql'),
+  ('018_payer_rules.sql'),
+  ('019_push_subscriptions.sql'),
+  ('020_agent_tasks.sql'),
+  ('021_themes.sql'),
+  ('022_avatar.sql'),
+  ('023_purple_default.sql'),
+  ('024_google_themes.sql')
 ON CONFLICT (filename) DO NOTHING;
