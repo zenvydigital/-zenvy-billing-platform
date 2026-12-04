@@ -44,14 +44,19 @@ function connStatusLabel(status) {
 function connCard(c) {
   const owner = isClinicOwner();
   // Pass 17 (Stedi): choice fields render as a <select> (environment:
-  // sandbox / production). Every other field is a password input.
+  // sandbox / production). Every other field is a TEXT input, not a
+  // password input — a password-type field gets auto-filled by the
+  // browser's saved site login (the app password), which overwrites the
+  // pasted API key and makes every test fail "Unauthorized". A text
+  // input is never auto-filled with a password, and the pasted key is
+  // visible so the owner can verify the full key is there before saving.
   const fieldInputs = c.credentialFields.map((f) => {
     if (f.type === 'select' && Array.isArray(f.options)) {
       return `
       <label>${esc(f.label)}<select name="${esc(f.key)}" required>${f.options.map((o) => `<option value="${esc(o)}">${o === 'sandbox' ? 'Sandbox — test only, no real claims' : o === 'production' ? 'Production — real payer routing' : esc(o)}</option>`).join('')}</select></label>`;
     }
     return `
-      <label>${esc(f.label)}<input name="${esc(f.key)}" type="password" autocomplete="off"
+      <label>${esc(f.label)}<input name="${esc(f.key)}" type="text" autocomplete="off" spellcheck="false" autocapitalize="off"
         placeholder="${c.hasCredentials ? 'Saved — enter a new value to replace it' : `Enter your ${esc(f.label)}`}" required></label>`;
   }).join('');
   const scopeBoxes = [
@@ -79,7 +84,7 @@ function connCard(c) {
     ${owner ? `
     <form class="grid" data-form="conn-credentials" data-vendor="${esc(c.vendor)}">
       ${fieldInputs}
-      <button class="btn" type="submit">${c.hasCredentials ? 'Replace credentials' : 'Save credentials'}</button>
+      <button class="btn" type="submit">Save credentials</button>
     </form>
     <div class="btnrow">
       <button class="btn" data-action="conn-test" data-id="${esc(c.vendor)}" ${!c.hasCredentials ? 'disabled' : ''}>Test connection</button>
