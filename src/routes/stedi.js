@@ -217,14 +217,21 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     // Build the 837P the way Stedi wants it: the payer in Loop 1000B,
     // the Stedi payer ID in Loop 2010BB NM109, STEDITEST/STEDI in the
     // ISA/GS envelope, ISA15 T for sandbox / P for production.
+    // build837P throws plain Errors for user-fixable problems (missing
+    // billing address, missing clinic name) — those are 400s, not 500s.
     const receiverName = payerName || claimRows[0].payer || claimRows[0].patient_payer || 'Payer';
-    const x12 = build837P({
-      clinic: req.clinic,
-      provider,
-      claims: claimRows.map((c) => ({ ...c, payerId })),
-      receiver: { name: receiverName, id: payerId },
-      interchange: { receiverId: STEDI_RECEIVER[environment].id, usage: STEDI_RECEIVER[environment].usage },
-    });
+    let x12;
+    try {
+      x12 = build837P({
+        clinic: req.clinic,
+        provider,
+        claims: claimRows.map((c) => ({ ...c, payerId })),
+        receiver: { name: receiverName, id: payerId },
+        interchange: { receiverId: STEDI_RECEIVER[environment].id, usage: STEDI_RECEIVER[environment].usage },
+      });
+    } catch (err) {
+      throw new ApiError(400, err.message || 'Could not build the 837P file — check the clinic billing address in Settings and try again.');
+    }
     // Idempotency key: unique per attempt. Each POST is a deliberate new
     // submission; the server-side guard (already submitted → 409) is the
     // real duplicate protection. (Built from a local variable, not
@@ -232,13 +239,21 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     // request interpolations on any line, even in non-SQL strings.)
     const clinicIdForKey = req.clinic.id;
     const idempotencyKey = `zenvy-stedi-${clinicIdForKey}-${Date.now()}-${Math.floor(100000 + Math.random() * 900000)}`;
+    // Stedi's raw-X12 API takes the file as ONE line — the newlines
+    // build837P adds for human readability are stripped here. (The
+    // download file keeps them.) A stray newline inside the fixed
+    // 105-char ISA is exactly the kind of thing a strict parser
+    // rejects as MALFORMED_X12.
+    const x12ForStedi = x12.replace(/\r?\n/g, '');
     let result;
     try {
-      result = await submitRawX12({ apiKey: creds.apiKey, x12, idempotencyKey });
+      result = await submitRawX12({ apiKey: creds.apiKey, x12: x12ForStedi, idempotencyKey });
     } catch (err) {
       throw stediToApiError(err);
     }
-    if ((result.editStatus && String(result.editStatus).toUpperCase() === 'REJECTED') || (result.errors.length > 0 && !result.submissionId)) {
+    if ((result.editStatus && String(result.editStatus).toUpperCase() === 'REJECTED')
+      || (result.status && ['ERROR', 'REJECTED'].includes(String(result.status).toUpperCase()))
+      || (result.errors.length > 0 && !result.submissionId)) {
       await audit(query, {
         actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claimRows[0].id,
         action: 'stedi-submit-rejected', detail: { claim_ids: ids, payer_id: payerId, environment, errors: result.errors, edit_status: result.editStatus },

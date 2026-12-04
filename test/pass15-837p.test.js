@@ -48,7 +48,7 @@ function check(name, cond) {
 }
 
 const PROVIDER = { npi: '1234567890', taxId: '123456789', taxonomy: '103K00000X', diagnosis: 'F84.0' };
-const CLINIC = { name: 'Sunrise ABA Therapy' };
+const CLINIC = { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Fort Lauderdale', state: 'FL', zip: '33301', phone: '9545550100' };
 
 function segmentsOf(edi) {
   return edi.trim().split('\n').map((s) => s.replace(/~$/, ''));
@@ -113,15 +113,15 @@ async function main() {
     has('NM1*PR*2*BCBS') && has('NM1*PR*2*AETNA'));
   check('2300 CLM carries the real billed amount and POS',
     has('CLM*101*240.00***12:B:1*Y*A*Y*Y') && has('CLM*102*180.50***11:B:1*Y*A*Y*Y'));
-  check('2300 DTP carries the real dates of service',
+  check('2400 DTP carries the real dates of service (Loop 2300 has no DTP*472 — it is invalid there)',
     has('DTP*472*D8*20261120') && has('DTP*472*D8*20261121'));
   check('2300 HI carries the diagnosis, REF*G1 the auth number (only where linked)',
     has('HI*ABK:F84.0') && has('REF*G1*AUTH-987')
     && segs.filter((s) => s.startsWith('REF*G1*')).length === 1);
-  check('2400 SV1 carries CPT + modifier + amount + units + POS from notes',
-    has('SV1*HC:97153:HN*240.00*UN*4***12'));
-  check('2400 SV1 without markers is CPT-only with POS 11 (Office)',
-    has('SV1*HC:97155*180.50*UN*2***11'));
+  check('2400 SV1 carries CPT + modifier + amount + units; diagnosis pointer is 1 (one diagnosis)',
+    has('SV1*HC:97153:HN*240.00*UN*4***1'));
+  check('2400 SV1 without markers is CPT-only; diagnosis pointer is 1',
+    has('SV1*HC:97155*180.50*UN*2***1'));
   check('money has 2 decimals, no "$", no commas',
     !edi.includes('$') && !/CLM\*\d+\*[\d,]+\.\d{3}/.test(edi));
 
@@ -230,11 +230,11 @@ async function main() {
   check('bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
   const ownerCookie = r.setCookie;
 
-  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', state: 'TX' }, ownerCookie);
+  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Dallas', state: 'TX', zip: '75201', phone: '2145550100' }, ownerCookie);
   check('platform owner creates clinic A', r.status === 201);
   const clinicA = r.json.clinic.id;
 
-  r = await req('POST', '/api/clinics', { name: 'Other Clinic', state: 'FL' }, ownerCookie);
+  r = await req('POST', '/api/clinics', { name: 'Other Clinic', address_line1: '456 Test Blvd', city: 'Miami', state: 'FL', zip: '33101', phone: '3055550100' }, ownerCookie);
   check('platform owner creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
 
@@ -281,8 +281,8 @@ async function main() {
     && dlSegs.some((s) => s.startsWith('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890'))
     && dlSegs.some((s) => s.startsWith('REF*EI*123456789'))
     && dlSegs.some((s) => s.startsWith('REF*G1*AUTH-987'))
-    && dlSegs.some((s) => s.startsWith('SV1*HC:97153:HN*240.00*UN*4***12'))
-    && dlSegs.some((s) => s.startsWith('SV1*HC:97155*180.50*UN*2***11')));
+    && dlSegs.some((s) => s.startsWith('SV1*HC:97153:HN*240.00*UN*4***1'))
+    && dlSegs.some((s) => s.startsWith('SV1*HC:97155*180.50*UN*2***1')));
   check('downloaded body SE01 count is correct',
     (() => {
       const st = dlSegs.findIndex((s) => s.startsWith('ST*'));

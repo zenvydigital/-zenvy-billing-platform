@@ -418,14 +418,14 @@ async function main() {
 
   // ------------------------------------------------- edi837p: Stedi params
   const { build837P } = require('../src/edi837p');
-  const clinic = { name: 'Sunrise ABA Therapy' };
+  const clinic = { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Fort Lauderdale', state: 'FL', zip: '33301', phone: '9545550100' };
   const claims = [{
     id: 1, date_of_service: '2026-11-15', cpt_code: '97153', units: 4, billed_amount: 240,
     patient_initials: 'L.M.', member_id: 'M12345', payer: 'Cigna', payerId: '62308',
   }];
   const def = build837P({ clinic, provider: PROVIDER, claims: claims.map(({ payerId, ...c }) => c) });
   check('edi837p default (download) path is UNCHANGED: OFFICEALLY envelope, P usage, Office Ally 1000B, name-derived 2010BB',
-    def.includes('*OFFICEALLY*') && def.includes('*0*P:')
+    def.includes('*OFFICEALLY*') && def.includes('*0*P*:')
     && def.includes('NM1*40*2*OFFICE ALLY*****46*OFFICEALLY')
     && def.includes('NM1*PR*2*CIGNA*****PI*CIGNA'));
   const stediFile = build837P({
@@ -434,7 +434,7 @@ async function main() {
     interchange: { receiverId: 'STEDITEST', usage: 'T' },
   });
   check('edi837p Stedi path: STEDITEST envelope + T usage, payer in Loop 1000B, real payer ID in 2010BB NM109',
-    stediFile.includes('*STEDITEST*') && stediFile.includes('*0*T:')
+    stediFile.includes('*STEDITEST*') && stediFile.includes('*0*T*:')
     && stediFile.includes('NM1*40*2*CIGNA*****46*62308')
     && stediFile.includes('NM1*PR*2*CIGNA*****PI*62308'));
   check('edi837p Stedi path: ST03 is still 005010X222A1',
@@ -445,7 +445,33 @@ async function main() {
     interchange: { receiverId: 'STEDI', usage: 'P' },
   });
   check('edi837p Stedi production path: STEDI envelope + P usage',
-    prodFile.includes('*STEDI*') && prodFile.includes('*0*P:'));
+    prodFile.includes('*STEDI*') && prodFile.includes('*0*P*:'));
+  // Pass 17 fix (5 Dec): the 837P Stedi used to reject as MALFORMED_X12.
+  // ISA is a fixed 106-char segment (17 elements — ISA15 + ISA16 are
+  // separate), PER is required in Loop 1000A, N3+N4 are required in
+  // Loop 2010AA (the old N1*PE was invalid), PRV*BI sits right after
+  // HL (before 2010AA), DTP*472 is only valid in Loop 2400 (never
+  // Loop 2300), SBR09 (not SBR08) carries the claim filing indicator,
+  // and the SV1 diagnosis pointer is "1" (one diagnosis), never the
+  // place-of-service code.
+  const isa = stediFile.slice(0, stediFile.indexOf('~') + 1);
+  check('edi837p ISA is exactly 106 chars with 17 elements (ISA15 T + ISA16 : separate)',
+    isa.length === 106 && isa.slice(0, -1).split('*').length === 17);
+  check('edi837p Loop 1000A has a PER submitter-contact segment',
+    stediFile.includes('PER*IC*'));
+  check('edi837p Loop 2010AA has N3+N4 billing-provider address, no invalid N1*PE',
+    stediFile.includes('N3*123 TEST AVE') && stediFile.includes('N4*FORT LAUDERDALE*FL*33301')
+    && !stediFile.includes('N1*PE'));
+  check('edi837p PRV*BI sits before NM1*85 (Loop 2000A level, not inside 2010AA)',
+    stediFile.indexOf('PRV*BI') < stediFile.indexOf('NM1*85'));
+  check('edi837p Loop 2300 has no DTP*472 (service date lives on the 2400 line only)',
+    !stediFile.split('CLM*')[1].split('LX*')[0].includes('DTP*472'));
+  check('edi837p SBR carries the filing indicator in SBR09 (five stars before CI)',
+    stediFile.includes('SBR*P*18**CIGNA*****CI'));
+  check('edi837p SV1 diagnosis pointer is 1 (not the place-of-service code)',
+    stediFile.includes('SV1*HC:97153*240.00*UN*4***1'));
+  check('edi837p refuses to build without a billing address (plain message names Settings)',
+    (() => { try { build837P({ clinic: { name: 'No Address Clinic' }, provider: PROVIDER, claims }); return false; } catch (e) { return /billing address/.test(e.message); } })());
 
   // ------------------------------------------------- route tests (pg-mem)
   const db = newDb({ autoCreateForeignKeyIndices: true });
@@ -496,7 +522,7 @@ async function main() {
   let r = await req('POST', '/api/auth/register', { name: 'Zenvy Owner', email: 'owner@zenvydigitals.online', password: 'password123' });
   check('setup: bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
   const ownerCookie = r.setCookie;
-  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', state: 'TX' }, ownerCookie);
+  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Dallas', state: 'TX', zip: '75201', phone: '2145550100' }, ownerCookie);
   check('setup: clinic created', r.status === 201);
   const clinicId = r.json.clinic.id;
   const q = (text, params) => memPool.query(text, params);
@@ -632,7 +658,7 @@ async function main() {
       const call = callsTo('/raw-x12-submission')[0];
       if (!call || !call.body || !call.body.x12) return false;
       const x = call.body.x12;
-      return x.includes('*STEDITEST*') && x.includes('*0*T:')
+      return x.includes('*STEDITEST*') && x.includes('*0*T*:')
         && x.includes('NM1*40*2*CIGNA*****46*62308')
         && x.includes('NM1*PR*2*CIGNA*****PI*62308')
         && x.includes(`CLM*${readyClaim.id}*240.00`) && x.includes(`CLM*${readyClaimB.id}*240.00`);

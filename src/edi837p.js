@@ -176,6 +176,19 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
   // Control numbers derived from the date: 9 digits, e.g. 261204001.
   const control = `${date.slice(2)}001`;
   const clinicName = x12(clinic.name, 35) || 'CLINIC';
+  // Billing provider address (Loop 2010AA): N3 + N4 are REQUIRED by
+  // the 837P spec. The old code emitted an invalid N1*PE segment here
+  // instead, and Stedi refused every submission ("Unexpected segment
+  // N1: segment N3 is the next required segment"). If the clinic has
+  // not filled in its billing address yet, fail with a plain message
+  // naming Settings — never send a file Stedi will reject.
+  const street = x12(clinic.address_line1 || '', 55);
+  const city = x12(clinic.city || '', 30);
+  const state = x12(clinic.state || '', 2);
+  const zip = String(clinic.zip || '').replace(/\D/g, '').slice(0, 9);
+  if (!street || !city || !state || zip.length < 5) {
+    throw new Error('Add your clinic\u2019s billing address (street, city, state, ZIP) in Settings before building or submitting an 837P — the billing provider address is required in Loop 2010AA.');
+  }
   // Interchange envelope (ISA/GS): who the file is going to, and
   // whether it is test (T) or production (P) data.
   const interchangeReceiverId = x12((interchange && interchange.receiverId) || 'OFFICEALLY', 15) || 'OFFICEALLY';
@@ -188,8 +201,12 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
   const body = []; // ST ... SE (SE appended last, once counted)
   body.push(`ST*837*0001*005010X222A1`);
   body.push(`BHT*0019*00*${date}001*${date}*${time}*CH`);
-  // Loop 1000A — submitter (the clinic).
+  // Loop 1000A — submitter (the clinic). Stedi requires at least one
+  // PER (submitter contact) segment here — without it the file is
+  // refused ("Segment PER has fewer than the minimum of 1 items").
   body.push(`NM1*41*2*${clinicName}*****46*ZENVY`);
+  const contactPhone = String(clinic.phone || '').replace(/\D/g, '').slice(0, 15);
+  body.push(contactPhone ? `PER*IC*${clinicName}*TE*${contactPhone}` : `PER*IC*${clinicName}`);
   // Loop 1000B — receiver (the clearinghouse for the download path;
   // the payer itself for a Stedi API submission).
   body.push(`NM1*40*2*${receiverName}*****46*${receiverId}`);
@@ -211,29 +228,40 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
     const initials = x12(claim.patient_initials || '', 35) || 'UNKNOWN';
     const memberId = x12(claim.member_id || '', 30) || 'UNKNOWN';
 
-    // Loop 2000A — billing provider.
+    // Loop 2000A — billing provider. PRV*BI (specialty) sits right
+    // after HL, BEFORE Loop 2010AA (NM1*85, N3, N4, REF*EI) — putting
+    // PRV after N4/REF makes Stedi reject it ("segments not defined
+    // in the guide" at PRV, and Loop 2000B then reads as missing).
+    // N3 + N4 are REQUIRED in 2010AA (the old N1*PE was invalid).
     hl += 1;
     body.push(`HL*${hl}**20*1`);
-    body.push(`NM1*85*2*${clinicName}*****XX*${prov.npi}`);
-    body.push(`N1*PE*${clinicName}`);
     body.push(`PRV*BI*PXC*${prov.taxonomy}`);
+    body.push(`NM1*85*2*${clinicName}*****XX*${prov.npi}`);
+    body.push(`N3*${street}`);
+    body.push(`N4*${city}*${state}*${zip}`);
     body.push(`REF*EI*${prov.taxId}`);
     // Loop 2000B — subscriber (the patient, initials only).
     hl += 1;
     body.push(`HL*${hl}*${hl - 1}*22*0`);
-    body.push(`SBR*P*18**${payer}****CI`);
+    body.push(`SBR*P*18**${payer}*****CI`);
     body.push(`NM1*IL*1*${initials}*****MI*${memberId}`);
     body.push(`NM1*PR*2*${payer}*****PI*${payerId}`);
-    // Loop 2300 — claim.
+    // Loop 2300 — claim. NO DTP here: DTP*472 (service date) is only
+    // valid in Loop 2400 — in Loop 2300 Stedi rejects it ("Element
+    // DTP-01 must equal '050'/'444'/...; value found was '472'"). The
+    // service date is already on the 2400 line below.
     body.push(`CLM*${claim.id}*${amount}***${pos}:B:1*Y*A*Y*Y`);
-    body.push(`DTP*472*D8*${dos}`);
     body.push(`HI*ABK:${prov.diagnosis}`);
     if (claim.authorization_id && claim.auth_number) {
       body.push(`REF*G1*${x12(claim.auth_number, 30)}`);
     }
-    // Loop 2400 — service line.
+    // Loop 2400 — service line. The diagnosis pointer (SV107) points
+    // at the HI diagnosis list — this app carries exactly ONE diagnosis
+    // (F84.0 etc.), so it is always "1". The old code put ${pos} (the
+    // place-of-service code, e.g. "11") here, and Stedi rejected it:
+    // "The Diagnosis Pointer(s) of 11 on line 1 is/are invalid."
     body.push(`LX*1`);
-    body.push(`SV1*${sv1Composite}*${amount}*UN*${units}***${pos}`);
+    body.push(`SV1*${sv1Composite}*${amount}*UN*${units}***1`);
     body.push(`DTP*472*D8*${dos}`);
   }
 
@@ -242,7 +270,12 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
   body.push(`SE*${seCount}*0001`);
 
   const segments = [
-    `ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${padRight('ZENVY', 15)}*ZZ*${padRight(interchangeReceiverId, 15)}*${date.slice(2)}*${time.slice(0, 4)}*^*00501*${control}*0*${interchangeUsage}:`,
+    // ISA is a FIXED 106-character segment (105 data + terminator).
+    // ISA15 (usage T/P) and ISA16 (component separator ":") are TWO
+    // separate elements — the old template merged them into "T:" (one
+    // missing "*" made the ISA 105 chars and Stedi rejected every
+    // submission as MALFORMED_X12). The "*" before ":" is load-bearing.
+    `ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${padRight('ZENVY', 15)}*ZZ*${padRight(interchangeReceiverId, 15)}*${date.slice(2)}*${time.slice(0, 4)}*^*00501*${control}*0*${interchangeUsage}*:`,
     `GS*HC*ZENVY*${interchangeReceiverId}*${date}*${time}*${control}*X*005010X222A1`,
     ...body,
     `GE*1*${control}`,

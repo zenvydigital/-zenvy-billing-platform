@@ -2623,6 +2623,16 @@ document.addEventListener('submit', async (e) => {
     } else if (kind === 'stedi-eligibility') {
       // Pass 17 (Stedi): real 270/271. The server updates the
       // verification only when Stedi's answer clearly supports it.
+      // Validate FIRST: Stedi needs at least one subscriber identifier
+      // (member ID, date of birth, or last name). Without one the call
+      // goes nowhere and the form just sits there with no answer —
+      // say so now, in place, instead of a silent non-result.
+      if (!data.memberId && !data.dateOfBirth && !data.lastName) {
+        const box = $('#stediEligibilityResult');
+        if (box) box.innerHTML = '<p><strong>Stedi eligibility:</strong> enter at least one subscriber identifier — member ID, date of birth, or last name — then run the check again.</p>';
+        toast('Enter a member ID, date of birth, or last name first — Stedi needs one to run the check.', true);
+        return;
+      }
       // Stedi holds an eligibility request up to 120s while it retries
       // the payer, so this call gets a longer client timeout (130s) —
       // the default 30s would cut it off before Stedi answers.
@@ -3108,11 +3118,18 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'stedi-fetch-era') {
       const box = document.getElementById('stediEraResult');
       if (box) box.innerHTML = '<p class="muted">Asking Stedi for new 835 ERAs…</p>';
-      const r = await post(`/api/clinics/${cid()}/stedi/era/fetch`, {});
-      if (box) {
-        box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${r.summary.total} line(s) imported — ${r.summary.matched} matched, ${r.summary.unmatched} unmatched${r.skipped ? `, ${r.skipped} already imported (skipped)` : ''}. Unmatched lines are in the review queue below — match them by hand.</p>`;
+      try {
+        const r = await post(`/api/clinics/${cid()}/stedi/era/fetch`, {});
+        if (box) {
+          box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${r.summary.total} line(s) imported — ${r.summary.matched} matched, ${r.summary.unmatched} unmatched${r.skipped ? `, ${r.skipped} already imported (skipped)` : ''}. Unmatched lines are in the review queue below — match them by hand.</p>`;
+        }
+        toast(`Stedi ERAs: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
+      } catch (err) {
+        // The "Asking…" line must not stay stuck after a refusal —
+        // show the reason in place (the toast alone vanishes).
+        if (box) box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${esc(err.message || 'Stedi did not answer.')}</p>`;
+        throw err;
       }
-      toast(`Stedi ERAs: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
     } else if (action === 'stedi-eligibility') {
       // Open the Stedi eligibility form in the verifications card.
       state.stediEligibilityVerification = Number(id);
