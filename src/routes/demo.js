@@ -26,6 +26,7 @@ const { ApiError, isoDate } = require('../util');
 const { requireAuth, requireOwner, requireClinicOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { loadClinicSampleData } = require('../sample-data');
+const { getClientIp } = require('../security');
 
 const router = express.Router();
 router.use(requireAuth, requireOwner);
@@ -142,7 +143,7 @@ router.post('/load', async (req, res, next) => {
       await loadClinicSampleData(q, cid);
 
       await client.query('COMMIT');
-      await audit(query, { actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'load', detail: { clinic: 'Demo Clinic — SAMPLE DATA' } });
+      await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'load', detail: { clinic: 'Demo Clinic — SAMPLE DATA' } });
       res.status(201).json({
         ok: true,
         demo: {
@@ -221,7 +222,7 @@ router.post('/remove', async (req, res, next) => {
     } finally {
       client.release();
     }
-    await audit(query, { actor: req.user, clinicId: null, entity: 'demo', entityId: null, action: 'remove', detail: { clinics_removed: removedClinics } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: null, entity: 'demo', entityId: null, action: 'remove', detail: { clinics_removed: removedClinics } });
     res.json({ ok: true, removed: removedClinics });
   } catch (err) {
     next(err);
@@ -263,7 +264,7 @@ clinicDemo.post('/load', async (req, res, next) => {
       await loadClinicSampleData(q, cid);
 
       await client.query('COMMIT');
-      await audit(query, { actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'load', detail: { clinic: req.clinic.name, scope: 'own-clinic' } });
+      await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'load', detail: { clinic: req.clinic.name, scope: 'own-clinic' } });
       res.status(201).json({
         ok: true,
         demo: {
@@ -334,7 +335,7 @@ clinicDemo.post('/remove', async (req, res, next) => {
     } finally {
       client.release();
     }
-    await audit(query, { actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'remove', detail: { scope: 'own-clinic', ...removed } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: cid, entity: 'demo', entityId: cid, action: 'remove', detail: { scope: 'own-clinic', ...removed } });
     res.json({ ok: true, removed });
   } catch (err) {
     next(err);

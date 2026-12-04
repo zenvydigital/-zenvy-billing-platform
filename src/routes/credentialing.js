@@ -25,6 +25,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, daysUntil, isoDate } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -137,6 +138,7 @@ router.post('/credentials', requireWrite, async (req, res, next) => {
     );
     const provider = ins.rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'provider', entityId: provider.id,
       action: 'create', detail: { name: provider.name, role: provider.role, expiry_date: isoDate(provider.expiry_date) },
     });
@@ -166,6 +168,7 @@ router.patch('/credentials/:id', requireWrite, async (req, res, next) => {
       body
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'provider', entityId: updated.id,
       action: 'update',
       detail: {
@@ -186,6 +189,7 @@ router.delete('/credentials/:id', requireWrite, async (req, res, next) => {
     const provider = await loadProvider(req);
     await query('DELETE FROM providers WHERE id = $1', [provider.id]);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'provider', entityId: provider.id,
       action: 'delete', detail: { name: provider.name, role: provider.role },
     });

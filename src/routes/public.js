@@ -57,6 +57,7 @@
  */
 
 const express = require('express');
+const crypto = require('crypto');
 const { query, getPool } = require('../db');
 const { ApiError, cleanRow } = require('../util');
 const { hashPassword, signToken, setSessionCookie } = require('../auth');
@@ -64,6 +65,7 @@ const { audit } = require('../audit');
 const { loadClinicSampleData } = require('../sample-data');
 const { sendTrialEmails, sendCodeEmail } = require('../trial-emails');
 const { requestCode, verifyCode } = require('../email-codes');
+const { getClientIp } = require('../security');
 
 const router = express.Router();
 
@@ -158,14 +160,17 @@ router.post('/start-signup', async (req, res, next) => {
     }
 
     await audit(query, {
+      ip: getClientIp(req),
       actor: user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
       action: 'create', detail: { name: clinicName, source: 'public-signup' },
     });
     await audit(query, {
+      ip: getClientIp(req),
       actor: user, clinicId: clinic.id, entity: 'user', entityId: user.id,
       action: 'create', detail: { email, role: 'clinic', source: 'public-signup' },
     });
     await audit(query, {
+      ip: getClientIp(req),
       actor: user, clinicId: clinic.id, entity: 'subscription', entityId: clinic.id,
       action: 'signup',
       detail: { from: 'none', to: 'none', priceMonthly: PRICE_MONTHLY, source: 'public-signup' },
@@ -199,6 +204,7 @@ router.post('/start-signup', async (req, res, next) => {
     if (sampleDataLoaded) {
       try {
         await audit(query, {
+          ip: getClientIp(req),
           actor: user, clinicId: clinic.id, entity: 'demo', entityId: clinic.id,
           action: 'load', detail: { clinic: clinicName, source: 'public-signup-auto' },
         });
@@ -291,6 +297,7 @@ router.post('/verify-email', async (req, res, next) => {
     const clinic = clinicRows.rows[0] || null;
 
     await audit(query, {
+      ip: getClientIp(req),
       actor: verifiedUser, clinicId: verifiedUser.clinic_id, entity: 'user', entityId: verifiedUser.id,
       action: 'email-verify', detail: { email },
     });
@@ -392,6 +399,7 @@ router.post('/forgot-password', async (req, res, next) => {
         }
         try {
           await audit(query, {
+            ip: getClientIp(req),
             actor: user, clinicId: user.clinic_id, entity: 'user', entityId: user.id,
             action: 'password-reset-request', detail: { email },
           });
@@ -435,10 +443,90 @@ router.post('/reset-password', async (req, res, next) => {
       [hash, user.id]
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: user, clinicId: user.clinic_id, entity: 'user', entityId: user.id,
       action: 'password-reset', detail: { email },
     });
     res.json({ ok: true, message: 'Password updated — sign in with your new password.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Public Interactive Demo (Pass 17, completeness): one click, no
+ * signup, no real data. Creates an isolated demo clinic (is_demo,
+ * BAA signed because it holds sample data only, subscription 'trial'
+ * 30 days out so every screen works) + loads the sample data + a
+ * demo 'biller' user (email_verified, random password, an address
+ * that can never receive mail) and signs the visitor straight in.
+ *
+ * Isolation: the demo user is clinic-scoped to its OWN demo clinic
+ * and can never see another clinic (loadClinic + the clinic_id in
+ * the token enforce it). Role 'biller' — a biller cannot send the
+ * owner digest, cannot touch Paddle, cannot manage users. No email
+ * is ever sent from a demo (no welcome, no notify, no codes).
+ * The app shows a DEMO banner for demo clinics (see public/app.js).
+ *
+ * Anti-abuse: 5 starts/hour per IP (same limiter as signup) and a
+ * cap of 20 demo clinics — beyond that the endpoint answers 429 and
+ * the platform owner wipes old demos via Demo Data → Remove (which
+ * deletes every is_demo clinic). Demo clinics are sample data only,
+ * so wiping them loses nothing real.
+ */
+const DEMO_CLINIC_CAP = 20;
+router.post('/demo', async (req, res, next) => {
+  try {
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many demo starts from this address — please try again in an hour.');
+    }
+    const demoCount = (await query('SELECT COUNT(*)::int AS n FROM clinics WHERE is_demo = TRUE')).rows[0].n;
+    if (demoCount >= DEMO_CLINIC_CAP) {
+      throw new ApiError(429, 'The demo is at capacity right now — please try again shortly.');
+    }
+    const suffix = crypto.randomBytes(6).toString('hex');
+    const trialEnds = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const pool = getPool();
+    const client = await pool.connect();
+    let clinic;
+    let user;
+    try {
+      await client.query('BEGIN');
+      const q = (t, p) => client.query(t, p);
+      clinic = (await q(
+        `INSERT INTO clinics (name, city, state, timezone, baa_signed, alerts_enabled, is_demo, subscription_status, subscription_plan, trial_ends_at)
+         VALUES ('Interactive Demo — SAMPLE DATA', 'Sample City', 'OH', 'America/New_York', TRUE, TRUE, TRUE, 'trial', 'platform-500', $1) RETURNING *`,
+        [trialEnds]
+      )).rows[0];
+      await loadClinicSampleData(q, clinic.id);
+      const passwordHash = await hashPassword(crypto.randomBytes(24).toString('hex'));
+      user = (await q(
+        `INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified)
+         VALUES ($1, 'Demo User', $2, $3, 'biller', TRUE) RETURNING *`,
+        [clinic.id, `demo-${suffix}@zenvy-demo.invalid`, passwordHash]
+      )).rows[0];
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    await audit(query, {
+      ip: getClientIp(req),
+      actor: user, clinicId: clinic.id, entity: 'demo', entityId: clinic.id,
+      action: 'demo-start', detail: { clinic: clinic.name },
+    });
+    setSessionCookie(res, signToken(user));
+    res.status(201).json({
+      ok: true,
+      demo: {
+        clinicId: clinic.id,
+        name: clinic.name,
+        note: 'Sample data only — no real patients. Nothing you change here affects any real clinic.',
+      },
+    });
   } catch (err) {
     next(err);
   }

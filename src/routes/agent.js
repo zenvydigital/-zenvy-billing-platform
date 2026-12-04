@@ -44,6 +44,7 @@ const { query } = require('../db');
 const { ApiError } = require('../util');
 const { requireAuth, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 const {
   gatherClinicFacts,
   buildWatch,
@@ -71,6 +72,7 @@ router.post('/brief', async (req, res, next) => {
     const facts = await gatherClinicFacts(req.clinic.id);
     const brief = buildBrief(facts, lang);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'brief', detail: { lang, open_denials: facts.openDenials, open_ar: facts.openAr, money_at_stake: brief.moneyAtStake },
     });
@@ -101,6 +103,7 @@ router.post('/chat', async (req, res, next) => {
     const facts = await gatherClinicFacts(req.clinic.id);
     const turn = await chatWithAgent({ message, facts });
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'chat', detail: { lang: turn.lang, mode: turn.mode, message_preview: message.slice(0, 200) },
     });
@@ -116,6 +119,7 @@ router.get('/watch', async (req, res, next) => {
     const facts = await gatherClinicFacts(req.clinic.id);
     const watch = buildWatch(facts);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'watch', detail: { items: watch.length, urgent: watch.filter((w) => w.severity === 'urgent').length },
     });
@@ -145,6 +149,7 @@ router.get('/panel', async (req, res, next) => {
     ]);
     const watch = buildWatch(facts);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
       action: 'watch', detail: { items: watch.length, urgent: watch.filter((w) => w.severity === 'urgent').length },
     });
@@ -179,6 +184,7 @@ router.post('/actions', async (req, res, next) => {
     const params = (req.body && req.body.params && typeof req.body.params === 'object') ? req.body.params : {};
     const done = await runAction(action, params, req.clinic, req.user);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'agent_action', entityId: null,
       action, detail: { needs_owner_approval: done.needsOwnerApproval, result_summary: summarize(action, done.result) },
     });

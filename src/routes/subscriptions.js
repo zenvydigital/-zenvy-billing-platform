@@ -30,6 +30,7 @@ const { ApiError, cleanRow, isoDate } = require('../util');
 const { requireAuth, requireWrite, requireClinicOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { paddleMode, paddleConfigured, getSubscriptionPaymentLast4, createPortalSession, cancelSubscriptionAtPeriodEnd } = require('../paddle');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -135,6 +136,7 @@ async function setSubscription(req, clinic, nextStatus, { trialEndsAt, action, d
   );
   const updated = rows[0];
   await audit(query, {
+    ip: getClientIp(req),
     actor: req.user,
     clinicId: clinic.id,
     entity: 'subscription',
@@ -293,6 +295,7 @@ router.post('/cancel', requireClinicOwner, async (req, res, next) => {
       );
       const updated = rows[0];
       await audit(query, {
+        ip: getClientIp(req),
         actor: req.user,
         clinicId: c.id,
         entity: 'subscription',

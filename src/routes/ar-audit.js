@@ -34,6 +34,7 @@ const { ApiError } = require('../util');
 const { requireAuth, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { parseCsv, analyzeAging, analyzeLiveData, MAX_ROWS } = require('../ar-audit');
+const { getClientIp } = require('../security');
 
 const MAX_CSV_BYTES = 1024 * 1024; // 1 MB of CSV text.
 
@@ -65,6 +66,7 @@ router.post('/', async (req, res, next) => {
     const rawRows = rowsFromBody(req.body);
     const report = analyzeAging(rawRows, 'upload');
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'ar_audit', entityId: null,
       action: 'upload',
       detail: {
@@ -83,6 +85,7 @@ router.get('/live', async (req, res, next) => {
   try {
     const report = await analyzeLiveData(query, req.clinic.id);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'ar_audit', entityId: null,
       action: 'live',
       detail: {

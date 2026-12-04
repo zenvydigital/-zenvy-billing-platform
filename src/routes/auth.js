@@ -13,6 +13,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow } = require('../util');
 const { hashPassword, checkPassword, signToken, setSessionCookie, clearSessionCookie } = require('../auth');
 const { requireAuth, requireOwner } = require('../middleware');
+const { getClientIp } = require('../security');
 const { audit } = require('../audit');
 
 const router = express.Router();
@@ -150,6 +151,7 @@ router.post('/register', async (req, res, next) => {
       throw err;
     }
     await audit(query, {
+      ip: getClientIp(req),
       actor: actor || user,
       clinicId,
       entity: 'user',
@@ -190,6 +192,8 @@ router.post('/login', async (req, res, next) => {
       });
     }
     setSessionCookie(res, signToken(user));
+    // Pass 17 — a successful login (re)starts the 15-minute idle clock.
+    await query('UPDATE users SET last_activity_at = now() WHERE id = $1', [user.id]);
     await audit(query, {
       actor: user,
       clinicId: user.clinic_id,
@@ -197,6 +201,7 @@ router.post('/login', async (req, res, next) => {
       entityId: user.id,
       action: 'login',
       detail: {},
+      ip: getClientIp(req),
     });
     res.json({ ok: true, user: publicUser(user) });
   } catch (err) {
@@ -214,11 +219,28 @@ router.post('/logout', async (req, res, next) => {
     });
     await audit(query, {
       actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
-      entityId: req.user.id, action: 'logout', detail: {},
+      entityId: req.user.id, action: 'logout', detail: {}, ip: getClientIp(req),
     });
   } catch { /* no valid session — nothing to audit */ }
   clearSessionCookie(res);
   res.json({ ok: true });
+});
+
+/**
+ * Record real user activity (Pass 17 — idle session timeout). The
+ * frontend sends this on genuine interaction (click / key / scroll),
+ * throttled to once per 5 minutes — background polling never calls it,
+ * so an unattended browser really does time out after 15 minutes.
+ * The endpoint itself runs through requireAuth, so an already-expired
+ * session answers 401 here and can never revive itself.
+ */
+router.post('/touch', requireAuth, async (req, res, next) => {
+  try {
+    await query('UPDATE users SET last_activity_at = now() WHERE id = $1', [req.user.id]);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
@@ -245,6 +267,7 @@ router.post('/change-password', requireAuth, async (req, res, next) => {
       [hash, user.id]
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
       entityId: req.user.id, action: 'password-change', detail: {},
     });
@@ -298,6 +321,7 @@ router.post('/me/avatar', requireAuth, async (req, res, next) => {
     );
     if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
       entityId: req.user.id, action: 'avatar-upload', detail: { bytes: avatarBuf.length },
     });
@@ -317,6 +341,7 @@ router.delete('/me/avatar', requireAuth, async (req, res, next) => {
     );
     if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.user.clinic_id, entity: 'user',
       entityId: req.user.id, action: 'avatar-delete', detail: {},
     });

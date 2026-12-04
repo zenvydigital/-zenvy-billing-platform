@@ -1087,6 +1087,14 @@ ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
 UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
 ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
 
+-- 026_session_audit.sql (Pass 17, completeness)
+-- users.last_activity_at supports the 15-minute idle session timeout
+-- (HIPAA); audit_log.ip_address records the client IP per audited action.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS ip_address TEXT;
+CREATE INDEX IF NOT EXISTS idx_users_last_activity ON users(last_activity_at);
+CREATE INDEX IF NOT EXISTS idx_audit_ip ON audit_log(ip_address);
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1111,5 +1119,6 @@ INSERT INTO schema_migrations (filename) VALUES
   ('021_themes.sql'),
   ('022_avatar.sql'),
   ('023_purple_default.sql'),
-  ('024_google_themes.sql')
+  ('024_google_themes.sql'),
+  ('026_session_audit.sql')
 ON CONFLICT (filename) DO NOTHING;

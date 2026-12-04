@@ -30,6 +30,11 @@
  *   - 97151 Assessment needs a BCBA/BCaBA — an RBT may not bill it.
  *   - 97153 Direct 1:1 Therapy and 97156 Family Guidance fit all
  *     three roles.
+ *   - 2027 (Pass 17): 97173 QHP Direct Treatment and 97180 QHP
+ *     Non-Face-to-Face need a BCBA (the QHP) — an RBT or BCaBA may not
+ *     bill them. 97173 is the 2027 home of "the BCBA treats the patient
+ *     directly" (formerly billed as 97155). 97180 is reported ONCE A
+ *     WEEK by aggregating the prior 7 days into one claim line.
  */
 
 const ROLES = ['RBT', 'BCaBA', 'BCBA'];
@@ -39,6 +44,9 @@ const SESSION_TYPES = [
   { key: 'direct', label: 'Direct 1:1 Therapy', cpt: '97153' },
   { key: 'supervision', label: 'Protocol Modification / Supervision', cpt: '97155' },
   { key: 'family', label: 'Family Guidance', cpt: '97156' },
+  // 2027 codes (effective 1 Jan 2027 — AMA 2027 CPT set, verified).
+  { key: 'qhp-direct', label: 'QHP Direct Treatment (2027)', cpt: '97173' },
+  { key: 'non-face-to-face', label: 'QHP Non-Face-to-Face — weekly (2027)', cpt: '97180', weekly: true },
 ];
 
 const LOCATIONS = [
@@ -108,9 +116,11 @@ function posForLocation(key) {
 
 /**
  * Whether a role may render (bill) a CPT. 97155 and 97151 need a
- * BCBA/BCaBA; 97153 and 97156 fit all three roles.
+ * BCBA/BCaBA; 97153 and 97156 fit all three roles. 2027: 97173 and
+ * 97180 are QHP-only — only a BCBA may bill them.
  */
 function roleFitsCpt(role, cpt) {
+  if (cpt === '97173' || cpt === '97180') return role === 'BCBA';
   if (cpt === '97155' || cpt === '97151') return role === 'BCBA' || role === 'BCaBA';
   return ROLES.includes(role);
 }

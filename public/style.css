@@ -267,6 +267,16 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 }
 #simBanner .pill { flex: 0 0 auto; margin-top: 1px; }
 #simBanner .muted { font-size: 13px; line-height: 1.5; }
+/* Demo banner (Pass 17): same strip as the simulation banner, shown
+   only while the current clinic is a demo (is_demo). Amber pill so it
+   reads as "you are in the demo", not as an error. */
+#demoBanner {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 16px; background: var(--amber-bg);
+  border-color: var(--amber-line); box-shadow: none; font-size: 13px;
+}
+#demoBanner .pill { flex: 0 0 auto; margin-top: 1px; }
+#demoBanner .muted { font-size: 13px; line-height: 1.5; }
 /* Short one-line banner text (Pass 13.2): shown only on ≤480px phones,
    where the full text eats ~6 lines. Hidden on desktop. */
 #simBanner .sim-short { display: none; }

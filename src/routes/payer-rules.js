@@ -24,10 +24,11 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { ApiError, cleanRow, asJson, isValidCpt } = require('../util');
+const { ApiError, cleanRow, asJson, isValidCptAny } = require('../util');
 const { requireAuth, loadClinic, requireActiveSubscription, requireClinicOwner } = require('../middleware');
 const { audit } = require('../audit');
 const { RULE_TYPES, configError } = require('../payer-rules');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -51,7 +52,7 @@ function parsePayer(value) {
 function parseCptCode(value) {
   if (value === undefined || value === null || String(value).trim() === '') return null;
   const cpt = String(value).trim();
-  if (!isValidCpt(cpt)) throw new ApiError(400, `CPT ${cpt} is not a valid ABA code (97151–97158).`);
+  if (!isValidCptAny(cpt)) throw new ApiError(400, `CPT ${cpt} is not a valid ABA code (97151–97158, or a 2027 code: 97148, 97149, 97159, 97160, 97173, 97180).`);
   return cpt;
 }
 
@@ -135,7 +136,7 @@ router.post('/payer-rules', requireClinicOwner, async (req, res, next) => {
       throw err;
     }
     const rule = ins.rows[0];
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'create', detail: { payer, cpt_code: cptCode, rule_type: ruleType } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'create', detail: { payer, cpt_code: cptCode, rule_type: ruleType } });
     res.status(201).json({ ok: true, payerRule: cleanRule(rule) });
   } catch (err) {
     next(err);
@@ -177,7 +178,7 @@ router.patch('/payer-rules/:id', requireClinicOwner, async (req, res, next) => {
       throw err;
     }
     const rule = updated.rows[0];
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'update', detail: { payer, cpt_code: cptCode, rule_type: ruleType, changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'update', detail: { payer, cpt_code: cptCode, rule_type: ruleType, changed: Object.keys(req.body) } });
     res.json({ ok: true, payerRule: cleanRule(rule) });
   } catch (err) {
     next(err);
@@ -190,7 +191,7 @@ router.delete('/payer-rules/:id', requireClinicOwner, async (req, res, next) => 
     if (rows.length === 0) throw new ApiError(404, 'Payer rule not found.');
     const rule = rows[0];
     await query('DELETE FROM payer_rules WHERE id = $1', [rule.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'delete', detail: { payer: rule.payer, cpt_code: rule.cpt_code, rule_type: rule.rule_type } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_rule', entityId: rule.id, action: 'delete', detail: { payer: rule.payer, cpt_code: rule.cpt_code, rule_type: rule.rule_type } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);
@@ -238,7 +239,7 @@ router.post('/filing-limits', requireClinicOwner, async (req, res, next) => {
       throw err;
     }
     const limit = ins.rows[0];
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'create', detail: { payer, limit_days: limitDays } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'create', detail: { payer, limit_days: limitDays } });
     res.status(201).json({ ok: true, filingLimit: cleanLimit(limit) });
   } catch (err) {
     next(err);
@@ -266,7 +267,7 @@ router.patch('/filing-limits/:id', requireClinicOwner, async (req, res, next) =>
       throw err;
     }
     const limit = updated.rows[0];
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'update', detail: { payer, limit_days: limitDays, changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'update', detail: { payer, limit_days: limitDays, changed: Object.keys(req.body) } });
     res.json({ ok: true, filingLimit: cleanLimit(limit) });
   } catch (err) {
     next(err);
@@ -279,7 +280,7 @@ router.delete('/filing-limits/:id', requireClinicOwner, async (req, res, next) =
     if (rows.length === 0) throw new ApiError(404, 'Filing limit not found.');
     const limit = rows[0];
     await query('DELETE FROM payer_filing_limits WHERE id = $1', [limit.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'delete', detail: { payer: limit.payer, limit_days: limit.limit_days } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'payer_filing_limit', entityId: limit.id, action: 'delete', detail: { payer: limit.payer, limit_days: limit.limit_days } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);

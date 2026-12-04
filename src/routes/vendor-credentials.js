@@ -34,6 +34,7 @@ const { requireAuth, requireClinicOwner, loadClinic } = require('../middleware')
 const { audit } = require('../audit');
 const { VENDORS } = require('../integrations');
 const { encryptCredential, isEncryptionConfigured } = require('../crypto-credentials');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireClinicOwner);
@@ -111,6 +112,7 @@ router.post('/', async (req, res, next) => {
     }
     // Audit records vendor + name ONLY — never the credential value.
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'vendor_credential', entityId: row.id, action,
       detail: { vendor, name },
     });
@@ -129,6 +131,7 @@ router.delete('/:id', async (req, res, next) => {
     );
     if (rows.length === 0) throw new ApiError(404, 'Credential not found.');
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'vendor_credential', entityId: rows[0].id, action: 'delete',
       detail: { vendor: rows[0].vendor, name: rows[0].name },
     });

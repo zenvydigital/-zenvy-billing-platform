@@ -30,6 +30,7 @@ const { ApiError, cleanRow, toMoney, isoDate } = require('../util');
 const { requireAuth, requireWrite, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { VENDORS, VENDOR_ORDER, SPLIT, BRIDGE, setConnectionMode } = require('../integrations');
+const { getClientIp } = require('../security');
 
 // ------------------------------------------------------- platform-level
 
@@ -181,6 +182,7 @@ clinic.post('/claims/:id/status-check', requireWrite, async (req, res, next) => 
       [ref276, ref277, claim.id]
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'edi-status-check',
       detail: { edi_276_ref: ref276, edi_277_ref: ref277, status: answer.status, simulation: true },
     });

@@ -159,6 +159,8 @@ async function renderTimesheet() {
         <option value="direct" selected>Direct 1:1 Therapy — CPT 97153</option>
         <option value="supervision">Protocol Modification / Supervision — CPT 97155</option>
         <option value="family">Family Guidance — CPT 97156</option>
+        <option value="qhp-direct">QHP Direct Treatment — CPT 97173 (2027)</option>
+        <option value="non-face-to-face">QHP Non-Face-to-Face — CPT 97180, weekly (2027)</option>
       </select></label>
       <label>Date<input name="date" type="date" value="${today}" ${disabled}></label>
       <label>Start time<input name="start_time" type="time" value="09:00" ${disabled}></label>

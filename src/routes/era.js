@@ -23,6 +23,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, toMoney, isoDate } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -176,6 +177,7 @@ router.post('/era/import', requireWrite, async (req, res, next) => {
     const matched = imported.filter((l) => l.status !== 'unmatched').length;
     const unmatched = imported.filter((l) => l.status === 'unmatched').length;
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'era', entityId: null, action: 'import',
       detail: { rows: imported.length, matched, unmatched, auto_post: autoPost, auto_posted: autoPosted },
     });
@@ -208,7 +210,7 @@ router.post('/era/:id/match', requireWrite, async (req, res, next) => {
       "UPDATE era_lines SET claim_id = $1, status = 'matched' WHERE id = $2 RETURNING *",
       [claimRows[0].id, line.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'era', entityId: line.id, action: 'match', detail: { claim_id: claimRows[0].id } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'era', entityId: line.id, action: 'match', detail: { claim_id: claimRows[0].id } });
     res.json({ ok: true, era: cleanEra(updated.rows[0]) });
   } catch (err) {
     next(err);
@@ -222,6 +224,7 @@ router.post('/era/:id/post', requireWrite, async (req, res, next) => {
     if (rows.length === 0) throw new ApiError(404, 'ERA line not found.');
     const posted = await postEraLine(rows[0]);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'era', entityId: rows[0].id, action: 'post',
       detail: { claim_id: posted.claimId, amount: toMoney(rows[0].paid_amount), claim_status: posted.claimStatus },
     });

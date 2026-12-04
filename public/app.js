@@ -70,6 +70,14 @@ const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platfo
    crashed with "CPTS is not defined" and showed "Could not load this
    page". Same 8 codes as ABA_CPTS in src/util.js (97151–97158). */
 const CPTS = ['97151', '97152', '97153', '97154', '97155', '97156', '97157', '97158'];
+// 2027 CPT (Pass 17): the ABA set changes 1 Jan 2027 — six new codes
+// (97148, +97149 add-on, 97159, +97160 add-on, 97173 QHP direct,
+// 97180 weekly non-face-to-face) and 0362T/0373T are deleted. The
+// dropdowns offer the union (CPTS_ALL); the server validates
+// date-aware, so a 2027 code on a 2026 date is rejected with the
+// replacement named. CPTS itself stays the 2026 set (Pass 13.2 test).
+const CPTS_2027 = ['97148', '97149', '97159', '97160', '97173', '97180'];
+const CPTS_ALL = [...CPTS, ...CPTS_2027];
 
 function esc(v) {
   return String(v === null || v === undefined ? '' : v)
@@ -136,6 +144,15 @@ async function api(method, path, body) {
     const err = new Error(j.error || `Request failed (${r.status}).`);
     err.body = j;
     err.status = r.status;
+    // Pass 17 — idle session timeout: a 401 that says the session
+    // expired after 15 minutes without activity sends the user back to
+    // sign-in with the reason, instead of leaving a dead app behind.
+    // Only when signed in (state.user): the sign-in form's own 401
+    // (wrong password) must never trigger this.
+    if (r.status === 401 && state.user && /session expired after 15 minutes/i.test(j.error || '')) {
+      state.user = null;
+      showLogin(null, j.error);
+    }
     throw err;
   }
   return j;
@@ -292,6 +309,7 @@ function showLogin(prefillEmail, notice) {
         </form>
         <p class="muted"><a href="#" data-action="goto-forgot">Forgot password?</a></p>
         <p class="muted">No account yet? <a href="#subscribe">Subscribe — $500/month</a>, pay first to start, cancel any time.</p>
+        <p class="muted">Just looking? <button class="btn ghost" type="button" data-action="launch-demo">Launch Interactive Demo</button> — no signup, sample data only, nothing real.</p>
       </div>
     </div>`;
 }
@@ -509,6 +527,7 @@ document.addEventListener('keydown', (e) => {
 async function doLogout() {
   try { await post('/api/auth/logout', {}); } catch { /* already out — still clear local state */ }
   state.user = null;
+  stopIdleWatcher();
   state.clinics = [];
   state.clinicId = null;
   closeUserMenu();
@@ -521,8 +540,57 @@ async function doLogout() {
   showLogin();
 }
 
+// Idle session timeout (Pass 17, HIPAA — 15 minutes). The server enforces
+// it against users.last_activity_at; the browser reports REAL user
+// activity (pointer / key / scroll / touch) via POST /api/auth/touch,
+// throttled to once per 5 minutes. Background polling never touches, so
+// an unattended browser really does time out. At 13 minutes idle a
+// warning toast appears; at 15 the next API call answers 401 and the
+// api() wrapper above sends the user to sign-in with the reason.
+const IDLE_WARN_MS = 13 * 60 * 1000;
+const IDLE_TOUCH_MS = 5 * 60 * 1000;
+let idleLastActivity = Date.now();
+let idleLastTouch = 0;
+let idleWarned = false;
+function idleNoteActivity() {
+  idleLastActivity = Date.now();
+  idleWarned = false;
+  if (!state.user) return;
+  if (Date.now() - idleLastTouch < IDLE_TOUCH_MS) return;
+  idleLastTouch = Date.now();
+  post('/api/auth/touch', {}).catch(() => { /* offline / expired — the next real call surfaces it */ });
+}
+['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach((ev) =>
+  document.addEventListener(ev, idleNoteActivity, { passive: true }));
+// The 2-minute warning timer starts only once the user is signed in
+// (startIdleWatcher, called from showApp) and stops on sign-out —
+// a bare top-level setInterval would keep the Node test harness
+// (which loads app.js in a vm) alive forever after the checks pass.
+let idleWatchTimer = null;
+function startIdleWatcher() {
+  if (idleWatchTimer) return;
+  idleWatchTimer = setInterval(() => {
+    if (!state.user) return;
+    if (Date.now() - idleLastActivity >= IDLE_WARN_MS && !idleWarned) {
+      idleWarned = true;
+      toast('You will be signed out in 2 minutes for security — click anywhere to stay signed in.', true);
+    }
+  }, 30000);
+  // Node only: an unref'd timer never keeps a process alive. The vm
+  // test harnesses load app.js and run boot() → showApp(), which
+  // starts this timer; without unref the test process hangs after its
+  // checks pass. In the browser setInterval returns a number (no
+  // unref), so this is a no-op there and the timer works normally.
+  if (idleWatchTimer && typeof idleWatchTimer.unref === 'function') idleWatchTimer.unref();
+}
+function stopIdleWatcher() {
+  if (idleWatchTimer) { clearInterval(idleWatchTimer); idleWatchTimer = null; }
+  idleWarned = false;
+}
+
 async function showApp() {
   hideBootSplash();
+  startIdleWatcher();
   $('#authView').innerHTML = '';
   $('#appView').classList.remove('hidden');
   $('#whoBox').classList.remove('hidden');
@@ -783,6 +851,20 @@ async function renderTab() {
       const head = el.querySelector('.dash-head');
       if (head) head.after(sim);
       else el.before(sim);
+    }
+    // Demo banner (Pass 17): shown only while the current clinic is a
+    // demo (is_demo). Same shared-element move as the simulation
+    // banner — under .dash-head on the dashboard, above the tab
+    // content everywhere else.
+    const demo = document.getElementById('demoBanner');
+    if (demo) {
+      const isDemo = Boolean(clinic() && clinic().is_demo);
+      demo.classList.toggle('hidden', !isDemo);
+      if (isDemo) {
+        const head = el.querySelector('.dash-head');
+        if (head) head.after(demo);
+        else el.before(demo);
+      }
     }
     // Fill any PWA card slot on this tab (dashboard / settings).
     if (typeof renderPwaCard === 'function') renderPwaCard();
@@ -1175,7 +1257,7 @@ async function renderSessions() {
       <label>Patient<select name="patient_id">${patientOptions()}</select></label>
       <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
       <label>Session date<input name="session_date" type="date" required></label>
-      <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
+      <label>CPT<select name="cpt_code">${CPTS_ALL.map((c) => `<option>${c}</option>`).join('')}</select></label>
       <label>Units<input name="units" type="number" min="0" value="4"></label>
       <label>Duration (min)<input name="duration_min" type="number" min="0" value="60"></label>
       <label>Status<select name="status"><option>scheduled</option><option selected>completed</option><option>cancelled</option></select></label>
@@ -1214,7 +1296,7 @@ async function renderClaims() {
       <label>Patient<select name="patient_id">${patientOptions()}</select></label>
       <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
       <label>Date of service<input name="date_of_service" type="date" required></label>
-      <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
+      <label>CPT<select name="cpt_code">${CPTS_ALL.map((c) => `<option>${c}</option>`).join('')}</select></label>
       <label>Units<input name="units" type="number" min="0" value="4"></label>
       <label>Billed amount ($)<input name="billed_amount" type="number" min="0" step="0.01" value="0"></label>
       <label>Notes<input name="notes"></label>
@@ -1232,7 +1314,7 @@ async function renderClaims() {
         <label>Taxonomy<input id="ediTaxonomy" maxlength="10" placeholder="e.g. 103K00000X"></label>
         <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="e.g. F84.0"></label>
       </div>
-      <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button></div>
+      <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button> <button class="btn" type="button" data-action="download-cms1500">Download CMS-1500 PDF</button></div>
     </div>` : ''}
     <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
     <tbody>${claims.map((c) => `<tr>
@@ -1429,7 +1511,9 @@ async function renderImport() {
     <div class="btnrow">
       ${['patients', 'referrals', 'authorizations', 'claims', 'sessions', 'ar'].map((t) =>
         `<a class="btn ghost" href="/api/clinics/${cid()}/export/${t}">Export ${t}</a>`).join('')}
+      <a class="btn" href="/api/clinics/${cid()}/export/all">Download all my data (JSON)</a>
     </div>
+    <p class="muted">“Download all my data” is one file with everything this clinic owns — patients, claims, authorizations, ERA, denials, fee schedules, payer rules, credentialing, copay, locations and the audit log. Your data is yours: take it with you any time.</p>
   </div>`;
 }
 
@@ -2016,7 +2100,7 @@ function feeScheduleFormHtml(row, pre) {
   <form class="grid" data-form="${isEdit ? 'edit-fee-schedule' : 'add-fee-schedule'}">
     ${isEdit ? `<input type="hidden" name="fee_id" value="${row.id}">` : ''}
     <label>Payer — exactly as on the patient<input name="payer" required value="${esc(payer)}" placeholder="Aetna"></label>
-    <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>CPT<select name="cpt_code">${CPTS_ALL.map((c) => `<option ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
     <label>Rate $/unit<input name="rate" type="number" min="0" step="0.01" required value="${esc(rate)}" placeholder="25.00"></label>
     <label>Effective from<input name="effective_from" type="date" value="${esc(eff)}"></label>
     <label class="check"><input type="checkbox" name="is_active" ${active ? 'checked' : ''}> Active</label>
@@ -2181,12 +2265,12 @@ function payerRuleFormHtml(rule, ruleTypes) {
   <form class="grid" data-form="${isEdit ? 'edit-payer-rule' : 'add-payer-rule'}">
     ${isEdit ? `<input type="hidden" name="rule_id" value="${rule.id}">` : ''}
     <label>Payer<input name="payer" required value="${esc(rule ? rule.payer : '')}" placeholder="Aetna"></label>
-    <label>CPT<select name="cpt_code"><option value="">All CPTs</option>${CPTS.map((c) => `<option value="${c}" ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label>CPT<select name="cpt_code"><option value="">All CPTs</option>${CPTS_ALL.map((c) => `<option value="${c}" ${c === cpt ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
     <label>Rule type<select name="rule_type">${ruleTypes.map((t) => `<option ${t === type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     ${field('modifier-required', `<label>Modifier<input name="modifier" value="${esc(cfg.modifier || '')}" placeholder="59"></label>`)}
     ${field('units-max', `<label>Max units<input name="maxUnits" type="number" min="1" step="1" value="${esc(cfg.maxUnits !== undefined && cfg.maxUnits !== null ? cfg.maxUnits : '')}"></label>`)}
     ${field('auth-required', `<p class="muted">No extra setting needed — the rule fires when a claim has no authorization linked.</p>`)}
-    ${field('cpt-allowed', `<span>Allowed CPTs</span><span>${CPTS.map((c) => `<label class="check"><input type="checkbox" name="cptCodes" value="${c}" ${(cfg.cptCodes || []).includes(c) ? 'checked' : ''}> ${c}</label>`).join(' ')}</span>`)}
+    ${field('cpt-allowed', `<span>Allowed CPTs</span><span>${CPTS_ALL.map((c) => `<label class="check"><input type="checkbox" name="cptCodes" value="${c}" ${(cfg.cptCodes || []).includes(c) ? 'checked' : ''}> ${c}</label>`).join(' ')}</span>`)}
     ${field('note', `<label>Note<textarea name="noteText" rows="2">${esc(cfg.text || '')}</textarea></label>`)}
     <label class="check"><input type="checkbox" name="is_active" ${rule ? (rule.is_active ? 'checked' : '') : 'checked'}> Active</label>
     <button class="btn" type="submit">${isEdit ? 'Save rule' : 'Add rule'}</button>
@@ -2915,6 +2999,41 @@ document.addEventListener('click', async (e) => {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       toast(`837P file downloaded (${ids.length} claim${ids.length === 1 ? '' : 's'}). Upload it to your clearinghouse yourself — Zenvy did not submit it anywhere.`);
       return;
+    } else if (action === 'download-cms1500') {
+      // CMS-1500 PDF (Pass 17): a printable claim-form PDF for ONE ready
+      // claim (the form is one claim per page). Same identifiers and
+      // same panel error box as the 837P download. Uses the first ticked
+      // claim when several are ticked. Return early so renderTab() does
+      // not wipe the ticked boxes.
+      const ids = [...document.querySelectorAll('.claim837:checked')].map((x) => Number(x.value)).filter((n) => n > 0);
+      if (ids.length === 0) { setEdiError('Tick a ready claim to download its CMS-1500 PDF. Run Scrub on a draft claim first if none are ready.'); return; }
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const prov = validateEdiProvider({ npi: pick('ediNpi'), taxId: pick('ediTaxId'), taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis') });
+      if (!prov.ok) { setEdiError(prov.message, prov.field); return; }
+      const qs = new URLSearchParams({
+        id: String(ids[0]),
+        npi: prov.npi, taxId: prov.taxId,
+        taxonomy: prov.taxonomy, diagnosis: prov.diagnosis,
+      });
+      const r = await fetch(`/api/clinics/${cid()}/claims/cms1500?${qs.toString()}`, { cache: 'no-store' });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        const msg = j.error || `Download failed (${r.status}).`;
+        const field = msg.includes('NPI') ? 'ediNpi' : msg.includes('Tax ID') ? 'ediTaxId' : msg.includes('Taxonomy') ? 'ediTaxonomy' : msg.includes('Diagnosis') ? 'ediDiagnosis' : null;
+        setEdiError(msg, field);
+        return;
+      }
+      setEdiError('');
+      const blob = await r.blob();
+      const cd = r.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="([^"]+)"/);
+      const name = m ? m[1] : `zenvy-cms1500-claim-${ids[0]}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast(`CMS-1500 PDF downloaded for claim #${ids[0]}${ids.length > 1 ? ` (first of ${ids.length} ticked — one claim per form).` : '.'}`);
+      return;
     } else if (action === 'duplicate-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/duplicate`, {});
       toast(`Claim duplicated as draft #${r.claim.id}.`);
@@ -3041,6 +3160,27 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'goto-forgot') {
       history.replaceState(null, '', location.pathname);
       showForgot();
+    } else if (action === 'launch-demo') {
+      // Public Interactive Demo (Pass 17): one click, no signup. The
+      // server creates an isolated demo clinic + a demo biller user
+      // and sets the session cookie; boot() then finds the session
+      // and shows the app with the DEMO banner.
+      try {
+        btn.disabled = true;
+        btn.textContent = 'Starting demo…';
+        const r = await post('/api/public/demo', {});
+        toast('Welcome to the demo — sample data only, nothing here is real.');
+        history.replaceState(null, '', location.pathname);
+        await boot();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Launch Interactive Demo';
+      }
+    } else if (action === 'demo-signout') {
+      e.preventDefault();
+      await doLogout();
+      toast('You left the demo. Nothing you changed was real — it was all sample data.');
     } else if (action === 'resend-code') {
       const email = btn.dataset.email;
       if (!email) return;

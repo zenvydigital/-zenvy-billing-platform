@@ -13,6 +13,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -60,7 +61,7 @@ router.post('/', requirePlatformOwner, async (req, res, next) => {
       ]
     );
     const clinic = ins.rows[0];
-    await audit(query, { actor: req.user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id, action: 'create', detail: { name } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id, action: 'create', detail: { name } });
     res.status(201).json({ ok: true, clinic: cleanClinic(clinic) });
   } catch (err) {
     next(err);
@@ -82,11 +83,11 @@ router.patch('/:clinicId', loadClinic, requireWrite, async (req, res, next) => {
       throw new ApiError(400, 'Status must be active or paused.');
     }
     const updated = await applyMerge(query, 'clinics', req.clinic, [...GENERAL_FIELDS, ...FLAG_FIELDS], req.body);
-    await audit(query, { actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     // A BAA signing is a sensitive event in its own right — record it as
     // its own audit entry, not just as a generic "update".
     if (req.body.baa_signed === true && req.clinic.baa_signed !== true) {
-      await audit(query, { actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'baa-signed', detail: { baa_signed: true } });
+      await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: updated.id, entity: 'clinic', entityId: updated.id, action: 'baa-signed', detail: { baa_signed: true } });
     }
     res.json({ ok: true, clinic: cleanClinic(updated) });
   } catch (err) {
@@ -142,7 +143,7 @@ router.delete('/:clinicId', loadClinic, requirePlatformOwner, async (req, res, n
     ]) await query(sql, [cid]);
     await query('DELETE FROM users WHERE clinic_id = $1', [cid]);
     await query('DELETE FROM clinics WHERE id = $1', [cid]);
-    await audit(query, { actor: req.user, clinicId: null, entity: 'clinic', entityId: cid, action: 'delete', detail: { name: req.clinic.name } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: null, entity: 'clinic', entityId: cid, action: 'delete', detail: { name: req.clinic.name } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);
@@ -170,7 +171,7 @@ router.delete('/:clinicId/users/:userId', loadClinic, requireClinicOwner, async 
     const { rows } = await query('SELECT * FROM users WHERE id = $1 AND clinic_id = $2', [req.params.userId, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'User not found in this clinic.');
     await query('DELETE FROM users WHERE id = $1', [req.params.userId]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'user', entityId: Number(req.params.userId), action: 'delete', detail: { email: rows[0].email } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'user', entityId: Number(req.params.userId), action: 'delete', detail: { email: rows[0].email } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);

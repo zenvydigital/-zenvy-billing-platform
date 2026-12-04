@@ -18,7 +18,7 @@
 
 const { query } = require('./db');
 const { ApiError, isoDate } = require('./util');
-const { parseCookies, verifyToken, COOKIE_NAME } = require('./auth');
+const { parseCookies, verifyToken, COOKIE_NAME, IDLE_TIMEOUT_MS } = require('./auth');
 const { checkTokenVersion } = require('./security');
 
 /** Attach req.user from the session cookie; 401 when missing/invalid.
@@ -49,9 +49,25 @@ async function requireAuth(req, res, next) {
     } catch {
       throw new ApiError(401, 'Your session has expired — please sign in again.');
     }
-    const { rows } = await query('SELECT id, clinic_id, name, email, role, token_version FROM users WHERE id = $1', [payload.uid]);
+    const { rows } = await query('SELECT id, clinic_id, name, email, role, token_version, last_activity_at FROM users WHERE id = $1', [payload.uid]);
     if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');
     req.user = rows[0];
+    // Pass 17 — idle session timeout (HIPAA, 15 minutes). last_activity_at
+    // is updated only by real user activity (POST /api/auth/touch,
+    // throttled client-side) and by login — background polling never
+    // touches it, so an unattended browser really does time out. A NULL
+    // last_activity_at (a user created before migration 026) is seeded
+    // on first sight and never treated as expired. The check runs once
+    // per request: requireAuth is idempotent via req._authVerified.
+    const lastSeen = req.user.last_activity_at;
+    if (lastSeen) {
+      const idleMs = Date.now() - new Date(lastSeen).getTime();
+      if (idleMs > IDLE_TIMEOUT_MS) {
+        throw new ApiError(401, 'Your session expired after 15 minutes without activity — please sign in again.');
+      }
+    } else {
+      await query('UPDATE users SET last_activity_at = now() WHERE id = $1', [req.user.id]);
+    }
     return checkTokenVersion(req, res, next);
   } catch (err) {
     next(err);

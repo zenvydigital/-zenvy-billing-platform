@@ -42,6 +42,7 @@ const { ApiError, cleanRow, isoDate } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
+const { getClientIp } = require('../security');
 const {
   ROLES,
   SESSION_TYPES,
@@ -182,12 +183,22 @@ router.post('/timesheet/convert', requireWrite, async (req, res, next) => {
     }
 
     // --- converter-only checks -------------------------------------------
-    // (a) role-fit
+    // (a) role-fit (2027: 97173 / 97180 are QHP-only — a BCBA, not a BCaBA)
     if (!roleFitsCpt(body.role, cpt)) {
+      const need = (cpt === '97173' || cpt === '97180') ? 'a BCBA (the QHP)' : 'a BCBA/BCaBA';
       checks.push({
         code: 'role-cpt-fit',
         severity: 'error',
-        message: `${body.role} cannot bill CPT ${cpt} — ${sessionTypeLabel} needs a BCBA/BCaBA.`,
+        message: `${body.role} cannot bill CPT ${cpt} — ${sessionTypeLabel} needs ${need}.`,
+      });
+    }
+    // (a2) 97180 is a WEEKLY code — one claim line per week, aggregating
+    // the prior 7 days. Warn, never block: the biller decides the week.
+    if (cpt === '97180') {
+      checks.push({
+        code: 'cpt-97180-weekly',
+        severity: 'warning',
+        message: '97180 is reported once a week — aggregate the prior 7 days of non-face-to-face QHP work into one claim line.',
       });
     }
     // (b) BCBA must carry HO
@@ -261,6 +272,7 @@ router.post('/timesheet/convert', requireWrite, async (req, res, next) => {
       );
       const session = cleanRow(ins.rows[0], [], ['session_date']);
       await audit(query, {
+        ip: getClientIp(req),
         actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: session.id,
         action: 'create', detail: { via: 'timesheet-converter', cpt_code: cpt, units },
       });

@@ -25,6 +25,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, toMoney, toInt } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -149,6 +150,7 @@ router.post('/payments', requireWrite, async (req, res, next) => {
     );
     const payment = ins.rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: req.clinic.id,
       entity: 'copay_payment',

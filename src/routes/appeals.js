@@ -23,6 +23,7 @@ const { ApiError, cleanRow, applyMerge } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { createAppealDraftForDenial } = require('../appeals');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -178,7 +179,7 @@ router.patch('/appeal-drafts/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(400, "Status must be draft or ready (use the file action to mark a draft filed).");
     }
     const updated = await applyMerge(query, 'appeal_drafts', draft, ['draft_text', 'status'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, draft: cleanDraft(updated) });
   } catch (err) {
     next(err);
@@ -205,6 +206,7 @@ router.post('/appeal-drafts/:id/file', requireWrite, async (req, res, next) => {
     await query("UPDATE denials SET status = 'appealing', updated_at = now() WHERE id = $1 AND status IN ('open', 'appealed')", [draft.denial_id]);
     const denial = (await query('SELECT * FROM denials WHERE id = $1', [draft.denial_id])).rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: draft.id,
       action: 'file', detail: { denial_id: draft.denial_id, denial_status: denial ? denial.status : null },
     });
@@ -224,7 +226,7 @@ router.delete('/appeal-drafts/:id', requireWrite, async (req, res, next) => {
     );
     if (rows.length === 0) throw new ApiError(404, 'Appeal draft not found.');
     await query('DELETE FROM appeal_drafts WHERE id = $1', [rows[0].id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: rows[0].id, action: 'delete', detail: { denial_id: rows[0].denial_id } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'appeal_draft', entityId: rows[0].id, action: 'delete', detail: { denial_id: rows[0].denial_id } });
     res.json({ ok: true, deleted: true, note: 'The denial itself was kept — only the draft was deleted.' });
   } catch (err) {
     next(err);

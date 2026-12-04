@@ -18,6 +18,7 @@ const { ApiError, cleanRow, asJson, isoDate } = require('../util');
 const { requireAuth, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { queueAndSendDigest } = require('../digest');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -60,6 +61,7 @@ router.post('/alerts/send-digest', requireClinicOwner, async (req, res, next) =>
     }
     const result = await queueAndSendDigest(query, c);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: c.id, entity: 'alert_digest',
       entityId: result.digest ? result.digest.id : null,
       action: 'send',

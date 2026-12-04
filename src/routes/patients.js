@@ -17,6 +17,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, initialsError } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -73,7 +74,7 @@ router.post('/patients', requireWrite, async (req, res, next) => {
       }
       throw err;
     }
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: patient.id, action: 'create', detail: { initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: patient.id, action: 'create', detail: { initials } });
     res.status(201).json({ ok: true, patient: cleanPatient(patient) });
   } catch (err) {
     next(err);
@@ -102,7 +103,7 @@ router.patch('/patients/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(400, 'Status must be active or discharged.');
     }
     const updated = await applyMerge(query, 'patients', rows[0], ['initials', 'payer', 'member_id', 'status'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, patient: cleanPatient(updated) });
   } catch (err) {
     next(err);
@@ -139,7 +140,7 @@ router.delete('/patients/:id', requireWrite, async (req, res, next) => {
       [patient.id]
     );
     await query('DELETE FROM patients WHERE id = $1', [patient.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: patient.id, action: 'delete', detail: { initials: patient.initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: patient.id, action: 'delete', detail: { initials: patient.initials } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);
@@ -171,7 +172,7 @@ router.post('/referrals', requireWrite, async (req, res, next) => {
       [req.clinic.id, String(req.body.referral_initials).trim(), req.body.source || null, req.body.notes || null]
     );
     const referral = ins.rows[0];
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: referral.id, action: 'create', detail: { initials: referral.referral_initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: referral.id, action: 'create', detail: { initials: referral.referral_initials } });
     res.status(201).json({ ok: true, referral: cleanRow(referral) });
   } catch (err) {
     next(err);
@@ -190,7 +191,7 @@ router.patch('/referrals/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(400, 'Status must be new, contacted, converted or closed.');
     }
     const updated = await applyMerge(query, 'referrals', rows[0], ['referral_initials', 'source', 'notes', 'status'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, referral: cleanRow(updated) });
   } catch (err) {
     next(err);
@@ -234,7 +235,7 @@ router.post('/referrals/:id/convert', requireWrite, async (req, res, next) => {
         WHERE id = $2 RETURNING *`,
       [patient.id, referral.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: referral.id, action: 'convert', detail: { patient_id: patient.id, initials: patient.initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: referral.id, action: 'convert', detail: { patient_id: patient.id, initials: patient.initials } });
     res.json({ ok: true, referral: cleanRow(updated.rows[0]), patient: cleanPatient(patient) });
   } catch (err) {
     next(err);
@@ -246,7 +247,7 @@ router.delete('/referrals/:id', requireWrite, async (req, res, next) => {
     const { rows } = await query('SELECT * FROM referrals WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'Referral not found.');
     await query('DELETE FROM referrals WHERE id = $1', [req.params.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: Number(req.params.id), action: 'delete', detail: { initials: rows[0].referral_initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'referral', entityId: Number(req.params.id), action: 'delete', detail: { initials: rows[0].referral_initials } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);

@@ -112,9 +112,9 @@ async function main() {
   const ts = require('../src/timesheet');
   check('ROLES is exactly RBT, BCaBA, BCBA',
     JSON.stringify(ts.ROLES) === JSON.stringify(['RBT', 'BCaBA', 'BCBA']));
-  check('SESSION_TYPES map all four types to the right CPTs',
+  check('SESSION_TYPES map all six types to the right CPTs (2027: +97173 QHP direct, +97180 weekly non-face-to-face)',
     JSON.stringify(ts.SESSION_TYPES.map((s) => `${s.key}:${s.cpt}`)) ===
-    JSON.stringify(['assessment:97151', 'direct:97153', 'supervision:97155', 'family:97156']));
+    JSON.stringify(['assessment:97151', 'direct:97153', 'supervision:97155', 'family:97156', 'qhp-direct:97173', 'non-face-to-face:97180']));
   check('LOCATIONS map all four places to the right POS codes',
     JSON.stringify(ts.LOCATIONS.map((l) => `${l.key}:${l.pos}`)) ===
     JSON.stringify(['home:12', 'clinic:11', 'school:03', 'telehealth:02']));

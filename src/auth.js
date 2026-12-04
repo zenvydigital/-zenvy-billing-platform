@@ -14,6 +14,19 @@ const jwt = require('jsonwebtoken');
 const COOKIE_NAME = 'zenvy_session';
 const SESSION_TTL = '12h';
 
+/**
+ * Idle session timeout (Pass 17, HIPAA standard): 15 minutes without
+ * real user activity. Enforced server-side in requireAuth
+ * (src/middleware.js) against users.last_activity_at (migration 026).
+ * last_activity_at is updated ONLY by real user activity — POST
+ * /api/auth/touch (throttled client-side to once per 5 minutes) and
+ * login — never by background polling, so an unattended browser really
+ * does time out. TOUCH_THROTTLE_MS is the client-side throttle; the
+ * server accepts every touch (it is one indexed PK update).
+ */
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
+const TOUCH_THROTTLE_MS = 5 * 60 * 1000; // 5 minutes
+
 function getSecret() {
   const s = process.env.JWT_SECRET;
   if (s && s !== 'change-me-to-a-long-random-string') return s;
@@ -72,6 +85,9 @@ function parseCookies(req) {
 
 module.exports = {
   COOKIE_NAME,
+  SESSION_TTL,
+  IDLE_TIMEOUT_MS,
+  TOUCH_THROTTLE_MS,
   hashPassword,
   checkPassword,
   signToken,

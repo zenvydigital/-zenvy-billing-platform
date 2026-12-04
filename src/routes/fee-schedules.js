@@ -22,9 +22,10 @@
 
 const express = require('express');
 const { query } = require('../db');
-const { ApiError, cleanRow, applyMerge, isValidCpt } = require('../util');
+const { ApiError, cleanRow, applyMerge, isValidCptAny } = require('../util');
 const { requireAuth, requireWrite, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -41,8 +42,10 @@ function validatePayer(payer) {
 }
 
 function validateCpt(cptCode) {
-  if (!isValidCpt(cptCode)) {
-    throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158).');
+  // Fee schedules have no date of service, so the UNION of the 2026 and
+  // 2027 sets applies — a clinic may set 2027 rates in advance (Pass 17).
+  if (!isValidCptAny(cptCode)) {
+    throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158, or a 2027 code: 97148, 97149, 97159, 97160, 97173, 97180).');
   }
   return String(cptCode).trim();
 }
@@ -111,6 +114,7 @@ router.post('/fee-schedules', requireClinicOwner, requireWrite, async (req, res,
       throw err;
     }
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'fee_schedule', entityId: ins.rows[0].id,
       action: 'create', detail: { payer, cpt_code: cptCode, rate },
     });
@@ -143,6 +147,7 @@ router.patch('/fee-schedules/:id', requireClinicOwner, requireWrite, async (req,
       throw err;
     }
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'fee_schedule', entityId: updated.id,
       action: 'update', detail: { changed: Object.keys(body), payer: updated.payer, cpt_code: updated.cpt_code, rate: Number(updated.rate) },
     });
@@ -160,6 +165,7 @@ router.delete('/fee-schedules/:id', requireClinicOwner, requireWrite, async (req
     const row = rows[0];
     await query('DELETE FROM fee_schedules WHERE id = $1', [row.id]);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'fee_schedule', entityId: row.id,
       action: 'delete', detail: { payer: row.payer, cpt_code: row.cpt_code, rate: Number(row.rate) },
     });

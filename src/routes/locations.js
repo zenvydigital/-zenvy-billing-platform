@@ -26,6 +26,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toInt, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -88,7 +89,7 @@ router.post('/', requireWrite, requireClinicOwner, async (req, res, next) => {
     );
     const location = ins.rows[0];
     if (isPrimary) await clearOtherPrimaries(req.clinic.id, location.id);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: location.id, action: 'create', detail: { name, is_primary: isPrimary } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: location.id, action: 'create', detail: { name, is_primary: isPrimary } });
     res.status(201).json({ ok: true, location: cleanLocation(location) });
   } catch (err) {
     next(err);
@@ -178,7 +179,7 @@ router.patch('/:id', requireWrite, requireClinicOwner, async (req, res, next) =>
       await clearOtherPrimaries(req.clinic.id, updated.id);
       updated.is_primary = true;
     }
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, location: cleanLocation(updated) });
   } catch (err) {
     next(err);
@@ -197,7 +198,7 @@ router.delete('/:id', requireWrite, requireClinicOwner, async (req, res, next) =
       );
     }
     await query('DELETE FROM locations WHERE id = $1', [location.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: location.id, action: 'delete', detail: { name: location.name } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'location', entityId: location.id, action: 'delete', detail: { name: location.name } });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);
@@ -236,7 +237,7 @@ router.post('/assign', requireWrite, async (req, res, next) => {
       [locationId, id, req.clinic.id]
     );
     if (rows.length === 0) throw new ApiError(404, `${entity === 'authorization' ? 'Authorization' : entity === 'claim' ? 'Claim' : 'Patient'} not found in this clinic.`);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity, entityId: id, action: 'assign-location', detail: { location_id: locationId } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity, entityId: id, action: 'assign-location', detail: { location_id: locationId } });
     res.json({ ok: true, entity, id, location_id: locationId });
   } catch (err) {
     next(err);

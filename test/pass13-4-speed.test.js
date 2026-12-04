@@ -340,7 +340,7 @@ async function main() {
       check('GET /agent/watch returns 200', res.status === 200);
       check('GET /agent/watch runs 9 DB queries (was 29)', n === 9);
       check('middleware runs once per request, not once per router (1 user lookup, 1 token lookup, 1 clinic lookup)',
-        log.filter((s) => s.startsWith('SELECT id, clinic_id, name, email, role, token_version FROM users')).length === 1
+        log.filter((s) => s.startsWith('SELECT id, clinic_id, name, email, role, token_version, last_activity_at FROM users')).length === 1
         && log.filter((s) => s.startsWith('SELECT token_version FROM users')).length === 1
         && log.filter((s) => s.startsWith('SELECT * FROM clinics WHERE id')).length === 1);
       check('watch still lists the CO-97 denial', res.body.watch.some((w) => w.denialId === denial.id));

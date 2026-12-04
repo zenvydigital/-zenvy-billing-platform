@@ -42,6 +42,7 @@ const { query } = require('../db');
 const { ApiError } = require('../util');
 const { requireAuth, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 /**
  * Lazy web-push loader. web-push v4 is ESM-only, so require('web-push')
@@ -128,6 +129,7 @@ router.post('/subscriptions', async (req, res, next) => {
     );
     const sub = rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'push_subscription', entityId: sub.id,
       action: 'subscribe', detail: { endpoint_preview: endpoint.slice(0, 60) },
     });
@@ -156,6 +158,7 @@ router.delete('/subscriptions', async (req, res, next) => {
     );
     if (rows.length === 0) throw new ApiError(404, 'That device is not subscribed for this clinic.');
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'push_subscription', entityId: rows[0].id,
       action: 'unsubscribe', detail: { endpoint_preview: endpoint.slice(0, 60) },
     });
@@ -178,6 +181,7 @@ router.post('/send-test', requireClinicOwner, async (req, res, next) => {
       url: '/',
     });
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'push_subscription', entityId: null,
       action: 'send-test', detail: { sent: result.sent, failed: result.failed, removed: result.removed },
     });

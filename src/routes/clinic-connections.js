@@ -48,6 +48,7 @@ const { requireAuth, requireClinicOwner, loadClinic } = require('../middleware')
 const { audit } = require('../audit');
 const { VENDORS, VENDOR_ORDER, SPLIT, connectionStatusFor } = require('../integrations');
 const { isEncryptionConfigured, encryptCredential, decryptCredential } = require('../crypto-credentials');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -255,6 +256,7 @@ router.post('/:vendor/credentials', requireClinicOwner, async (req, res, next) =
     );
     row = await refreshStatus(query, updated.rows[0], true);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'clinic_vendor_connection', entityId: row.id,
       action: 'credentials-saved', detail: { vendor, fields: Object.keys(fields) },
     });
@@ -299,6 +301,7 @@ router.post('/:vendor/test', requireClinicOwner, async (req, res, next) => {
     );
     row = await refreshStatus(query, updated.rows[0], true);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'clinic_vendor_connection', entityId: row.id,
       action: 'connection-test', detail: { vendor, result: passed ? 'passed' : 'failed', reason: passed ? null : failure },
     });
@@ -350,6 +353,7 @@ router.patch('/:vendor', requireClinicOwner, async (req, res, next) => {
     const credRow = await loadCredentialRow(query, req.clinic.id, vendor);
     row = await refreshStatus(query, updated.rows[0], !!credRow);
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'clinic_vendor_connection', entityId: row.id,
       action: 'update', detail: { vendor, changed: allowed.filter((f) => req.body[f] !== undefined) },
     });
@@ -380,6 +384,7 @@ router.delete('/:vendor', requireClinicOwner, async (req, res, next) => {
     );
     row = updated.rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'clinic_vendor_connection', entityId: row.id,
       action: 'delete', detail: { vendor },
     });

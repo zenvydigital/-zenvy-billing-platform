@@ -39,6 +39,7 @@ const { isoDate, toMoney } = require('../util');
 const { audit } = require('../audit');
 const { verifyWebhookSignature, mapPaddleStatus, PRICE_MONTHLY } = require('../paddle');
 const { sendPaymentConfirmation } = require('../payment-emails');
+const { getClientIp } = require('../security');
 
 const router = express.Router();
 
@@ -68,7 +69,9 @@ async function ownerEmailFor(clinic) {
   return rows.length > 0 ? rows[0].email : null;
 }
 
-async function handleTransactionCompleted(event, data) {
+async function handleTransactionCompleted(event, data, ip) {
+  // ip is the caller IP, passed in by the webhook route (Paddle's
+  // server) — this helper has no req of its own. Pass 17 audit IP.
   const clinicId = data.custom_data && data.custom_data.clinic_id
     ? Number(data.custom_data.clinic_id)
     : null;
@@ -98,6 +101,7 @@ async function handleTransactionCompleted(event, data) {
     );
   }
   await audit(query, {
+    ip,
     actor: null, clinicId: clinic.id, entity: 'subscription', entityId: clinic.id,
     action: 'payment-received',
     detail: {
@@ -155,7 +159,7 @@ router.post('/', async (req, res) => {
   // subscription-only early return below.
   if (type === 'transaction.completed') {
     try {
-      const result = await handleTransactionCompleted(event, data);
+      const result = await handleTransactionCompleted(event, data, getClientIp(req));
       return res.json(result);
     } catch (err) {
       console.error(`[webhook] transaction.completed failed (acknowledged anyway): ${err.message}`);
@@ -181,6 +185,7 @@ router.post('/', async (req, res) => {
   const next = mapPaddleStatus(data.status);
   if (next === null) {
     await audit(query, {
+      ip: getClientIp(req),
       actor: null, clinicId, entity: 'subscription', entityId: clinic.id,
       action: 'webhook', detail: { event_type: type, paddle_status: data.status, note: 'Status kept — Paddle is retrying payment.' },
     });
@@ -205,6 +210,7 @@ router.post('/', async (req, res) => {
     [next, trialEndsAt, data.id || null, data.customer_id || null, nextBilledAt, cancelAtPeriodEnd, clinic.id]
   );
   await audit(query, {
+    ip: getClientIp(req),
     actor: null, clinicId, entity: 'subscription', entityId: clinic.id,
     action: 'webhook', detail: { event_type: type, paddle_status: data.status, from: clinic.subscription_status, to: next, paddle_subscription_id: data.id || null, cancel_at_period_end: cancelAtPeriodEnd },
   });

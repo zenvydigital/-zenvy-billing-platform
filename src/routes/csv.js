@@ -11,6 +11,9 @@
  * Export:
  *   GET /export/:type           → CSV download (claims, open AR, roster…)
  *   GET /templates/:type        → blank CSV template with the right headers
+ *   GET /export/all             → ONE-CLICK full export: every clinic row
+ *                                  (patients, claims, authorizations, ERA,
+ *                                  audit log…) as a single JSON document.
  *
  * Rules: initials only (full names rejected), date of birth is never stored
  * (a DOB column marks the row needs-fixing), and real-data imports need
@@ -20,10 +23,11 @@
 const express = require('express');
 const { query } = require('../db');
 const {
-  ApiError, initialsError, isValidCpt, toMoney, toInt, isoDate, toCsv, OPEN_AR_SQL,
+  ApiError, initialsError, isValidCptForDate, isValidCptAny, isDeletedCpt2027, cptReplacement2027, toMoney, toInt, isoDate, toCsv, OPEN_AR_SQL,
 } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -112,7 +116,16 @@ async function validateRow(clinicId, type, row, seen) {
     if (!String(row.auth_number || '').trim()) errors.push('Authorization number is required.');
     else resolved.auth_number = String(row.auth_number).trim();
     const cpts = String(row.cpt_codes || '').split(',').map((s) => s.trim()).filter(Boolean);
-    for (const c of cpts) if (!isValidCpt(c)) errors.push(`CPT ${c} is not a valid ABA code (97151–97158).`);
+    // Date-aware (Pass 17, 2027 CPT): an authorization starting in 2027
+    // uses the 2027 set; without a start date the union applies.
+    for (const c of cpts) {
+      const ok = isDateStr(row.start_date) ? isValidCptForDate(c, row.start_date) : isValidCptAny(c);
+      if (!ok) {
+        errors.push(isDeletedCpt2027(c)
+          ? `CPT ${c} was deleted on 1 January 2027 — use ${cptReplacement2027(c)} instead.`
+          : `CPT ${c} is not a valid ABA code for this authorization (97151–97158, or a 2027 code: 97148, 97149, 97159, 97160, 97173, 97180).`);
+      }
+    }
     resolved.cpt_codes = cpts.join(',') || null;
     resolved.payer = row.payer || null;
     resolved.total_units = toInt(row.total_units, 0);
@@ -140,8 +153,11 @@ async function validateRow(clinicId, type, row, seen) {
     }
     if (!isDateStr(row.date_of_service)) errors.push('date_of_service must be YYYY-MM-DD.');
     else resolved.date_of_service = row.date_of_service;
-    if (!isValidCpt(row.cpt_code)) errors.push(`CPT ${row.cpt_code || '(missing)'} is not a valid ABA code (97151–97158).`);
-    else resolved.cpt_code = String(row.cpt_code).trim();
+    if (!isValidCptForDate(row.cpt_code, row.date_of_service)) {
+      errors.push(isDeletedCpt2027(row.cpt_code)
+        ? `CPT ${row.cpt_code || '(missing)'} was deleted on 1 January 2027 — use ${cptReplacement2027(row.cpt_code)} instead.`
+        : `CPT ${row.cpt_code || '(missing)'} is not a valid ABA code for ${row.date_of_service || 'this date'}.`);
+    } else resolved.cpt_code = String(row.cpt_code).trim();
     resolved.units = toInt(row.units, 0);
     resolved.billed_amount = toMoney(row.billed_amount);
     resolved.notes = row.notes || null;
@@ -160,8 +176,11 @@ async function validateRow(clinicId, type, row, seen) {
     }
     if (!isDateStr(row.session_date)) errors.push('session_date must be YYYY-MM-DD.');
     else resolved.session_date = row.session_date;
-    if (!isValidCpt(row.cpt_code)) errors.push(`CPT ${row.cpt_code || '(missing)'} is not a valid ABA code (97151–97158).`);
-    else resolved.cpt_code = String(row.cpt_code).trim();
+    if (!isValidCptForDate(row.cpt_code, row.session_date)) {
+      errors.push(isDeletedCpt2027(row.cpt_code)
+        ? `CPT ${row.cpt_code || '(missing)'} was deleted on 1 January 2027 — use ${cptReplacement2027(row.cpt_code)} instead.`
+        : `CPT ${row.cpt_code || '(missing)'} is not a valid ABA code for ${row.session_date || 'this date'}.`);
+    } else resolved.cpt_code = String(row.cpt_code).trim();
     resolved.units = toInt(row.units, 0);
     resolved.duration_min = row.duration_min ? toInt(row.duration_min) : null;
     if (row.status && !['scheduled', 'completed', 'cancelled', 'billed'].includes(row.status)) errors.push('status must be scheduled, completed, cancelled or billed.');
@@ -278,10 +297,69 @@ router.post('/import/:type', requireWrite, async (req, res, next) => {
       }
     }
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'import', entityId: null, action: 'import',
       detail: { type, inserted, skipped, failed: failed.length },
     });
     res.json({ ok: true, type, inserted, skipped, failed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * One-click full export (Pass 17): every row this clinic owns, as ONE
+ * JSON document — patients, referrals, authorizations, claims, sessions,
+ * verifications, ERA lines, denials, appeal drafts, fee schedules,
+ * payer rules, credentialing (providers), copay payments, locations and
+ * the audit log. Clinic-scoped (req.clinic), audited as 'export' with
+ * type 'all', same confidentiality warning as the CSV exports. This is
+ * the "your data is yours" proof: a clinic can leave with everything.
+ * Registered BEFORE /export/:type so 'all' is not swallowed as a type.
+ */
+router.get('/export/all', async (req, res, next) => {
+  try {
+    const cid = req.clinic.id;
+    await audit(query, {
+      ip: getClientIp(req),
+      actor: req.user, clinicId: cid, entity: 'export',
+      entityId: null, action: 'export',
+      detail: { type: 'all', warning: 'This export includes patient rows (initials and member IDs) and the full audit log. Handle it as confidential — do not email it or store it outside the clinic’s own systems.' },
+    });
+    const sections = [
+      ['patients', 'SELECT * FROM patients WHERE clinic_id = $1 ORDER BY initials'],
+      ['referrals', 'SELECT * FROM referrals WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['authorizations', 'SELECT * FROM authorizations WHERE clinic_id = $1 ORDER BY end_date'],
+      ['claims', 'SELECT * FROM claims WHERE clinic_id = $1 ORDER BY date_of_service DESC'],
+      ['sessions', 'SELECT * FROM sessions WHERE clinic_id = $1 ORDER BY session_date DESC'],
+      ['verifications', 'SELECT * FROM verifications WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['era_lines', 'SELECT * FROM era_lines WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['denials', 'SELECT * FROM denials WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      // appeal_drafts has no clinic_id of its own — it is scoped through
+      // its denial (denials.clinic_id). A draft is never exported
+      // without its clinic.
+      ['appeal_drafts', 'SELECT ad.* FROM appeal_drafts ad JOIN denials d ON d.id = ad.denial_id WHERE d.clinic_id = $1 ORDER BY ad.created_at DESC'],
+      ['fee_schedules', 'SELECT * FROM fee_schedules WHERE clinic_id = $1 ORDER BY payer'],
+      ['payer_rules', 'SELECT * FROM payer_rules WHERE clinic_id = $1 ORDER BY payer'],
+      ['providers', 'SELECT * FROM providers WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['copay_payments', 'SELECT * FROM copay_payments WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['locations', 'SELECT * FROM locations WHERE clinic_id = $1 ORDER BY created_at DESC'],
+      ['audit_log', 'SELECT * FROM audit_log WHERE clinic_id = $1 ORDER BY created_at DESC'],
+    ];
+    const data = {
+      exported_at: new Date().toISOString(),
+      clinic: { id: req.clinic.id, name: req.clinic.name, city: req.clinic.city, state: req.clinic.state },
+      sections: {},
+    };
+    for (const [name, sql] of sections) {
+      const { rows } = await query(sql, [cid]);
+      data.sections[name] = rows;
+    }
+    data.counts = Object.fromEntries(Object.entries(data.sections).map(([k, v]) => [k, v.length]));
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="zenvy-full-export-clinic-${cid}-${stamp}.json"`);
+    res.send(JSON.stringify(data, null, 2));
   } catch (err) {
     next(err);
   }
@@ -295,6 +373,7 @@ router.get('/export/:type', async (req, res, next) => {
     // user and record it. Handle the file as confidential: do not email
     // it or store it outside the clinic's own systems.
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: req.clinic.id, entity: 'export',
       entityId: null, action: 'export',
       detail: { type, warning: 'This export includes patient rows (initials and member IDs). Handle it as confidential — do not email it or store it outside the clinic’s own systems.' },

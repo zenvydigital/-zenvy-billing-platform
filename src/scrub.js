@@ -22,20 +22,64 @@
  * (scrub_status + scrub_errors JSONB) so the biller can see exactly why.
  */
 
-const { isValidCpt, isoDate, daysUntil } = require('./util');
+const { isValidCpt, isValidCptForDate, isDeletedCpt2027, cptReplacement2027, ABA_CPT_ADDONS_2027, CPT_2027_EFFECTIVE, isoDate, daysUntil } = require('./util');
 const { runPayerRules } = require('./payer-rules');
 
 async function runScrub(q, clinicId, claim) {
   const errors = [];
   const warnings = [];
+  const dos = isoDate(claim.date_of_service);
+  const is2027 = !!dos && dos >= CPT_2027_EFFECTIVE;
 
-  // 1. CPT validity
-  if (!isValidCpt(claim.cpt_code)) {
-    errors.push({
-      code: 'cpt-invalid',
-      severity: 'error',
-      message: `CPT ${claim.cpt_code || '(missing)'} is not a valid ABA code (97151–97158).`,
-    });
+  // 1. CPT validity — date-aware (Pass 17, 2027 CPT readiness). The code
+  // set that applies is decided by the DATE OF SERVICE: a claim for
+  // 30 Dec 2026 uses the 2026 set (97151–97158); a claim for 2 Jan 2027
+  // uses the 2027 set (14 codes). Deleted Category III codes get their
+  // replacement named, never a bare "invalid".
+  if (!isValidCptForDate(claim.cpt_code, dos)) {
+    const code = String(claim.cpt_code || '(missing)').trim().toUpperCase();
+    if (isDeletedCpt2027(code)) {
+      errors.push({
+        code: 'cpt-deleted-2027',
+        severity: 'error',
+        message: `CPT ${code} was deleted on 1 January 2027 — use ${cptReplacement2027(code)} instead.`,
+      });
+    } else {
+      errors.push({
+        code: 'cpt-invalid',
+        severity: 'error',
+        message: is2027
+          ? `CPT ${claim.cpt_code || '(missing)'} is not a valid 2027 ABA code (97148, 97149, 97151–97160, 97173, 97180).`
+          : `CPT ${claim.cpt_code || '(missing)'} is not a valid ABA code (97151–97158).`,
+      });
+    }
+  }
+
+  // 1b. 2027 warnings — the code is valid, but the biller must know what
+  // changed, or the claim will be denied for the wrong reason.
+  if (is2027 && isValidCptForDate(claim.cpt_code, dos)) {
+    const code = String(claim.cpt_code).trim().toUpperCase();
+    if (code === '97155') {
+      warnings.push({
+        code: 'cpt-97155-split',
+        severity: 'warning',
+        message: 'From 1 January 2027, 97155 means a QHP directing a technician with analysis only — if the QHP treated the patient directly, use 97173 instead.',
+      });
+    }
+    if (code === '97180') {
+      warnings.push({
+        code: 'cpt-97180-weekly',
+        severity: 'warning',
+        message: '97180 is reported once a week — aggregate the prior 7 days of non-face-to-face QHP work into one claim line.',
+      });
+    }
+    if (ABA_CPT_ADDONS_2027.has(code)) {
+      warnings.push({
+        code: 'cpt-addon',
+        severity: 'warning',
+        message: `${code} is an add-on code — bill it with its base code ${ABA_CPT_ADDONS_2027.get(code)}.`,
+      });
+    }
   }
 
   // 2. Billed amount
@@ -111,7 +155,7 @@ async function runScrub(q, clinicId, claim) {
       }
       if (auth.cpt_codes) {
         const covered = auth.cpt_codes.split(',').map((s) => s.trim());
-        if (isValidCpt(claim.cpt_code) && !covered.includes(claim.cpt_code)) {
+        if (isValidCptForDate(claim.cpt_code, dos) && !covered.includes(String(claim.cpt_code).trim())) {
           errors.push({
             code: 'auth-cpt',
             severity: 'error',
@@ -127,7 +171,7 @@ async function runScrub(q, clinicId, claim) {
           message: `Authorization ${auth.auth_number} has ${remaining} unit(s) left, but this claim needs ${claim.units}.`,
         });
       }
-      const dos = isoDate(claim.date_of_service);
+      // dos is already defined at the top of runScrub (Pass 17) — reuse it.
       if (auth.start_date && dos && dos < isoDate(auth.start_date)) {
         errors.push({
           code: 'auth-dates',

@@ -21,6 +21,7 @@ const { ApiError, cleanRow } = require('../util');
 const { requireAuth } = require('../middleware');
 const { audit } = require('../audit');
 const { RULE_ORDER, RULE_LABELS, runRule, runDailySweep } = require('../automation');
+const { getClientIp } = require('../security');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -67,6 +68,7 @@ router.patch('/rules/:ruleKey', async (req, res, next) => {
       [req.body.enabled, key]
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user, clinicId: null, entity: 'automation_rule', entityId: rows[0].id,
       action: 'update', detail: { rule: key, enabled: req.body.enabled },
     });

@@ -58,6 +58,7 @@ const { ApiError } = require('../util');
 const { requireAuth, requireClinicOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { brandingFor } = require('../branding');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -230,6 +231,7 @@ router.patch('/', requireClinicOwner, async (req, res, next) => {
     // the generic "Branding #<id> updated".
     if (themePreset !== undefined) detail.themePreset = themePreset === null ? 'light' : themePreset;
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',
@@ -266,6 +268,7 @@ router.post('/logo', requireClinicOwner, async (req, res, next) => {
     );
     const updated = rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',
@@ -288,6 +291,7 @@ router.delete('/logo', requireClinicOwner, async (req, res, next) => {
     );
     const updated = rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',
@@ -312,6 +316,7 @@ router.post('/cover', requireClinicOwner, async (req, res, next) => {
     );
     const updated = rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',
@@ -334,6 +339,7 @@ router.delete('/cover', requireClinicOwner, async (req, res, next) => {
     );
     const updated = rows[0];
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId: updated.id,
       entity: 'branding',

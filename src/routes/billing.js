@@ -18,15 +18,35 @@
 const express = require('express');
 const { query } = require('../db');
 const {
-  ApiError, cleanRow, applyMerge, isValidCpt, toMoney, toInt, isoDate, daysUntil,
+  ApiError, cleanRow, applyMerge, isValidCpt, isValidCptForDate, isValidCptAny,
+  isDeletedCpt2027, cptReplacement2027, toMoney, toInt, isoDate, daysUntil,
 } = require('../util');
 const { requireAuth, requireWrite, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
 const { scoreClaim } = require('../risk');
 const { build837P, validateProvider } = require('../edi837p');
+const { buildCms1500 } = require('../cms1500');
+const { getClientIp } = require('../security');
 
 const router = express.Router({ mergeParams: true });
+
+/**
+ * 2027 CPT (Pass 17): CPT validity is date-aware. A code is valid for
+ * the service date (2026 set before 1 Jan 2027, the new 2027 set from
+ * then on); with no usable date the union of both sets is accepted so
+ * a clinic can set 2027 codes in advance. Deleted codes (0362T/0373T)
+ * name their replacement in the error. isValidCpt (2026 set only) is
+ * kept for the scrubber's 2026 fallback — never use it alone here.
+ */
+function isValidCptForRow(c, dateVal) {
+  const d = isoDate(dateVal);
+  return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? isValidCptForDate(c, d) : isValidCptAny(c);
+}
+function cptError(c) {
+  if (isDeletedCpt2027(c)) return `CPT ${c} was deleted on 1 Jan 2027 — use ${cptReplacement2027(c)} instead.`;
+  return `CPT ${c} is not a valid ABA code (97151–97158 for 2026; 97148–97180 for 2027).`;
+}
 router.use(requireAuth, loadClinic, requireActiveSubscription);
 
 async function getPatientInClinic(clinicId, patientId) {
@@ -76,7 +96,7 @@ router.post('/verifications', requireWrite, async (req, res, next) => {
         req.body.edi_270_ref || null, req.body.edi_271_ref || null,
       ]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'verification', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, status: ins.rows[0].status } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'verification', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, status: ins.rows[0].status } });
     res.status(201).json({ ok: true, verification: cleanRow(ins.rows[0], [], ['coverage_start', 'coverage_end']) });
   } catch (err) {
     next(err);
@@ -91,7 +111,7 @@ router.patch('/verifications/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(400, 'Status must be pending, eligible or ineligible.');
     }
     const updated = await applyMerge(query, 'verifications', rows[0], ['payer', 'status', 'coverage_start', 'coverage_end', 'notes', 'edi_270_ref', 'edi_271_ref'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'verification', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'verification', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, verification: cleanRow(updated, [], ['coverage_start', 'coverage_end']) });
   } catch (err) {
     next(err);
@@ -132,7 +152,7 @@ router.post('/authorizations', requireWrite, async (req, res, next) => {
     if (!authNumber) throw new ApiError(400, 'Authorization number is required.');
     const cpts = String(req.body.cpt_codes || '').split(',').map((s) => s.trim()).filter(Boolean);
     for (const c of cpts) {
-      if (!isValidCpt(c)) throw new ApiError(400, `CPT ${c} is not a valid ABA code (97151–97158).`);
+      if (!isValidCptForRow(c, req.body.start_date)) throw new ApiError(400, cptError(c));
     }
     let auth;
     try {
@@ -151,7 +171,7 @@ router.post('/authorizations', requireWrite, async (req, res, next) => {
       if (err.code === '23505') throw new ApiError(400, `Authorization ${authNumber} already exists in this clinic.`);
       throw err;
     }
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: auth.id, action: 'create', detail: { auth_number: authNumber, patient: patient.initials } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: auth.id, action: 'create', detail: { auth_number: authNumber, patient: patient.initials } });
     res.status(201).json({ ok: true, authorization: cleanRow(auth, [], ['start_date', 'end_date']) });
   } catch (err) {
     next(err);
@@ -164,7 +184,7 @@ router.patch('/authorizations/:id', requireWrite, async (req, res, next) => {
     if (rows.length === 0) throw new ApiError(404, 'Authorization not found.');
     if (req.body.cpt_codes !== undefined) {
       for (const c of String(req.body.cpt_codes).split(',').map((s) => s.trim()).filter(Boolean)) {
-        if (!isValidCpt(c)) throw new ApiError(400, `CPT ${c} is not a valid ABA code (97151–97158).`);
+        if (!isValidCptForRow(c, req.body.start_date || rows[0].start_date)) throw new ApiError(400, cptError(c));
       }
     }
     if (req.body.status !== undefined && !['active', 'expiring', 'expired', 'exhausted'].includes(req.body.status)) {
@@ -176,7 +196,7 @@ router.patch('/authorizations/:id', requireWrite, async (req, res, next) => {
       req.body.copay_amount = copay;
     }
     const updated = await applyMerge(query, 'authorizations', rows[0], ['auth_number', 'payer', 'cpt_codes', 'total_units', 'units_used', 'start_date', 'end_date', 'status', 'copay_amount'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, authorization: cleanRow(updated, [], ['start_date', 'end_date']) });
   } catch (err) {
     next(err);
@@ -190,7 +210,7 @@ router.delete('/authorizations/:id', requireWrite, async (req, res, next) => {
     if (rows.length === 0) throw new ApiError(404, 'Authorization not found.');
     const linked = await query('SELECT count(*)::int AS n FROM sessions WHERE authorization_id = $1', [rows[0].id]);
     await query('DELETE FROM authorizations WHERE id = $1', [rows[0].id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: rows[0].id, action: 'delete', detail: { auth_number: rows[0].auth_number, sessions_unlinked: linked.rows[0].n } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'authorization', entityId: rows[0].id, action: 'delete', detail: { auth_number: rows[0].auth_number, sessions_unlinked: linked.rows[0].n } });
     res.json({ ok: true, deleted: true, sessionsUnlinked: linked.rows[0].n });
   } catch (err) {
     next(err);
@@ -216,7 +236,7 @@ router.get('/sessions', async (req, res, next) => {
 router.post('/sessions', requireWrite, async (req, res, next) => {
   try {
     const patient = await mustOwnPatient(req, req.body.patient_id);
-    if (!isValidCpt(req.body.cpt_code)) throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158).');
+    if (!isValidCptForRow(req.body.cpt_code, req.body.session_date)) throw new ApiError(400, cptError(req.body.cpt_code));
     if (!req.body.session_date) throw new ApiError(400, 'Session date is required.');
     let authId = null;
     if (req.body.authorization_id) {
@@ -233,7 +253,7 @@ router.post('/sessions', requireWrite, async (req, res, next) => {
         req.body.status || 'scheduled', req.body.notes || null,
       ]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, cpt_code: req.body.cpt_code } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, cpt_code: req.body.cpt_code } });
     res.status(201).json({ ok: true, session: cleanRow(ins.rows[0], [], ['session_date']) });
   } catch (err) {
     next(err);
@@ -244,14 +264,14 @@ router.patch('/sessions/:id', requireWrite, async (req, res, next) => {
   try {
     const { rows } = await query('SELECT * FROM sessions WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'Session not found.');
-    if (req.body.cpt_code !== undefined && !isValidCpt(req.body.cpt_code)) {
-      throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158).');
+    if (req.body.cpt_code !== undefined && !isValidCptForRow(req.body.cpt_code, req.body.session_date || rows[0].session_date)) {
+      throw new ApiError(400, cptError(req.body.cpt_code));
     }
     if (req.body.status !== undefined && !['scheduled', 'completed', 'cancelled', 'billed'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be scheduled, completed, cancelled or billed.');
     }
     const updated = await applyMerge(query, 'sessions', rows[0], ['session_date', 'cpt_code', 'units', 'duration_min', 'status', 'notes', 'authorization_id'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, session: cleanRow(updated, [], ['session_date']) });
   } catch (err) {
     next(err);
@@ -266,7 +286,7 @@ router.delete('/sessions/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(409, 'This session already has a claim — delete the claim first if the session must go.');
     }
     await query('DELETE FROM sessions WHERE id = $1', [req.params.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: Number(req.params.id), action: 'delete', detail: {} });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: Number(req.params.id), action: 'delete', detail: {} });
     res.json({ ok: true, deleted: true });
   } catch (err) {
     next(err);
@@ -292,7 +312,7 @@ router.post('/sessions/:id/create-claim', requireWrite, async (req, res, next) =
     );
     const claim = ins.rows[0];
     await query("UPDATE sessions SET claim_id = $1, status = 'billed', updated_at = now() WHERE id = $2", [claim.id, session.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'create', detail: { from_session: session.id, cpt_code: session.cpt_code } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'create', detail: { from_session: session.id, cpt_code: session.cpt_code } });
     res.status(201).json({ ok: true, claim: cleanClaim(claim), simulation: false });
   } catch (err) {
     next(err);
@@ -326,7 +346,7 @@ router.get('/claims', async (req, res, next) => {
 router.post('/claims', requireWrite, async (req, res, next) => {
   try {
     const patient = await mustOwnPatient(req, req.body.patient_id);
-    if (!isValidCpt(req.body.cpt_code)) throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158).');
+    if (!isValidCptForRow(req.body.cpt_code, req.body.date_of_service)) throw new ApiError(400, cptError(req.body.cpt_code));
     if (!req.body.date_of_service) throw new ApiError(400, 'Date of service is required.');
     let authId = null;
     if (req.body.authorization_id) {
@@ -342,7 +362,7 @@ router.post('/claims', requireWrite, async (req, res, next) => {
         toInt(req.body.units, 0), toMoney(req.body.billed_amount), req.body.notes || null,
       ]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, cpt_code: req.body.cpt_code } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, cpt_code: req.body.cpt_code } });
     res.status(201).json({ ok: true, claim: cleanClaim(ins.rows[0]) });
   } catch (err) {
     next(err);
@@ -361,6 +381,75 @@ router.post('/claims', requireWrite, async (req, res, next) => {
  * NOTE: this route MUST stay before GET /claims/:id — Express matches
  * :id first and would swallow /claims/837p.
  */
+/**
+ * CMS-1500 claim-form PDF (Pass 17): one ready claim → a printable
+ * CMS-1500 (02/12) form PDF. Same gate as the 837P download (ready
+ * claims only, clinic-scoped, provider identifiers validated, never
+ * invented or stored). The route is registered BEFORE /claims/:id so
+ * 'cms1500' is not swallowed as a claim id. Audits 'cms1500-download'.
+ */
+router.get('/claims/cms1500', async (req, res, next) => {
+  try {
+    const id = Number(req.query.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new ApiError(400, 'A claim id is required — add ?id=30 to the download link.');
+    }
+    let provider;
+    try {
+      provider = validateProvider({
+        npi: req.query.npi, taxId: req.query.taxId,
+        taxonomy: req.query.taxonomy, diagnosis: req.query.diagnosis,
+      });
+    } catch (err) {
+      throw new ApiError(400, err.message);
+    }
+    const { rows } = await query(
+      `SELECT c.*, p.initials AS patient_initials, p.payer AS patient_payer, p.member_id,
+              a.auth_number
+         FROM claims c
+         JOIN patients p ON p.id = c.patient_id
+         LEFT JOIN authorizations a ON a.id = c.authorization_id
+        WHERE c.id = $1 AND c.clinic_id = $2`,
+      [id, req.clinic.id]
+    );
+    if (rows.length === 0) throw new ApiError(404, 'Claim not found.');
+    const claim = rows[0];
+    if (claim.status !== 'ready') {
+      throw new ApiError(400, `Claim ${id} is ${claim.status} — only scrubbed/ready claims can be downloaded. Run the scrubber first.`);
+    }
+    let pdf;
+    try {
+      pdf = buildCms1500({
+        clinic: req.clinic,
+        provider,
+        claim: {
+          id: claim.id,
+          date_of_service: claim.date_of_service,
+          cpt_code: claim.cpt_code,
+          units: claim.units,
+          billed_amount: claim.billed_amount,
+          paid_amount: claim.paid_amount,
+          notes: claim.notes,
+          patient_initials: claim.patient_initials,
+          member_id: claim.member_id,
+          payer: claim.patient_payer,
+          authorization_id: claim.authorization_id,
+          auth_number: claim.auth_number,
+        },
+      });
+    } catch (err) {
+      throw new ApiError(400, err.message);
+    }
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: id, action: 'cms1500-download', detail: { claim_id: id } });
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="zenvy-cms1500-claim-${id}-${stamp}.pdf"`);
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/claims/837p', async (req, res, next) => {
   try {
     const idsParam = String(req.query.ids || '').trim();
@@ -432,7 +521,7 @@ router.get('/claims/837p', async (req, res, next) => {
     } catch (err) {
       throw new ApiError(400, err.message);
     }
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ids[0], action: 'edi-837p-download', detail: { claim_ids: ids, count: ids.length } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ids[0], action: 'edi-837p-download', detail: { claim_ids: ids, count: ids.length } });
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="zenvy-837p-${stamp}.837"`);
@@ -461,8 +550,8 @@ router.patch('/claims/:id', requireWrite, async (req, res, next) => {
   try {
     const { rows } = await query('SELECT * FROM claims WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'Claim not found.');
-    if (req.body.cpt_code !== undefined && !isValidCpt(req.body.cpt_code)) {
-      throw new ApiError(400, 'CPT code must be a valid ABA code (97151–97158).');
+    if (req.body.cpt_code !== undefined && !isValidCptForRow(req.body.cpt_code, req.body.date_of_service || rows[0].date_of_service)) {
+      throw new ApiError(400, cptError(req.body.cpt_code));
     }
     if (req.body.status !== undefined) {
       throw new ApiError(400, 'Change claim status through scrub / submit / payment actions, not by editing it directly.');
@@ -471,7 +560,7 @@ router.patch('/claims/:id', requireWrite, async (req, res, next) => {
     if (req.body.paid_amount !== undefined) req.body.paid_amount = toMoney(req.body.paid_amount);
     if (req.body.units !== undefined) req.body.units = toInt(req.body.units, 0);
     const updated = await applyMerge(query, 'claims', rows[0], ['authorization_id', 'session_id', 'date_of_service', 'cpt_code', 'units', 'billed_amount', 'paid_amount', 'notes'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, claim: cleanClaim(updated) });
   } catch (err) {
     next(err);
@@ -491,7 +580,7 @@ router.delete('/claims/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(409, `This claim cannot be deleted — it still has ${blocking.join(' and ')}. Those records are kept for the clinic's history.`);
     }
     await query('DELETE FROM claims WHERE id = $1', [claim.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'delete', detail: { cpt_code: claim.cpt_code, date_of_service: isoDate(claim.date_of_service) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'delete', detail: { cpt_code: claim.cpt_code, date_of_service: isoDate(claim.date_of_service) } });
     res.json({ ok: true, deleted: true, note: 'Any linked session was unlinked and can be billed again.' });
   } catch (err) {
     next(err);
@@ -509,7 +598,7 @@ router.post('/claims/:id/duplicate', requireWrite, async (req, res, next) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'draft', 'not-run', '[]') RETURNING *`,
       [req.clinic.id, src.patient_id, src.authorization_id, isoDate(src.date_of_service), src.cpt_code, src.units, src.billed_amount, src.notes]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ins.rows[0].id, action: 'duplicate', detail: { from_claim: src.id } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: ins.rows[0].id, action: 'duplicate', detail: { from_claim: src.id } });
     res.status(201).json({ ok: true, claim: cleanClaim(ins.rows[0]) });
   } catch (err) {
     next(err);
@@ -529,7 +618,7 @@ router.post('/claims/:id/scrub', requireWrite, async (req, res, next) => {
         WHERE id = $4 RETURNING *`,
       [result.passed ? 'passed' : 'failed', JSON.stringify(result.errors), nextStatus, claim.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'scrub', detail: { passed: result.passed, errors: result.errors.length } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'scrub', detail: { passed: result.passed, errors: result.errors.length } });
     res.json({ ok: true, claim: cleanClaim(updated.rows[0]), scrub: result });
   } catch (err) {
     next(err);
@@ -547,7 +636,7 @@ router.post('/claims/:id/risk', requireWrite, async (req, res, next) => {
       'UPDATE claims SET risk_score = $1, risk_factors = $2, updated_at = now() WHERE id = $3 RETURNING *',
       [risk.score, JSON.stringify(risk.factors), claim.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'risk-score', detail: { score: risk.score, band: risk.band, factors: risk.factors.length } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'risk-score', detail: { score: risk.score, band: risk.band, factors: risk.factors.length } });
     res.json({ ok: true, claim: cleanClaim(updated.rows[0]), risk });
   } catch (err) {
     next(err);
@@ -585,7 +674,7 @@ router.post('/claims/:id/submit', requireWrite, async (req, res, next) => {
         WHERE id = $4 RETURNING *`,
       [JSON.stringify(result.errors), batchRef, payerNumber, claim.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'submit', detail: { batch_ref: batchRef, payer_claim_number: payerNumber, simulation: true } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'submit', detail: { batch_ref: batchRef, payer_claim_number: payerNumber, simulation: true } });
     res.json({
       ok: true,
       claim: cleanClaim(updated.rows[0]),
@@ -611,7 +700,7 @@ router.post('/claims/:id/record-payment', requireWrite, async (req, res, next) =
       `UPDATE claims SET paid_amount = $1, status = $2, updated_at = now() WHERE id = $3 RETURNING *`,
       [newPaid, newStatus, claim.id]
     );
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'payment', detail: { amount, status: newStatus } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claim.id, action: 'payment', detail: { amount, status: newStatus } });
     res.json({ ok: true, claim: cleanClaim(updated.rows[0]) });
   } catch (err) {
     next(err);
@@ -651,7 +740,7 @@ router.post('/denials', requireWrite, async (req, res, next) => {
       ]
     );
     await query("UPDATE claims SET status = 'denied', updated_at = now() WHERE id = $1", [claim.id]);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'denial', entityId: ins.rows[0].id, action: 'create', detail: { claim_id: claim.id, denial_code: req.body.denial_code } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'denial', entityId: ins.rows[0].id, action: 'create', detail: { claim_id: claim.id, denial_code: req.body.denial_code } });
     res.status(201).json({ ok: true, denial: cleanRow(ins.rows[0], [], ['appeal_deadline']) });
   } catch (err) {
     next(err);
@@ -666,7 +755,7 @@ router.patch('/denials/:id', requireWrite, async (req, res, next) => {
       throw new ApiError(400, 'Status must be open, appealing, appealed or written-off.');
     }
     const updated = await applyMerge(query, 'denials', rows[0], ['denial_code', 'reason', 'status', 'appeal_deadline', 'notes'], req.body);
-    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'denial', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
+    await audit(query, { ip: getClientIp(req), actor: req.user, clinicId: req.clinic.id, entity: 'denial', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, denial: cleanRow(updated, [], ['appeal_deadline']) });
   } catch (err) {
     next(err);

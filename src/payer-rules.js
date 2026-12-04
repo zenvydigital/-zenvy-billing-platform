@@ -25,7 +25,7 @@
  * shape as runScrub — 'note' rules produce warnings only.
  */
 
-const { asJson, isValidCpt } = require('./util');
+const { asJson, isValidCptAny } = require('./util');
 
 const RULE_TYPES = ['modifier-required', 'units-max', 'auth-required', 'cpt-allowed', 'note'];
 
@@ -156,7 +156,7 @@ function configError(ruleType, config) {
       const codes = Array.isArray(cfg.cptCodes) ? cfg.cptCodes : [];
       if (codes.length === 0) return 'A cpt-allowed rule needs at least one CPT code.';
       for (const c of codes) {
-        if (!isValidCpt(String(c))) return `CPT ${c} is not a valid ABA code (97151–97158).`;
+        if (!isValidCptAny(String(c))) return `CPT ${c} is not a valid ABA code (97151–97158, or a 2027 code: 97148, 97149, 97159, 97160, 97173, 97180).`;
       }
       return null;
     }

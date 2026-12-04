@@ -29,7 +29,7 @@ const express = require('express');
 const { query } = require('../db');
 const { ApiError } = require('../util');
 const { requireAuth, requireClinicOwner } = require('../middleware');
-const { checkTokenVersion } = require('../security');
+const {checkTokenVersion, getClientIp} = require('../security');
 const { clearSessionCookie } = require('../auth');
 const { audit } = require('../audit');
 
@@ -56,6 +56,7 @@ router.post('/revoke-all', async (req, res, next) => {
       [clinicId]
     );
     await audit(query, {
+      ip: getClientIp(req),
       actor: req.user,
       clinicId,
       entity: 'session',
