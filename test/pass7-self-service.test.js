@@ -48,7 +48,7 @@ function check(name, cond) {
 }
 
 const ALL_VENDORS = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar',
-  'change_healthcare', 'optum', 'trizetto', 'wps_edi'];
+  'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'stedi'];
 
 async function main() {
   const db = newDb();
@@ -174,11 +174,11 @@ async function main() {
 
   const connPath = (clinicId, suffix) => `/api/clinics/${clinicId}/connections${suffix || ''}`;
 
-  // --- 1. GET list: all 10 vendors, simulation banner --------------------
+  // --- 1. GET list: all 11 vendors, simulation banner --------------------
   r = await req(connBase, 'GET', connPath(clinicA), undefined, ownerACookie);
   check('connections list answers', r.status === 200 && r.json.ok === true);
-  check('all 10 vendors listed, in order',
-    r.json.connections.length === 10
+  check('all 11 vendors listed, in order',
+    r.json.connections.length === 11
     && JSON.stringify(r.json.connections.map((c) => c.vendor)) === JSON.stringify(ALL_VENDORS));
   check('simulation banner present, never a live claim',
     r.json.simulation === true
@@ -353,7 +353,7 @@ async function main() {
   check('clinic B owner cannot delete clinic A (403)', r.status === 403);
   r = await req(connBase, 'GET', connPath(clinicB), undefined, ownerBCookie);
   check('clinic B lists its own connections, all not_connected',
-    r.status === 200 && r.json.connections.length === 10
+    r.status === 200 && r.json.connections.length === 11
     && r.json.connections.every((c) => c.status === 'not_connected' && c.hasCredentials === false));
   r = await req(connBase, 'GET', connPath(clinicA), undefined, ownerCookie);
   check('platform owner can list clinic A connections (no values)',
@@ -390,8 +390,8 @@ async function main() {
 
   // DB: GET list creates one connection row per (clinic, vendor); statuses honest.
   const conns = await memPool.query('SELECT vendor, status FROM clinic_vendor_connections WHERE clinic_id = $1', [clinicA]);
-  check('one connection row per vendor after listing (10 rows), statuses honest',
-    conns.rows.length === 10
+  check('one connection row per vendor after listing (11 rows), statuses honest',
+    conns.rows.length === 11
     && conns.rows.find((c) => c.vendor === 'availity').status === 'not_connected'
     && conns.rows.find((c) => c.vendor === 'centralreach').status === 'not_connected');
 

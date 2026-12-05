@@ -62,9 +62,16 @@ router.post('/patients', requireWrite, async (req, res, next) => {
     let patient;
     try {
       const ins = await query(
-        `INSERT INTO patients (clinic_id, initials, payer, member_id)
-         VALUES ($1, $2, $3, $4) RETURNING *`,
-        [req.clinic.id, initials, req.body.payer || null, req.body.member_id || null]
+        `INSERT INTO patients (clinic_id, initials, payer, member_id,
+           first_name, last_name, date_of_birth, gender,
+           address_line1, address_line2, city, state, zip)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+        [req.clinic.id, initials, req.body.payer || null, req.body.member_id || null,
+          req.body.first_name || null, req.body.last_name || null,
+          req.body.date_of_birth || null,
+          (String(req.body.gender || '').trim().toUpperCase() || null),
+          req.body.address_line1 || null, req.body.address_line2 || null,
+          req.body.city || null, req.body.state || null, req.body.zip || null]
       );
       patient = ins.rows[0];
     } catch (err) {
@@ -101,7 +108,7 @@ router.patch('/patients/:id', requireWrite, async (req, res, next) => {
     if (req.body.status !== undefined && !['active', 'discharged'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be active or discharged.');
     }
-    const updated = await applyMerge(query, 'patients', rows[0], ['initials', 'payer', 'member_id', 'status'], req.body);
+    const updated = await applyMerge(query, 'patients', rows[0], ['initials', 'payer', 'member_id', 'status', 'first_name', 'last_name', 'date_of_birth', 'gender', 'address_line1', 'address_line2', 'city', 'state', 'zip'], req.body);
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, patient: cleanPatient(updated) });
   } catch (err) {

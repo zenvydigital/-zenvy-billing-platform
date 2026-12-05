@@ -12,7 +12,7 @@
  * Zenvy per clinic, and Zenvy staff never handle a clinic's vendor
  * passwords. There is no manual onboarding step anywhere in this flow.
  *
- *   GET    / — any member of the clinic. All 10 vendors with per-clinic
+ *   GET    / — any member of the clinic. All 11 vendors with per-clinic
  *          status (VENDORS metadata + connection row + hasCredentials).
  *          NEVER returns a credential value.
  *   POST   /:vendor/credentials { fields: { ... } } — clinic owner only,
@@ -48,6 +48,7 @@ const { requireAuth, requireClinicOwner, loadClinic } = require('../middleware')
 const { audit } = require('../audit');
 const { VENDORS, VENDOR_ORDER, SPLIT, connectionStatusFor } = require('../integrations');
 const { isEncryptionConfigured, encryptCredential, decryptCredential } = require('../crypto-credentials');
+const { searchPayers, StediError } = require('../stedi');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic);
@@ -155,6 +156,14 @@ function validateCredentialFormat(vendor, fields) {
     if (typeof value !== 'string' || !value.trim()) {
       return { ok: false, error: `The ${f.label} for ${meta.label} is missing — enter it and try again.` };
     }
+    // Choice fields (e.g. Stedi environment): the value must be one of
+    // the offered options, not a free-form credential.
+    if (f.type === 'select' && Array.isArray(f.options)) {
+      if (!f.options.includes(value.trim())) {
+        return { ok: false, error: `The ${f.label} for ${meta.label} must be one of: ${f.options.join(', ')}.` };
+      }
+      continue;
+    }
     const secretLike = /secret|token|password|api_key/.test(f.key);
     const minLength = secretLike ? 8 : 4;
     if (value.trim().length < minLength) {
@@ -167,19 +176,40 @@ function validateCredentialFormat(vendor, fields) {
   return { ok: true, error: null };
 }
 
-/** List all 10 vendors with this clinic's per-vendor connection state. */
+/** List all 11 vendors with this clinic's per-vendor connection state. */
 router.get('/', async (req, res, next) => {
   try {
     const { rows: credRows } = await query(
-      `SELECT vendor FROM clinic_vendor_credentials
+      `SELECT vendor, value FROM clinic_vendor_credentials
         WHERE clinic_id = $1 AND name = $2`,
       [req.clinic.id, CREDENTIAL_NAME]
     );
     const hasCreds = new Set(credRows.map((r) => r.vendor));
+    // The Stedi environment lives INSIDE the encrypted credential blob,
+    // so the frontend cannot see it from the credential fields. The
+    // server decrypts just the Stedi row and exposes ONLY the
+    // environment (never the key) so the UI can show the sandbox badge.
+    let stediEnvironment = null;
+    const stediRow = credRows.find((r) => r.vendor === 'stedi');
+    if (stediRow && isEncryptionConfigured()) {
+      try {
+        const fields = JSON.parse(decryptCredential(stediRow.value));
+        if (fields && (fields.environment === 'sandbox' || fields.environment === 'production')) {
+          stediEnvironment = fields.environment;
+        }
+      } catch {
+        stediEnvironment = null;
+      }
+    }
     const connections = [];
     for (const vendor of VENDOR_ORDER) {
       const row = await ensureConnection(query, req.clinic.id, vendor);
-      connections.push(publicConnection(row, hasCreds.has(vendor)));
+      const pub = publicConnection(row, hasCreds.has(vendor));
+      if (vendor === 'stedi') {
+        pub.environment = stediEnvironment;
+        pub.sandbox = stediEnvironment === 'sandbox';
+      }
+      connections.push(pub);
     }
     res.json({
       ok: true,
@@ -290,6 +320,27 @@ router.post('/:vendor/test', requireClinicOwner, async (req, res, next) => {
       const check = validateCredentialFormat(vendor, fields);
       if (!check.ok) failure = check.error;
     }
+    // Stedi is the exception to the format-only rule: its key is checked
+    // FOR REAL against Stedi (a read-only Payer Network search — no
+    // claim, no eligibility, no data synced). A key Stedi rejects fails
+    // the test here and now, with Stedi's own words, instead of passing
+    // a format check and failing later on a real claim. The other
+    // vendors keep the format-only check.
+    let liveCheck = null;
+    if (!failure && vendor === 'stedi') {
+      try {
+        await searchPayers({ apiKey: fields.api_key, query: 'Cigna' });
+        liveCheck = { ok: true, environment: fields.environment || 'sandbox' };
+      } catch (err) {
+        if (err instanceof StediError) {
+          failure = err.message;
+          liveCheck = { ok: false, environment: fields.environment || 'sandbox' };
+        } else {
+          failure = 'Could not reach Stedi — check the network connection and try again.';
+          liveCheck = { ok: false, environment: fields.environment || 'sandbox' };
+        }
+      }
+    }
     const passed = !failure;
     const updated = await query(
       `UPDATE clinic_vendor_connections
@@ -302,17 +353,33 @@ router.post('/:vendor/test', requireClinicOwner, async (req, res, next) => {
       actor: req.user, clinicId: req.clinic.id, entity: 'clinic_vendor_connection', entityId: row.id,
       action: 'connection-test', detail: { vendor, result: passed ? 'passed' : 'failed', reason: passed ? null : failure },
     });
+    const connection = publicConnection(row, true);
+    if (vendor === 'stedi' && liveCheck) {
+      connection.environment = liveCheck.environment;
+      connection.sandbox = liveCheck.environment === 'sandbox';
+    }
     res.json({
       ok: true,
       vendor,
       testResult: passed ? 'passed' : 'failed',
       status: row.status,
       reason: passed
-        ? 'Format check passed — the credentials look right. No vendor API was called and no data was synced.'
+        ? (vendor === 'stedi'
+          ? `Stedi accepted the API key (${liveCheck.environment === 'production' ? 'Production' : 'Sandbox'}). This was a live check against Stedi — no claim was submitted and no data was synced.`
+          : 'Format check passed — the credentials look right. No vendor API was called and no data was synced.')
         : failure,
-      simulation: true,
-      simulationNote: 'Format check only — no vendor API was called and no data was synced. A passed test means the credentials are shaped correctly, not that the vendor has accepted them.',
-      connection: publicConnection(row, true),
+      simulation: vendor !== 'stedi',
+      ...(vendor === 'stedi'
+        ? {
+          liveCheck: true,
+          environment: liveCheck.environment,
+          sandbox: liveCheck.environment === 'sandbox',
+          liveCheckNote: 'Live check — Zenvy asked Stedi to search its Payer Network with this key. No claim was submitted and no data was synced.',
+        }
+        : {
+          simulationNote: 'Format check only — no vendor API was called and no data was synced. A passed test means the credentials are shaped correctly, not that the vendor has accepted them.',
+        }),
+      connection,
     });
   } catch (err) {
     next(err);

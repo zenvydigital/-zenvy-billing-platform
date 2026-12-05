@@ -1,7 +1,7 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 30 tables, seeds the 5 automation rules + 11 vendor
+-- -> Run. It creates all 31 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
 -- widens the user/audit role checks for the 'clinic' role (Pass 5),
 -- adds email verification (Pass 8: users.email_verified + email_codes)
@@ -16,9 +16,18 @@
 --   Supersedes 023 (Purple default): 'dark' stays 'dark', everything else -> 'light',
 --   default 'light', CHECK re-added for ('light', 'dark'). Run the whole file
 --   (023 then 024) — the net result is the Pass 14 state.
+-- Pass 17 (branch pass17-stedi): Stedi clearinghouse tracking columns (025).
+-- Pass 17 (branch pass17-stedi): clinic billing address for a valid 837P (027).
+-- Pass 17 (branch pass17-stedi): patient demographics for a valid 837P (028).
+-- Pass 18 (branch pass17-stedi): 1-to-3-day Test Pass — access_status +
+--   test_pass_* columns on clinics + test_pass_requests table (029).
+--   No standard free trial: only a 24h or 72h Test Pass, granted by the
+--   Super Admin. The 14-day trial is gone (Pass 11).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 024_google_themes.sql, in order, with exactly FIVE adjustments so this
+-- 029_test_pass.sql, in order (026 is the Pass 17-complete session/audit
+-- migration, which lives on the pass17-complete branch, NOT this branch —
+-- it is applied from that branch's bundle), with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -1087,6 +1096,42 @@ ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
 UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
 ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
 
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql (Pass 17)
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql — Stedi clearinghouse (live EDI) tracking columns (Pass 17).
+-- See db/migrations/025_stedi.sql for the full comment. All statements use
+-- IF NOT EXISTS, so no adjustment is needed for re-runs.
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submission_id TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_environment TEXT
+  CHECK (stedi_environment IS NULL OR stedi_environment IN ('sandbox', 'production'));
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_status TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submitted_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_claims_stedi_submission ON claims(stedi_submission_id);
+
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_vendor_check;
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_constraint_1;
+ALTER TABLE connections ADD CONSTRAINT connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_vendor_check;
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_constraint_1;
+ALTER TABLE clinic_vendor_connections ADD CONSTRAINT clinic_vendor_connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_vendor_check;
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_constraint_1;
+ALTER TABLE clinic_vendor_credentials ADD CONSTRAINT clinic_vendor_credentials_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1111,5 +1156,126 @@ INSERT INTO schema_migrations (filename) VALUES
   ('021_themes.sql'),
   ('022_avatar.sql'),
   ('023_purple_default.sql'),
-  ('024_google_themes.sql')
+  ('024_google_themes.sql'),
+  ('025_stedi.sql'),
+  ('027_clinic_billing_address.sql'),
+  ('028_patient_demographics.sql'),
+  ('029_test_pass.sql')
 ON CONFLICT (filename) DO NOTHING;
+-- 027_clinic_billing_address.sql — billing address + phone for the clinic (Pass 17 fix).
+--
+-- A valid 837P REQUIRES the billing provider's address in Loop 2010AA
+-- (N3 street + N4 city/state/ZIP). The clinics table had no street
+-- address, no ZIP and no phone, so build837P emitted an invalid N1*PE
+-- segment instead — Stedi's strict parser refused every submission
+-- ("Unexpected segment N1: segment N3 is the next required segment",
+-- Loop 2010AA). These columns let the clinic owner enter the real
+-- billing address in Settings; the Stedi submit refuses with a plain
+-- message until the address is complete, instead of sending a file
+-- Stedi will reject. Existing clinics are unaffected (all nullable).
+-- The 837P download path uses the same address when present.
+--
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS address_line1 TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS address_line2 TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS zip TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS phone TEXT;
+-- 028_patient_demographics.sql — patient demographics for a valid 837P (Pass 17 fix).
+--
+-- A valid 837P REQUIRES the subscriber's identity in Loop 2000B: first
+-- name + last name (NM1*IL, entity type 1 = person), date of birth +
+-- gender (DMG), and address (N3 + N4) — because SBR02 = 18 means the
+-- patient IS the subscriber. The patients table stored initials only,
+-- so Stedi rejected every submission with three data errors ("The
+-- patient's date of birth and gender are both missing", "Missing First
+-- Name", "Missing subscriber address and/or demographics") even though
+-- the X12 structure itself was valid. These columns let the clinic
+-- record the demographics the payer requires. The app still shows
+-- initials everywhere in lists and reports — full names appear only
+-- inside the 837P file itself, which is the payer's document.
+-- Existing patients are unaffected (all nullable); a claim for a
+-- patient without demographics is refused with a plain message naming
+-- the patient and the missing fields, instead of sending a file Stedi
+-- will reject.
+--
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS first_name TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS last_name TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS date_of_birth DATE;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS gender TEXT CHECK (gender IS NULL OR gender IN ('M', 'F', 'U'));
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS address_line1 TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS address_line2 TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS city TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS state TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS zip TEXT;
+-- 029_test_pass.sql — strict 1-to-3-day Test Pass (Pass 18).
+--
+-- The 14-day free trial is GONE (Pass 11 ended it; POST /start-trial
+-- returns 410). The ONLY trial-like access from now on is the strict
+-- 1-day (24h) or 3-day (72h) Test Pass, granted by the Zenvy platform
+-- owner — never "Free Trial" (that wording is banned everywhere in
+-- user-facing copy). A clinic on a live Test Pass can use the platform;
+-- once it expires the account locks and the clinic must upgrade to the
+-- paid $500/month plan to continue using its data. The clinic can
+-- still READ its own data while locked (so it can see what it would
+-- lose) but cannot create or submit anything new.
+--
+-- access_status is the Test Pass state machine:
+--   test_pass — a live Test Pass (test_pass_expires_at in the future)
+--   paid      — full paid access (Paddle, or owner-activated)
+--   expired   — the Test Pass ran out (set by the daily sweep)
+--   locked    — manually locked / no access (see below)
+-- A fresh public signup starts with subscription 'none' and the
+-- default access_status 'test_pass' but NO expiry — which means "no
+-- pass granted yet", not a live pass (the gate requires an expiry in
+-- the future). Backfill: paying clinics are 'paid'; legacy 14-day
+-- trials (pre-Pass-11) become test passes expiring at their old
+-- trial_ends_at; trials that already ended are 'expired'; everyone
+-- else (never paid, never had a pass) is 'locked' with no expiry —
+-- the gate treats those as "no access" (generic subscribe message,
+-- reads blocked), NOT as expired test passes, because they never had
+-- a pass to lose.
+-- test_pass_duration_hours is 24 or 72 for a real pass; NULL for
+-- legacy trials (they were 14 days — no 24/72 duration applies) and
+-- for clinics with no pass at all.
+--
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS access_status TEXT NOT NULL DEFAULT 'test_pass'
+  CHECK (access_status IN ('test_pass', 'paid', 'locked', 'expired'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_started_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_expires_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_duration_hours INT
+  CHECK (test_pass_duration_hours IS NULL OR test_pass_duration_hours IN (24, 72));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_granted_by INT REFERENCES users(id) ON DELETE SET NULL;
+
+-- Backfill from the subscription state (idempotent: a re-run is a
+-- no-op for clinics already migrated, because the DEFAULT is
+-- 'test_pass' and these UPDATEs only move clinics whose state says
+-- otherwise — but they are written to be safe on a re-run anyway).
+UPDATE clinics SET access_status = 'paid'
+  WHERE subscription_status = 'active';
+UPDATE clinics SET access_status = 'test_pass',
+  test_pass_expires_at = trial_ends_at::timestamptz
+  WHERE subscription_status = 'trial' AND trial_ends_at IS NOT NULL AND trial_ends_at >= CURRENT_DATE;
+UPDATE clinics SET access_status = 'expired',
+  test_pass_expires_at = trial_ends_at::timestamptz
+  WHERE subscription_status = 'trial' AND trial_ends_at IS NOT NULL AND trial_ends_at < CURRENT_DATE;
+UPDATE clinics SET access_status = 'locked'
+  WHERE subscription_status NOT IN ('active', 'trial');
+
+-- Test Pass requests (Website 1 form → Super Admin approval queue).
+-- A request is a prospect, not a clinic yet: clinic_id is set only
+-- when the owner approves it (the clinic is created or linked then).
+CREATE TABLE IF NOT EXISTS test_pass_requests (
+  id SERIAL PRIMARY KEY,
+  clinic_name TEXT NOT NULL,
+  doctor_name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  preferred_duration_hours INT NOT NULL CHECK (preferred_duration_hours IN (24, 72)),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected')),
+  clinic_id INT REFERENCES clinics(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  decided_by INT REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_test_pass_requests_status_created
+  ON test_pass_requests (status, created_at DESC);

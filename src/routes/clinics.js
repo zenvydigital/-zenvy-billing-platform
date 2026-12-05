@@ -17,7 +17,7 @@ const { audit } = require('../audit');
 const router = express.Router();
 router.use(requireAuth);
 
-const GENERAL_FIELDS = ['name', 'city', 'state', 'timezone', 'contact_name', 'contact_email', 'status'];
+const GENERAL_FIELDS = ['name', 'address_line1', 'address_line2', 'city', 'state', 'zip', 'phone', 'timezone', 'contact_name', 'contact_email', 'status'];
 const FLAG_FIELDS = ['baa_signed', 'alerts_enabled', 'alert_email'];
 
 function cleanClinic(c) {
@@ -48,12 +48,16 @@ router.post('/', requirePlatformOwner, async (req, res, next) => {
     const name = String(req.body.name || '').trim();
     if (!name) throw new ApiError(400, 'Clinic name is required.');
     const ins = await query(
-      `INSERT INTO clinics (name, city, state, timezone, contact_name, contact_email)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      `INSERT INTO clinics (name, address_line1, address_line2, city, state, zip, phone, timezone, contact_name, contact_email)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
       [
         name,
+        req.body.address_line1 || null,
+        req.body.address_line2 || null,
         req.body.city || null,
         req.body.state || null,
+        req.body.zip || null,
+        req.body.phone || null,
         req.body.timezone || 'America/New_York',
         req.body.contact_name || null,
         req.body.contact_email || null,
