@@ -2,7 +2,7 @@
 /* Zenvy Billing Platform — client app. Talks to the JSON API (cookie session). */
 
 const $ = (s) => document.querySelector(s);
-const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {} };
+const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {}, magicSignup: null };
 
 const TABS = [
   ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
@@ -16,6 +16,7 @@ const TABS = [
   ['copay', 'Copays'], ['locations', 'Locations'],
   ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
   ['subscribe', 'Subscribe'], ['automation', 'Automation'], ['costs', 'Costs & Model'],
+  ['test-passes', 'Test Passes'],
   ['integrations', 'Integrations'], ['connections', 'My Connections'], ['portal', 'Clinic Portal'],
 ];
 
@@ -53,6 +54,7 @@ const ICONS = {
   subscribe: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/>',
   automation: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>',
   costs: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  'test-passes': '<path d="M9 3h6"/><path d="M12 3v3"/><circle cx="12" cy="14" r="7"/><path d="M12 10v4l3 2"/>',
   integrations: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
   connections: '<path d="M10 14a5 5 0 007.1 0l2.4-2.4a5 5 0 00-7.1-7.1L11 5.9"/><path d="M14 10a5 5 0 00-7.1 0l-2.4 2.4a5 5 0 007.1 7.1L13 14.1"/>',
   portal: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/>',
@@ -62,7 +64,7 @@ function iconFor(key) {
   if (!inner) return '';
   return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
-const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform' };
+const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform', 'test-passes': 'Platform' };
 
 /* ABA CPT codes (B1 fix, Pass 13.2): the Sessions, Claims, Fee
    Schedules and Payer Rules screens all build CPT dropdowns from
@@ -118,17 +120,59 @@ function setEdiError(msg, fieldId) {
   }
 }
 
-async function api(method, path, body) {
-  const r = await fetch(path, {
-    method,
-    // Pass 13.4: never let the browser HTTP cache answer an API call
-    // from a stored copy — a cached denial / AR figure is worse than
-    // an honest slow load. (The server also sends Cache-Control:
-    // no-store on every /api/* response; this is the client leg.)
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+// Same idea for the Stedi panel (Pass 17): persistent errors that stay
+// until fixed. The Stedi payer ID field gets the red border.
+function setStediError(msg, fieldId) {
+  const box = document.getElementById('stediError');
+  if (box) { box.textContent = msg || ''; box.style.display = msg ? 'block' : 'none'; }
+  for (const id of ['stediPayerId', 'stediPayerName']) {
+    const el = document.getElementById(id);
+    if (el && el.classList) el.classList.toggle('field-err', id === fieldId);
+  }
+}
+
+async function api(method, path, body, timeoutMs) {
+  // Top-1 rule: never hang silently. Every API call carries a timeout
+  // (default 30s) so a stuck server — e.g. a clearinghouse call that
+  // outruns the serverless limit — surfaces as a clear error the user
+  // can act on, instead of a button that does nothing forever.
+  // AbortController is guarded: the vm test harness has no such global,
+  // and the call must still work there (the Promise.race timeout below
+  // is the real guarantee; the controller is only the clean abort).
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  const timer = setTimeout(() => { if (controller) controller.abort(); }, timeoutMs || 30000);
+  const timeoutPromise = new Promise((_, reject) => {
+    const t = setTimeout(() => {
+      if (controller) controller.abort();
+      reject(new Error('The server did not answer in time — the request may still have gone through. Check the record before trying again.'));
+    }, timeoutMs || 30000);
+    if (typeof t.unref === 'function') t.unref();
   });
+  let r;
+  try {
+    r = await Promise.race([
+      fetch(path, {
+        method,
+        // Pass 13.4: never let the browser HTTP cache answer an API call
+        // from a stored copy — a cached denial / AR figure is worse than
+        // an honest slow load. (The server also sends Cache-Control:
+        // no-store on every /api/* response; this is the client leg.)
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(controller ? { signal: controller.signal } : {}),
+      }),
+      timeoutPromise,
+    ]);
+  } catch (e) {
+    clearTimeout(timer);
+    if (e && e.name === 'AbortError') {
+      throw new Error('The server did not answer in time — the request may still have gone through. Check the record before trying again.');
+    }
+    throw e;
+  }
+  clearTimeout(timer);
   const j = await r.json().catch(() => ({ ok: false, error: 'Bad response from the server.' }));
   if (!r.ok) {
     // Carry the parsed body on the error: callers that need more than the
@@ -140,10 +184,10 @@ async function api(method, path, body) {
   }
   return j;
 }
-const get = (p) => api('GET', p);
-const post = (p, b) => api('POST', p, b || {});
-const patch = (p, b) => api('PATCH', p, b || {});
-const del = (p) => api('DELETE', p);
+const get = (p, timeoutMs) => api('GET', p, undefined, timeoutMs);
+const post = (p, b, timeoutMs) => api('POST', p, b || {}, timeoutMs);
+const patch = (p, b, timeoutMs) => api('PATCH', p, b || {}, timeoutMs);
+const del = (p, timeoutMs) => api('DELETE', p, undefined, timeoutMs);
 
 function parseCsv(text) {
   const rows = [];
@@ -210,10 +254,11 @@ async function boot() {
       // { user: {...} } — accept either so a backend rollout never
       // signs a valid session out.
       state.user = me.user || me.me || null;
-      if (location.hash === '#subscribe' || location.hash === '#trial') history.replaceState(null, '', location.pathname);
+      if (location.hash === '#subscribe' || location.hash === '#trial' || location.hash === '#magic-signup') history.replaceState(null, '', location.pathname);
       return showApp();
     } catch { /* not signed in — fall through to the public views */ }
     if (location.hash === '#subscribe') return showSubscribe();
+    if (location.hash === '#magic-signup') return showMagicSignup();
     if (location.hash === '#trial') return showSubscribe('The free trial has ended — subscribe for $500/month to start.');
     const s = await get('/api/auth/status');
     if (!s.usersExist) return showSetup();
@@ -227,6 +272,7 @@ async function boot() {
 window.addEventListener('hashchange', () => {
   if (state.user) return; // signed in — the app owns the screen
   if (location.hash === '#subscribe') showSubscribe();
+  else if (location.hash === '#magic-signup') showMagicSignup();
   else if (location.hash === '#trial') showSubscribe('The free trial has ended — subscribe for $500/month to start.');
   else showLogin();
 });
@@ -325,6 +371,7 @@ function showSubscribe(notice) {
           <button class="btn" type="submit">Create my account</button>
         </form>
         <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
+        <p class="muted">Want a 1–3 day test pass first? <a href="#magic-signup">Start with your NPI — 15 seconds</a>, no card required.</p>
         <p class="muted">By subscribing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
       </div>
     </div>`;
@@ -355,6 +402,125 @@ function showVerifyCode(email, opts) {
         </form>
         <p class="muted">Did not get a code? <a href="#" data-action="resend-code" data-email="${esc(email)}">Send a new code</a></p>
         <p class="muted">Wrong email? <a href="#subscribe">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, Step 1: Instant Clinic Lookup.
+ *  ONLY 4 fields (NPI, Work Email, Phone, Preferred Evaluation Pass
+ *  1 Day / 3 Days, 3 Days default). On submit the NPI is verified
+ *  live against the NPPES NPI Registry and the official clinic
+ *  details auto-fill below the form. An invalid NPI blocks signup
+ *  immediately — no account, no session. The hidden "website" field
+ *  is the Pass 21 honeypot (a bot that fills every field trips it). */
+function showMagicSignup(notice) {
+  hideBootSplash();
+  const m = state.magicSignup;
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">1-to-3 Day Test Pass</span>
+        <h2>Start with your NPI — 15 seconds.</h2>
+        <p>Enter your clinic's 10-digit US NPI and we look your clinic up in the official NPPES registry — name, address and specialty, filled in for you. No sales call, no waiting.</p>
+        <ul class="showcase-list">
+          <li><strong>1 day (24h) or 3 days (72h)</strong> — your choice, nothing more</li>
+          <li>Your demo clinic loads ready to use: 5 sample patients, 3 sample claims</li>
+          <li>Live Stedi stays locked until your NPI is verified, you pay, and you sign the BAA</li>
+          <li>Your data is kept when the pass ends — upgrade to $500/month to keep it</li>
+        </ul>
+        <p class="muted">Questions? billing@zenvydigitals.online</p>
+      </div>
+      <div class="card auth-form">
+        ${notice ? `<p class="err-text">${esc(notice)}</p>` : ''}
+        <h2>Find your clinic</h2>
+        <p>We verify your NPI against the official NPPES NPI Registry — only real US clinics get access.</p>
+        <form class="grid" data-form="magic-lookup">
+          <label>10-digit US NPI<input name="npi" inputmode="numeric" autocomplete="off" maxlength="10" pattern="[0-9]{10}" required placeholder="e.g. 1234567890"></label>
+          <label>Work email<input name="workEmail" type="email" required placeholder="you@yourclinic.com"></label>
+          <label>Phone<input name="phone" type="tel" required placeholder="(214) 555-0100"></label>
+          <label>Preferred Evaluation Pass
+            <span class="btnrow">
+              <label class="check"><input type="radio" name="preferredDurationHours" value="24"> 1 Day (24h)</label>
+              <label class="check"><input type="radio" name="preferredDurationHours" value="72" checked> 3 Days (72h)</label>
+            </span>
+          </label>
+          <span class="hp-field" aria-hidden="true"><label>Website<input name="website" type="text" tabindex="-1" autocomplete="off"></label></span>
+          <button class="btn" type="submit">Find my clinic</button>
+        </form>
+        ${m && m.clinic ? `<div id="magicClinicPanel">${magicClinicPanelHtml(m)}</div>` : ''}
+        <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a> · Prefer to pay first? <a href="#subscribe">Subscribe — $500/month</a></p>
+        <p class="muted">By starting a test pass you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+      </div>
+    </div>`;
+}
+
+/** The auto-filled clinic panel (Step 1 result + Step 2 header). */
+function magicClinicPanelHtml(m) {
+  const c = m.clinic || {};
+  return `
+  <div class="card" style="margin-top:12px">
+    <h3>Your clinic — found in the NPPES registry</h3>
+    <p><strong>${esc(c.name || '—')}</strong>${c.taxonomy ? ` · ${esc(c.taxonomy)}` : ''}</p>
+    <p class="muted">${esc([c.address, c.city, c.state].filter(Boolean).join(', ') || 'Address not listed in the registry.')}</p>
+    ${m.needsSuperAdminVerification ? '<p><span class="pill warn">Pending Super Admin Verification</span> — a free personal email needs a manual check before live billing. Your test pass still starts now.</p>' : '<p><span class="pill ok">NPI verified</span></p>'}
+  </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, Step 2: the 6-digit OTP.
+ *  The code was emailed when Step 1 completed; it expires in 10
+ *  minutes. "Send a new code" issues a fresh one (max 5 per hour). */
+function showMagicOtp() {
+  hideBootSplash();
+  const m = state.magicSignup || {};
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Check your email</span>
+        <h2>Enter the 6-digit code.</h2>
+        <p>We sent a code to <strong>${esc(m.email || '')}</strong>. It expires in 10 minutes. Enter it below to activate your test pass.</p>
+        <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
+        ${magicClinicPanelHtml(m)}
+      </div>
+      <div class="card auth-form">
+        <h2>Verify your email</h2>
+        <form class="grid" data-form="magic-otp">
+          <input type="hidden" name="sessionId" value="${esc(String(m.sessionId || ''))}">
+          <label>6-digit code<input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <span class="hp-field" aria-hidden="true"><label>Website<input name="website" type="text" tabindex="-1" autocomplete="off"></label></span>
+          <button class="btn" type="submit">Activate my test pass</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="magic-resend-otp">Send a new code</a></p>
+        <p class="muted">Wrong email? <a href="#magic-signup">Start over</a></p>
+      </div>
+    </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, done: the pass is live, the demo
+ *  clinic is loaded. The next step is the account (the paid signup
+ *  reuses this clinic by email — no second clinic, no second pass). */
+function showMagicDone(r) {
+  hideBootSplash();
+  const d = r.demo || {};
+  const expires = r.passExpiresAt ? new Date(r.passExpiresAt) : null;
+  const expText = expires ? `${String(expires.getUTCMonth() + 1).padStart(2, '0')}/${String(expires.getUTCDate()).padStart(2, '0')}/${expires.getUTCFullYear()}` : '—';
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Test pass active</span>
+        <h2>Your ${r.durationHours === 24 ? '1-day' : '3-day'} test pass is live.</h2>
+        <p><strong>${esc((r.clinic && r.clinic.name) || '')}</strong> — active until <strong>${expText}</strong>. Your demo clinic is loaded and ready to explore.</p>
+        <ul class="showcase-list">
+          <li><strong>${d.patients || 0} sample patients</strong>, authorizations for CPT 97153 + 97155</li>
+          <li><strong>${d.claims || 0} sample claims</strong> — two clean, one draft to scrub and submit yourself</li>
+          <li>Demo data is clearly marked and removes in one click</li>
+          <li>Live Stedi stays locked until you go live (BAA + plan + wallet top-up)</li>
+        </ul>
+      </div>
+      <div class="card auth-form">
+        <h2>Create your account to sign in</h2>
+        <p>Your clinic and test pass are ready. Create your account with the same work email (<strong>${esc(state.magicSignup && state.magicSignup.email ? state.magicSignup.email : '')}</strong>) — we reuse this clinic, so nothing is created twice.</p>
+        <div class="btnrow"><a class="btn" href="#subscribe">Create my account</a></div>
+        <p class="muted">Your pass keeps counting down while you sign up — it ends ${expText}.</p>
       </div>
     </div>`;
 }
@@ -555,18 +721,43 @@ async function showApp() {
   // trial that has ended) lands on the Subscribe tab — the billing
   // screens are gated server-side until the $500/month subscription
   // is active. The platform owner keeps the dashboard.
+  // Pass 18 — a clinic on a LIVE Test Pass lands on the Dashboard
+  // (the countdown banner shows at the top). A clinic whose Test Pass
+  // EXPIRED also lands on the Dashboard: reads still work, so it sees
+  // its own data plus the upgrade banner. Only a clinic with no pass
+  // and no payment lands on Subscribe.
   if (!isZenvyOwner() && state.clinicId) {
     const sel2 = clinics.find((c) => c.id === state.clinicId);
     if (sel2) {
       const today = new Date().toISOString().slice(0, 10);
       const trialLive = sel2.subscription_status === 'trial' && sel2.trial_ends_at && String(sel2.trial_ends_at).slice(0, 10) >= today;
-      if (sel2.subscription_status !== 'active' && !trialLive) state.tab = 'subscribe';
+      const passLive = sel2.access_status === 'test_pass' && sel2.test_pass_expires_at
+        && new Date(sel2.test_pass_expires_at).getTime() > Date.now();
+      const passExpired = sel2.test_pass_expires_at
+        && ['expired', 'locked', 'test_pass'].includes(sel2.access_status);
+      if (sel2.subscription_status !== 'active' && !trialLive && !passLive && !passExpired) state.tab = 'subscribe';
     }
   }
   sel.onchange = () => { state.clinicId = Number(sel.value); state.cache = {}; try { localStorage.setItem('zenvy-clinic-id', String(state.clinicId)); } catch { /* private mode — the next load just defaults again */ } applyBranding(); renderTab(); };
   await applyBranding();
   renderTabs();
   renderTab();
+  // Pass 18 — Test Pass countdown ticker: once per minute, so the
+  // banner's remaining time stays live without a page reload. Started
+  // once per sign-in (showApp runs once); renderTab() also refreshes
+  // the banner on every tab switch, so the countdown is right even
+  // before the first tick.
+  // The timer is unref'd when the host supports it (Node/vm test
+  // harnesses share the real setInterval — an unref'd timer must not
+  // hold a test process open after its checks pass; in the browser
+  // setInterval returns a number with no unref, so this is a no-op
+  // there and the ticker still runs).
+  if (!testPassTimerStarted) {
+    testPassTimerStarted = true;
+    refreshTestPassBanner();
+    const testPassTimer = setInterval(refreshTestPassBanner, 60000);
+    if (typeof testPassTimer.unref === 'function') testPassTimer.unref();
+  }
   // PWA (Pass 12 #54): refresh install/push status now that the clinic
   // is known, and start the in-app watch polling once. Pass 13.3: both
   // are deferred ~1.5s so they never compete with the first tab's
@@ -717,6 +908,10 @@ function visibleTabs() {
     // status view in renderAutomation is unreachable while this gate
     // stands — the tab is the only way in.)
     if (k === 'automation') return isZenvyOwner();
+    // Test Passes is Super Admin only (Pass 18): the admin approves
+    // requests, grants passes and activates paid access. Clinic users
+    // never see it (their own pass state shows in the top banner).
+    if (k === 'test-passes') return isZenvyOwner();
     return true;
   });
 }
@@ -741,12 +936,17 @@ async function renderTab() {
   await awaitThemeSave();
   const seq = ++renderSeq;
   renderTabs();
+  // Pass 18 — the Test Pass banner lives in the shell (above the tab
+  // content), so it is refreshed on every tab render, not just on the
+  // dashboard. It reads the current clinic; with no clinic selected
+  // (or a paid clinic) it clears itself.
+  refreshTestPassBanner();
   const el = $('#tabContent');
   if (!state.clinicId) {
-    // Automation and Costs & Model are platform-level (Zenvy owner) and
-    // need no clinic selected. Settings still works so the first clinic
-    // can be created or the demo data loaded.
-    if (['automation', 'costs'].includes(state.tab) && isZenvyOwner()) {
+    // Automation, Costs & Model and Test Passes are platform-level
+    // (Zenvy owner) and need no clinic selected. Settings still works
+    // so the first clinic can be created or the demo data loaded.
+    if (['automation', 'costs', 'test-passes'].includes(state.tab) && isZenvyOwner()) {
       el.innerHTML = skeletonHtml();
       try {
         const fn = TAB_RENDER[state.tab];
@@ -822,6 +1022,151 @@ function skeletonHtml() {
 function clinic() { return state.clinics.find((c) => c.id === state.clinicId); }
 function cid() { return state.clinicId; }
 
+/* Pass 18 — Test Pass countdown banner. Pure: takes a clinic row (as
+ * returned by GET /api/clinics) and a now timestamp, returns null when
+ * there is nothing to show, else { html, urgent }. Mirrors the server
+ * state machine in src/test-pass.js — a paying clinic is never shown,
+ * and a clinic that never had a pass (no expiry) gets no banner at all.
+ *   live pass → "Test Access Active: 47 Hours 12 Minutes Remaining"
+ *   under 6 hours left → urgent (red banner + red pill)
+ *   expired (had a pass, it ran out) → upgrade prompt + Subscribe button
+ * The words "Free Trial" never appear — it is always a Test Pass. */
+function testPassBannerHtml(c, nowMs) {
+  if (!c) return null;
+  const now = nowMs || Date.now();
+  // Pass 22 — a paid clinic whose live Stedi is unlocked sees the
+  // "Live" banner (the Go-Live checklist flipped it): real claim
+  // submissions are open. A paid clinic that is NOT unlocked yet gets
+  // no banner (as before) — the Subscribe tab carries the checklist.
+  if (c.subscription_status === 'active' || c.access_status === 'paid') {
+    if (c.live_stedi_unlocked) {
+      return {
+        html: `<span class="pill ok">Live</span><span><strong>Live — real claim submissions unlocked.</strong> Submit claims to Stedi for real.</span>`,
+        urgent: false,
+      };
+    }
+    return null;
+  }
+  const expires = c.test_pass_expires_at ? new Date(c.test_pass_expires_at).getTime() : NaN;
+  if (c.access_status === 'test_pass' && Number.isFinite(expires) && expires > now) {
+    const totalMinutes = Math.max(0, Math.floor((expires - now) / 60000));
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    const remaining = h <= 0
+      ? `${m} Minute${m === 1 ? '' : 's'} Remaining`
+      : m === 0
+        ? `${h} Hour${h === 1 ? '' : 's'} Remaining`
+        : `${h} Hour${h === 1 ? '' : 's'} ${m} Minute${m === 1 ? '' : 's'} Remaining`;
+    const urgent = (expires - now) < 6 * 3600000;
+    return {
+      // Pass 22 — the 1-click "Go Live" upgrade opens the 3-part
+      // checklist modal (BAA + plan/card + wallet top-up).
+      html: `<span class="pill ${urgent ? 'bad' : 'ok'}">Test Pass</span><span>Test Access Active: <strong>${remaining}</strong> — upgrade to the $500/month plan before it runs out to keep using your data.</span> <button class="btn small" type="button" data-action="go-live">Go Live &amp; Submit Real Claims</button>`,
+      urgent,
+    };
+  }
+  // Expired: the clinic HAD a pass (an expiry exists) and it ran out.
+  // A clinic with no expiry never had a pass — no banner, it lands on
+  // the Subscribe tab instead.
+  if (Number.isFinite(expires) && ['expired', 'locked', 'test_pass'].includes(c.access_status)) {
+    return {
+      html: `<span class="pill bad">Test Pass Expired</span><span>Your 1-to-3-day test pass has expired — your data is still here. <button class="btn ghost small" type="button" data-action="goto-tab" data-tab="subscribe">Upgrade to $500/month</button> to continue using it.</span>`,
+      urgent: true,
+    };
+  }
+  return null;
+}
+
+/** Fill (or clear) the shell Test Pass banner from the current clinic.
+ *  Called on every tab render and once a minute by the ticker in
+ *  showApp(), so the countdown stays live without a page reload. */
+let testPassTimerStarted = false;
+function refreshTestPassBanner() {
+  const el = document.getElementById('testPassBanner');
+  if (!el) return;
+  const out = testPassBannerHtml(clinic());
+  if (!out) { el.innerHTML = ''; el.classList.remove('show', 'urgent'); return; }
+  el.innerHTML = out.html;
+  el.classList.add('show');
+  el.classList.toggle('urgent', !!out.urgent);
+}
+
+/* Pass 22 — Go-Live checklist modal (opened from the Test Pass
+ * banner). A plain fixed overlay + centred card; the overlay click
+ * closes it only when the dimmed area itself is clicked (the card
+ * stops it), and the ✕ button closes it. The checklist state comes
+ * from POST /go-live-check; each item is an EXISTING flow, only
+ * surfaced here — the BAA signs inline (the existing /baa-sign
+ * endpoint), the plan/card lives on the Subscribe tab, the wallet
+ * top-up calls the existing /wallet/topup endpoint. */
+function openModal(html) {
+  const root = document.getElementById('modalRoot');
+  if (!root) return;
+  root.innerHTML = `<div class="modal-overlay" id="modalOverlay"><div class="modal-card">${html}</div></div>`;
+  const overlay = document.getElementById('modalOverlay');
+  if (overlay) overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+}
+function closeModal() {
+  const root = document.getElementById('modalRoot');
+  if (root) root.innerHTML = '';
+}
+/** Pure: the checklist modal body for a go-live-check response. */
+function goLiveChecklistHtml(v) {
+  const c = (v && v.checklist) || {};
+  const baa = c.baa || {};
+  const plan = c.plan || {};
+  const wallet = c.wallet || {};
+  if (v && v.liveStediUnlocked) {
+    return `
+    <button class="btn ghost small modal-close" type="button" data-action="modal-close" aria-label="Close">✕</button>
+    <h2>Go Live &amp; Submit Real Claims</h2>
+    <p><span class="pill ok">Live</span> <strong>Live — real claim submissions unlocked.</strong></p>
+    <p>Your NPI is verified, your subscription is paid, your wallet is topped up, and your BAA is signed. Submit claims to Stedi for real — the sandbox stays available for practice.</p>
+    <div class="btnrow"><button class="btn" type="button" data-action="modal-close">Done</button></div>`;
+  }
+  return `
+  <button class="btn ghost small modal-close" type="button" data-action="modal-close" aria-label="Close">✕</button>
+  <h2>Go Live &amp; Submit Real Claims</h2>
+  <p>Three steps, then live Stedi billing unlocks — real claims to real payers. Your test pass keeps running until then.</p>
+  <div class="card">
+    <h3>1. Digital HIPAA BAA &amp; Terms Acceptance ${baa.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(baa.detail || '')}</p>
+    ${baa.done ? '' : `
+    <p class="muted">The clinic is solely legally responsible for the accuracy of its medical claims; consumed claim credits are non-refundable.</p>
+    <div class="btnrow">
+      <label>Your name <input id="goLiveBaaName" type="text" autocomplete="name" placeholder="Full name"></label>
+      <label>Title <input id="goLiveBaaTitle" type="text" placeholder="Owner / Administrator"></label>
+    </div>
+    <div class="btnrow">
+      <label>Your email <input id="goLiveBaaEmail" type="email" autocomplete="email" placeholder="you@yourclinic.com"></label>
+      <label>Type your name as your signature <input id="goLiveBaaSignature" type="text" placeholder="Type your full name"></label>
+    </div>
+    <div class="btnrow"><button class="btn" type="button" data-action="go-live-baa-sign">Sign HIPAA BAA &amp; Terms</button></div>`}
+  </div>
+  <div class="card">
+    <h3>2. Monthly Plan + Clinic Credit Card Attachment ${plan.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(plan.detail || '')}</p>
+    ${plan.done ? '' : `<div class="btnrow"><button class="btn" type="button" data-action="go-live-plan">Choose plan &amp; attach card</button></div>`}
+  </div>
+  <div class="card">
+    <h3>3. Prepaid Claim Wallet Initial Top-Up ${wallet.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(wallet.detail || '')}</p>
+    ${wallet.done ? '' : `
+    <p class="muted">ACH Bank Transfer has no extra fee (recommended). A card adds a 4.5% convenience fee.</p>
+    <div class="btnrow">
+      <button class="btn" type="button" data-action="go-live-topup" data-amount="5000">Top Up $50</button>
+      <button class="btn" type="button" data-action="go-live-topup" data-amount="10000">Top Up $100</button>
+    </div>`}
+  </div>
+  <p class="muted">Live Stedi unlocks the moment all three are done — this checklist re-checks automatically after each step.</p>`;
+}
+/** Re-fetch the checklist and re-open the modal with fresh state. */
+async function refreshGoLiveModal() {
+  const r = await post(`/api/clinics/${cid()}/go-live-check`, {});
+  openModal(goLiveChecklistHtml(r));
+  refreshTestPassBanner();
+}
+
 /* Pass 13.3: load only the cache lists a tab actually needs.
  * loadCache() with no args keeps the old behaviour (all three lists,
  * 3 parallel calls). Tabs that only need one list pass it —
@@ -863,7 +1208,7 @@ async function renderDashboard() {
   // no credential warnings) — never a crash.
   const dash = await get(`/api/clinics/${cid()}/dashboard`);
   const d = dash.dashboard;
-  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [] };
+  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [], authUsage: [] };
   const creds = dash.credentialsExpiring || null;
   const revenue = dash.revenue ? { revenue: dash.revenue } : null;
   const aging = dash.aging || null;
@@ -951,10 +1296,11 @@ async function renderDashboard() {
   </div>
   <div class="card">
     <h2>Needs attention</h2>
-    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
+    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && (alerts.authUsage || []).length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
       ${alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
+      ${(alerts.authUsage || []).map((u) => `<div class="alert-item ${u.level === 'urgent' ? 'bad' : 'warn'}"><span class="alert-main">${esc(u.message)}</span></div>`).join('')}
       ${alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
       ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
       ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
@@ -1047,26 +1393,56 @@ function planDisplayName(code) {
 
 async function renderPatients() {
   const { patients } = await get(`/api/clinics/${cid()}/patients`);
+  const editing = state.editPatientId ? patients.find((p) => p.id === state.editPatientId) : null;
+  const dobVal = editing && editing.date_of_birth ? String(editing.date_of_birth).slice(0, 10) : '';
   return `
   <div class="card">
-    <h2>Patients <span class="pill">initials only — never full names, never date of birth</span></h2>
+    <h2>Patients <span class="pill">demographics stay in this clinic — never shared</span></h2>
     <p>Real patients need the clinic's BAA signed first. ${clinic().baa_signed ? '' : '<strong>This clinic has not signed the BAA yet — patient entry is blocked.</strong>'}</p>
+    <p class="muted">The payer requires each patient's full name, date of birth, gender and address to pay a claim — add them here and the 837P carries them to the payer. Lists still show initials only.</p>
     ${canWrite() ? `
     <form class="grid" data-form="add-patient">
       <label>Initials (e.g. A.B.)<input name="initials" required maxlength="10"></label>
       <label>Payer<input name="payer" placeholder="BCBS / Aetna / UHC"></label>
       <label>Member ID<input name="member_id"></label>
-      <span></span><span></span><span></span>
+      <label>First name<input name="first_name" placeholder="Needed for claims"></label>
+      <label>Last name<input name="last_name" placeholder="Needed for claims"></label>
+      <label>Date of birth<input name="date_of_birth" type="date"></label>
+      <label>Gender<select name="gender"><option value="">—</option><option value="M">Male</option><option value="F">Female</option><option value="U">Unknown</option></select></label>
+      <label>Street address<input name="address_line1" placeholder="Needed for claims"></label>
+      <label>City<input name="city"></label>
+      <label>State<input name="state" maxlength="2"></label>
+      <label>ZIP<input name="zip" inputmode="numeric"></label>
+      <span></span>
       <button class="btn" type="submit">Add patient</button>
     </form>` : '<p>Viewer accounts are read-only.</p>'}
-    <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Status</th><th></th></tr></thead>
+    ${editing && canWrite() ? `
+    <form class="grid" data-form="edit-patient">
+      <input type="hidden" name="patient_id" value="${editing.id}">
+      <h3 style="grid-column: 1 / -1">Edit demographics — ${esc(editing.initials)} <span class="pill">the payer needs these to pay a claim</span></h3>
+      <label>First name<input name="first_name" value="${esc(editing.first_name || '')}" placeholder="Needed for claims"></label>
+      <label>Last name<input name="last_name" value="${esc(editing.last_name || '')}" placeholder="Needed for claims"></label>
+      <label>Date of birth<input name="date_of_birth" type="date" value="${dobVal}"></label>
+      <label>Gender<select name="gender"><option value="">—</option><option value="M" ${editing.gender === 'M' ? 'selected' : ''}>Male</option><option value="F" ${editing.gender === 'F' ? 'selected' : ''}>Female</option><option value="U" ${editing.gender === 'U' ? 'selected' : ''}>Unknown</option></select></label>
+      <label>Street address<input name="address_line1" value="${esc(editing.address_line1 || '')}" placeholder="Needed for claims"></label>
+      <label>City<input name="city" value="${esc(editing.city || '')}"></label>
+      <label>State<input name="state" maxlength="2" value="${esc(editing.state || '')}"></label>
+      <label>ZIP<input name="zip" inputmode="numeric" value="${esc(editing.zip || '')}"></label>
+      <span></span>
+      <button class="btn" type="submit">Save demographics</button>
+      <button class="btn ghost" type="button" data-action="patient-edit-cancel">Cancel</button>
+    </form>` : ''}
+    <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Demographics</th><th>Status</th><th></th></tr></thead>
     <tbody>${patients.map((p) => `<tr>
       <td><strong>${esc(p.initials)}</strong>${p.is_demo ? ' <span class="pill">SAMPLE</span>' : ''}</td>
-      <td>${esc(p.payer)}</td><td>${esc(p.member_id)}</td><td>${pillFor(p.status)}</td>
+      <td>${esc(p.payer)}</td><td>${esc(p.member_id)}</td>
+      <td>${(p.first_name && p.last_name && p.date_of_birth && p.gender && p.address_line1 && p.city && p.state && p.zip) ? '<span class="pill">Complete</span>' : '<span class="pill">Missing — claims will be refused</span>'}</td>
+      <td>${pillFor(p.status)}</td>
       <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="edit-patient" data-id="${p.id}">Edit</button>
         <button class="btn ghost small" data-action="discharge-patient" data-id="${p.id}" ${p.status === 'discharged' ? 'disabled' : ''}>Discharge</button>
         <button class="btn danger small" data-action="delete-patient" data-id="${p.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No patients yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No patients yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1117,11 +1493,30 @@ async function renderVerifications() {
       <label>Notes<input name="notes"></label>
       <button class="btn" type="submit">Add verification</button>
     </form>` : ''}
-    <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th></tr></thead>
+    <table><thead><tr><th>Patient</th><th>Payer</th><th>Status</th><th>Coverage</th><th>Notes</th><th></th></tr></thead>
     <tbody>${verifications.map((v) => `<tr>
       <td><strong>${esc(v.patient_initials)}</strong></td><td>${esc(v.payer)}</td><td>${pillFor(v.status)}</td>
       <td>${v.coverage_start || v.coverage_end ? `${esc(v.coverage_start || '—')} → ${esc(v.coverage_end || '—')}` : '<span class="muted">not returned</span>'}</td><td>${esc(v.notes)}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No verifications yet.</td></tr>'}</tbody></table>
+      <td>${canWrite() ? `<button class="btn ghost small" data-action="stedi-eligibility" data-id="${v.id}">Check eligibility (Stedi)</button>` : ''}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No verifications yet.</td></tr>'}</tbody></table>
+    ${canWrite() && state.stediEligibilityVerification ? `
+    <div class="edi837">
+      <h3>Check eligibility via Stedi</h3>
+      <p>Stedi runs a real 270/271 check against the payer. The verification status changes only when Stedi’s answer clearly supports it — an unclear answer leaves it pending for you to read.</p>
+      <form class="grid" data-form="stedi-eligibility">
+        <input type="hidden" name="verification_id" value="${state.stediEligibilityVerification}">
+        <label>Stedi payer ID<input name="payerId" placeholder="e.g. 62308 — search in the Stedi portal" required></label>
+        <label>Billing NPI (10 digits)<input name="npi" inputmode="numeric" maxlength="10" placeholder="e.g. 1234567890" required></label>
+        <label>Subscriber first name<input name="firstName"></label>
+        <label>Subscriber last name<input name="lastName"></label>
+        <label>Subscriber date of birth<input name="dateOfBirth" type="date"></label>
+        <label>Member ID<input name="memberId"></label>
+        <button class="btn" type="submit">Run Stedi eligibility check</button>
+        <button class="btn ghost" type="button" data-action="stedi-eligibility-cancel">Cancel</button>
+      </form>
+      <p class="muted">At least one of member ID, date of birth, or last name is required. Names and dates of birth are typed per check — they are not stored.</p>
+      <div id="stediEligibilityResult"></div>
+    </div>` : ''}
   </div>`;
 }
 
@@ -1147,17 +1542,18 @@ async function renderAuthorizations() {
       <label>End date<input name="end_date" type="date"></label>
       <button class="btn" type="submit">Add authorization</button>
     </form>` : ''}
-    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
+    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Usage</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
     <tbody>${authorizations.map((a) => `<tr>
       <td><strong>${esc(a.auth_number)}</strong></td><td>${esc(a.patient_initials)}</td>
       <td>${esc(a.cpt_codes)}</td><td>${a.units_remaining} / ${a.total_units}</td>
+      <td>${a.usage_pct !== null && a.usage_pct !== undefined ? `${a.usage_pct}%${a.usage_level === 'urgent' ? ' <span class="pill bad">urgent</span>' : a.usage_level === 'warning' ? ' <span class="pill warn">80%+</span>' : ''}` : '<span class="muted">—</span>'}</td>
       <td>${a.copay_amount !== null && a.copay_amount !== undefined ? money(a.copay_amount) : '<span class="muted">—</span>'}</td>
       <td>${esc(a.end_date || '')} ${a.days_left !== null && a.days_left <= 30 ? `<span class="pill warn">${a.days_left}d left</span>` : ''}</td>
       <td>${pillFor(a.status)}</td>
       <td>${canWrite() ? `
         <button class="btn ghost small" data-action="use-units" data-id="${a.id}" data-used="${a.units_used}">Log units used</button>
         <button class="btn danger small" data-action="delete-auth" data-id="${a.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="9">No authorizations yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1166,30 +1562,66 @@ async function renderAuthorizations() {
 async function renderSessions() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const { sessions } = await get(`/api/clinics/${cid()}/sessions`);
+  // Pass 20: CPT reference (read-only) — a failure here must never
+  // break the sessions tab, so it defaults to an empty list.
+  let cptRef = { codes: [], modifiers: [] };
+  try { cptRef = await get('/api/reference/cpt'); } catch { cptRef = { codes: [], modifiers: [] }; }
+  const noteSession = state.noteSessionId ? sessions.find((s) => s.id === state.noteSessionId) : null;
   return `
   <div class="card">
     <h2>Sessions</h2>
-    <p>A completed session becomes a draft claim in one tap.</p>
+    <p>A completed session becomes a draft claim in one tap. <strong>No Signed Note = No Bill</strong> — a session needs a signed note before its claim can be submitted.</p>
     ${canWrite() ? `
     <form class="grid" data-form="add-session">
       <label>Patient<select name="patient_id">${patientOptions()}</select></label>
       <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
       <label>Session date<input name="session_date" type="date" required></label>
+      <label>Start time<input name="start_time" type="time" placeholder="09:00"></label>
+      <label>End time<input name="end_time" type="time" placeholder="10:00"></label>
+      <label>Therapist<input name="therapist" placeholder="Name of the therapist"></label>
+      <label>Role<select name="provider_role"><option value="">—</option><option>RBT</option><option>BCaBA</option><option>BCBA</option></select></label>
+      <label>Supervising BCBA<input name="supervised_by" placeholder="BCBA name — needed for 97153/97154"></label>
       <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
       <label>Units<input name="units" type="number" min="0" value="4"></label>
       <label>Duration (min)<input name="duration_min" type="number" min="0" value="60"></label>
       <label>Status<select name="status"><option>scheduled</option><option selected>completed</option><option>cancelled</option></select></label>
+      <label>Session note<input name="note_text" placeholder="Short note — sign it after saving"></label>
       <button class="btn" type="submit">Add session</button>
     </form>` : ''}
-    <table><thead><tr><th>Date</th><th>Patient</th><th>CPT</th><th>Units</th><th>Status</th><th></th></tr></thead>
+    ${noteSession && canWrite() ? `
+    <form class="grid" data-form="session-note">
+      <input type="hidden" name="session_id" value="${noteSession.id}">
+      <h3 style="grid-column: 1 / -1">Session note — ${esc(noteSession.patient_initials)} · ${esc(noteSession.session_date)} · CPT ${esc(noteSession.cpt_code)}</h3>
+      <label style="grid-column: 1 / -1">Note<textarea id="sessionNoteText" name="note_text" rows="3">${esc(noteSession.note_text || '')}</textarea></label>
+      <button class="btn" type="submit">Save note</button>
+      <button class="btn" type="button" data-action="sign-session-note" data-id="${noteSession.id}">Save &amp; sign note</button>
+      <button class="btn ghost" type="button" data-action="session-note-cancel">Cancel</button>
+      <p class="muted" style="grid-column: 1 / -1">Signing stamps your name and the time. Editing a signed note clears the signature — sign it again. A claim cannot be submitted until its sessions have signed notes.</p>
+    </form>` : ''}
+    <table><thead><tr><th>Date</th><th>Patient</th><th>CPT</th><th>Units</th><th>Time</th><th>Therapist</th><th>Note</th><th>Status</th><th></th></tr></thead>
     <tbody>${sessions.map((s) => `<tr>
       <td>${esc(s.session_date)}</td><td><strong>${esc(s.patient_initials)}</strong></td>
-      <td>${esc(s.cpt_code)}</td><td>${s.units}</td><td>${pillFor(s.status)}</td>
+      <td>${esc(s.cpt_code)}</td><td>${s.units}</td>
+      <td>${s.start_time && s.end_time ? `${esc(String(s.start_time).slice(0, 5))}–${esc(String(s.end_time).slice(0, 5))}` : '<span class="muted">—</span>'}</td>
+      <td>${esc(s.therapist || '')}${s.provider_role ? ` <span class="pill">${esc(s.provider_role)}</span>` : ''}${s.supervised_by ? `<br><span class="muted">Supervised by ${esc(s.supervised_by)}</span>` : ''}</td>
+      <td>${s.note_signed_at ? `<span class="pill ok">Signed</span><br><span class="muted">${esc(s.note_signed_by || '')}</span>` : s.note_text ? '<span class="pill warn">Unsigned note</span>' : '<span class="muted">No note</span>'}</td>
+      <td>${pillFor(s.status)}</td>
       <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="session-note" data-id="${s.id}">Note</button>
+        ${s.note_text && !s.note_signed_at ? `<button class="btn small" data-action="sign-session-note" data-id="${s.id}">Sign note</button>` : ''}
         ${s.status === 'completed' && !s.claim_id ? `<button class="btn small" data-action="session-to-claim" data-id="${s.id}">Create claim</button>` : ''}
         ${s.claim_id ? `<span class="muted">Claim #${s.claim_id}</span>` : ''}
         <button class="btn danger small" data-action="delete-session" data-id="${s.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No sessions yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="9">No sessions yet.</td></tr>'}</tbody></table>
+    ${cptRef.codes && cptRef.codes.length ? `
+    <details><summary><strong>CPT reference — who may bill each code</strong></summary>
+    <table><thead><tr><th>Code</th><th>What it is</th><th>May bill</th><th>Supervision</th></tr></thead>
+    <tbody>${cptRef.codes.map((c) => `<tr>
+      <td><strong>${esc(c.code)}</strong></td><td>${esc(c.description)}</td><td>${esc(c.billable_by)}</td>
+      <td>${c.requires_supervision ? esc(c.supervision_note || 'BCBA supervision required') : '<span class="muted">—</span>'}</td>
+    </tr>`).join('')}</tbody></table>
+    <p class="muted">Modifiers: ${(cptRef.modifiers || []).map((m) => `<strong>${esc(m.code)}</strong> — ${esc(m.description)}`).join(' · ')}</p>
+    </details>` : ''}
   </div>`;
 }
 
@@ -1199,6 +1631,10 @@ async function renderClaims() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const filter = state.claimFilter || '';
   const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
+  // Pass 17 (Stedi): connection status for the live-clearinghouse panel.
+  // A failure here must never break the claims tab — default to "not connected".
+  let stediStatus = { connected: false, environment: null, sandbox: false };
+  try { stediStatus = await get(`/api/clinics/${cid()}/stedi/status`); } catch { stediStatus = { connected: false, environment: null, sandbox: false }; }
   // Pass 15.1: the panel tells the user how many claims are ready, so a
   // clinic with only drafts understands why there is nothing to tick.
   const readyCount = claims.filter((c) => c.status === 'ready').length;
@@ -1233,11 +1669,46 @@ async function renderClaims() {
         <label>Diagnosis (ICD-10)<input id="ediDiagnosis" maxlength="7" placeholder="e.g. F84.0"></label>
       </div>
       <div class="btnrow"><button class="btn" type="button" data-action="download-837p">Download EDI 837P</button></div>
+    </div>
+    <div class="edi837">
+      <h3>Submit via Stedi <span class="pill">live clearinghouse</span></h3>
+      <p>Stedi actually submits the 837P to the payer — not a file download. Tick the scrubbed (ready) claims above, enter the payer’s Stedi ID, and submit. The same four billing identifiers above (NPI, Tax ID, Taxonomy, Diagnosis) are used for the file. Your numbers are not saved — type them each time.</p>
+      <p class="muted">${stediStatus.connected
+        ? (stediStatus.sandbox
+          ? `<span class="pill warn">Sandbox — test only, no real claims</span> Connected to Stedi (Sandbox). Submissions return mock responses — no real claim is sent to a payer.`
+          : `<span class="pill ok">Live</span> Connected to Stedi (Production). Submissions go to the payer for real.`)
+        : `Stedi is not connected yet — add your Stedi API key in My Connections (Stedi), then test the connection.`}</p>
+      <p class="muted">Payer enrolment: unknown / not checked — Stedi does not report it here. Check the Payer Network in the Stedi portal for each payer before submitting live claims. ERA enrolment takes 2–4 weeks and moves ERAs off your old clearinghouse.</p>
+      <div id="stediError" class="edi-error" role="alert" style="display:none"></div>
+      <div class="grid">
+        <label>Stedi payer ID<input id="stediPayerId" placeholder="e.g. 62308 — search below or in the Stedi portal"></label>
+        <label>Payer name (optional)<input id="stediPayerName" placeholder="e.g. Cigna"></label>
+      </div>
+      <div class="btnrow">
+        <button class="btn" type="button" data-action="submit-stedi">Submit via Stedi</button>
+        <button class="btn ghost" type="button" data-action="stedi-payer-search">Search payers</button>
+      </div>
+      <div id="stediPayerResults"></div>
+      ${state.stediStatusClaim ? `
+      <form class="grid" data-form="stedi-status-check">
+        <input type="hidden" name="claim_id" value="${state.stediStatusClaim}">
+        <label>Claim<span><strong>#${state.stediStatusClaim}</strong></span></label>
+        <label>Stedi payer ID<input name="payerId" placeholder="e.g. 62308" required></label>
+        <label>Billing NPI (10 digits)<input name="npi" inputmode="numeric" maxlength="10" placeholder="e.g. 1234567890" required></label>
+        <label>Subscriber first name<input name="firstName" required></label>
+        <label>Subscriber last name<input name="lastName" required></label>
+        <label>Subscriber date of birth<input name="dateOfBirth" type="date" required></label>
+        <label>Member ID (optional)<input name="memberId"></label>
+        <button class="btn" type="submit">Run Stedi status check</button>
+        <button class="btn ghost" type="button" data-action="stedi-status-cancel">Cancel</button>
+      </form>
+      <p class="muted">Real-time 276/277 needs a production Stedi key and a claim the payer has already accepted. In the sandbox, track the claim with its 277CA / ERA instead.</p>
+      <div id="stediStatusResult"></div>` : ''}
     </div>` : ''}
     <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
     <tbody>${claims.map((c) => `<tr>
       <td>${canWrite() ? (c.status === 'ready' ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : `<input type="checkbox" class="claim837-off" value="${c.id}" disabled title="Scrub this claim first to make it ready for 837P download" aria-label="Claim #${c.id} is not ready for 837P download yet">`) : ''}</td>
-      <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}</td>
+      <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}${c.stedi_submission_id ? `<br><span class="pill">Stedi ${c.stedi_environment === 'production' ? 'Live' : 'Sandbox'} · ${esc(c.stedi_submission_id)}</span>${c.stedi_status ? ` <span class="muted">${esc(c.stedi_status)}</span>` : ''}` : ''}</td>
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
       <td>${c.units}</td><td>${money(c.billed_amount)}</td><td>${money(c.paid_amount)}</td>
       <td>${pillFor(c.status)}</td>
@@ -1259,9 +1730,12 @@ async function renderClaims() {
         <button class="btn ghost small" data-action="score-claim" data-id="${c.id}">Score risk</button>
         <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}">Scrub</button>
         ${['draft', 'ready'].includes(c.status) ? `<button class="btn small" data-action="submit-claim" data-id="${c.id}">Submit</button>` : ''}
+        ${c.status === 'ready' ? `<button class="btn small" data-action="submit-stedi" data-id="${c.id}">Submit via Stedi</button>` : ''}
+        ${c.status === 'denied' ? `<button class="btn small" data-action="appeal-pdf" data-id="${c.id}">Download appeal PDF</button>` : ''}
         <button class="btn ghost small" data-action="duplicate-claim" data-id="${c.id}">Duplicate</button>
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
+        ${c.stedi_submission_id && ['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="stedi-status-check" data-id="${c.id}">Stedi status</button>` : ''}
         <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
     </tr>`).join('') || '<tr class="empty-row"><td colspan="12">No claims yet.</td></tr>'}</tbody></table>
   </div>`;
@@ -1358,7 +1832,10 @@ async function renderEra() {
       <span></span><span></span>
       <button class="btn" type="submit">Import ERA</button>
     </form>
-    <div id="eraPreview"></div>` : ''}
+    <div id="eraPreview"></div>
+    <div class="btnrow"><button class="btn" type="button" data-action="stedi-fetch-era">Fetch ERAs from Stedi</button></div>
+    <p class="muted">Stedi polls for new 835 ERAs and imports them the same way as a file — matched lines land in the review queue below, unmatched lines stay listed until matched by hand. Lines are not auto-posted; post each payment from the table when you have checked it.</p>
+    <div id="stediEraResult"></div>` : ''}
     <table><thead><tr><th>Payer claim #</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Paid</th><th>Status</th><th></th></tr></thead>
     <tbody>${era.map((e) => `<tr>
       <td>${esc(e.payer_claim_number)}</td><td>${esc(e.patient_initials)}</td><td>${esc(e.date_of_service)}</td>
@@ -1469,6 +1946,43 @@ function auditDetailText(a) {
 }
 
 async function renderAudit() {
+  // Pass 21 — the Super Admin sees ALL clinics' entries (GET
+  // /api/admin/audit-log) with a filter bar (text, action, clinic,
+  // date range). A clinic user keeps the old view: their own clinic
+  // only, newest first, no filters.
+  if (isZenvyOwner()) {
+    const f = state.auditFilters || {};
+    const params = new URLSearchParams();
+    if (f.q) params.set('q', f.q);
+    if (f.action) params.set('action', f.action);
+    if (f.clinicId) params.set('clinicId', f.clinicId);
+    if (f.from) params.set('from', f.from);
+    if (f.to) params.set('to', f.to);
+    params.set('limit', '200');
+    const { audit: rows, total } = await get(`/api/admin/audit-log?${params.toString()}`);
+    return `
+  <div class="card">
+    <h2>Audit log <span class="pill">append-only — entries are never edited or deleted</span></h2>
+    <p class="muted">All clinics · ${total} entr${total === 1 ? 'y' : 'ies'} match${total === 1 ? 'es' : ''} · logins (with IP), patient record access, claim submissions, BAA signings, admin actions.</p>
+    <div class="btnrow">
+      <label>Search <input id="auditQ" type="text" placeholder="name, action, or entity" value="${esc(f.q || '')}"></label>
+      <label>Action <input id="auditAction" type="text" placeholder="e.g. login, stedi-submit" value="${esc(f.action || '')}"></label>
+      <label>Clinic ID <input id="auditClinic" type="number" min="1" placeholder="any" value="${esc(f.clinicId || '')}"></label>
+      <label>From <input id="auditFrom" type="date" value="${esc(f.from || '')}"></label>
+      <label>To <input id="auditTo" type="date" value="${esc(f.to || '')}"></label>
+      <button class="btn" type="button" data-action="audit-search">Search</button>
+      <button class="btn ghost" type="button" data-action="audit-clear">Clear</button>
+    </div>
+    <table><thead><tr><th>When</th><th>Who</th><th>Role</th><th>Clinic</th><th>IP</th><th>What</th><th>Detail</th></tr></thead>
+    <tbody>${rows.map((a) => `<tr>
+      <td>${esc((a.created_at || '').slice(0, 19).replace('T', ' '))}</td>
+      <td>${esc(a.actor_name)}</td><td>${esc(a.actor_role)}</td>
+      <td>${a.clinic_id ? '#' + a.clinic_id : '—'}</td><td>${esc(a.ip_address || '—')}</td>
+      <td>${esc(a.action)} ${esc(a.entity)}${a.entity_id ? ' #' + a.entity_id : ''}</td>
+      <td class="muted">${esc(auditDetailText(a))}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No audit entries match.</td></tr>'}</tbody></table>
+  </div>`;
+  }
   const { audit: rows } = await get(`/api/clinics/${cid()}/audit?limit=200`);
   return `
   <div class="card">
@@ -1539,8 +2053,12 @@ async function renderSettings() {
       <label>Alert email<input name="alert_email" type="email" value="${esc(c.alert_email || '')}"></label>
       <label>Contact name<input name="contact_name" value="${esc(c.contact_name || '')}"></label>
       <label>Contact email<input name="contact_email" type="email" value="${esc(c.contact_email || '')}"></label>
+      <label>Street address<input name="address_line1" value="${esc(c.address_line1 || '')}" placeholder="e.g. 123 Main St"></label>
       <label>City<input name="city" value="${esc(c.city || '')}"></label>
       <label>State<input name="state" value="${esc(c.state || '')}"></label>
+      <label>ZIP<input name="zip" value="${esc(c.zip || '')}" placeholder="e.g. 33301"></label>
+      <label>Phone<input name="phone" type="tel" value="${esc(c.phone || '')}" placeholder="e.g. 9545550100"></label>
+      <p class="muted">The street address, city, state and ZIP are your billing-provider address — the 837P claim file requires them (Loop 2010AA), so a claim cannot be submitted or downloaded until they are filled in.</p>
       <button class="btn" type="submit">Save settings</button>
     </form>` : '<p>Only the clinic owner can change these settings.</p>'}
   </div>
@@ -1686,12 +2204,162 @@ async function openPaddleCheckout() {
 
 // ------------------------------------------------------------- subscribe
 
+// Pass 19 — Billing & Wallet section (rendered inside the Subscribe
+// tab, below the subscription card — not a new top-level tab).
+// `w` is the GET /wallet view. All amounts are $ USD with
+// tabular-nums (the .stat .n / .big classes already set that).
+function walletSectionHtml(w) {
+  if (!w) return '';
+  const used = Number(w.usedClaims) || 0;
+  const included = Number(w.includedClaims) || 0;
+  const pct = included > 0 ? Math.min(100, Math.round((used / included) * 100)) : 0;
+  const plans = Array.isArray(w.plans) && w.plans.length ? w.plans : [{
+    code: w.plan, name: w.planName, monthlyPriceCents: w.monthlyPriceCents,
+    annualPriceCents: w.annualPriceCents, includedClaims: included, overageRateCents: w.overageRateCents,
+  }];
+  const txRows = (w.recentTransactions || []).map((t) => `<tr>
+    <td>${esc(((t.createdAt || t.created_at || '') + '').slice(0, 10))}</td>
+    <td>${esc(t.type)}</td>
+    <td class="big">${t.amountCents < 0 ? '−' + money(-t.amountCents / 100) : '+' + money(t.amountCents / 100)}</td>
+    <td class="big">${money(t.balanceAfterCents / 100)}</td>
+    <td>${pillFor(t.status)}</td>
+    <td class="muted">${esc(t.description || '')}</td>
+  </tr>`).join('');
+  return `
+  <div class="card">
+    <h2>Billing &amp; Wallet</h2>
+    <p>Your plan covers ${included.toLocaleString('en-US')} electronic claims a month. Claims beyond that deduct the overage rate from your Prepaid Claim Wallet — never from Zenvy. Included claims are free; only overage claims touch the wallet. If the wallet hits $0, claim submissions pause (you can still view data and add patients) until you top up.</p>
+    <div class="statrow">
+      <div class="stat hero"><div class="l">Prepaid Claim Wallet</div><div class="n">${money(w.balanceCents / 100)}</div><div class="s ${w.lowBalance ? 'warn' : 'ok'}">${w.lowBalance ? 'Low — top up or turn on Auto-Reload' : 'Ready for overage claims'}</div></div>
+      <div class="stat"><div class="l">${esc(w.planName)} plan</div><div class="n">${money(w.monthlyPriceCents / 100)}<span class="muted" style="font-size:14px">/mo</span></div><div class="s">${esc(w.billingPeriod)}${w.billingPeriod === 'annual' ? ' — 2 months free' : ''} · overage ${money(w.overageRateCents / 100)}/claim</div></div>
+      <div class="stat"><div class="l">Claims this month</div><div class="n">${used.toLocaleString('en-US')} / ${included.toLocaleString('en-US')}</div><div class="s">${w.remainingClaims.toLocaleString('en-US')} included claims left</div></div>
+    </div>
+    <div class="task-progress"><i style="width:${pct}%"></i></div>
+    ${w.pendingPlan ? `<p class="muted">Plan change pending: <strong>${esc(w.pendingPlan)}</strong> (${esc(w.pendingBillingPeriod || '')}) takes effect from ${esc(w.pendingPlanMonth || '')} — the current month keeps its allowance and the counter is not reset.</p>` : ''}
+    <h3>Top up the wallet</h3>
+    <p class="muted">Top-ups are $50 or $100 only, so the gateway fee is paid once per top-up — never on a single claim. ACH Bank Transfer has no extra fee (recommended); a Credit/Debit Card adds a 4.5% convenience fee ($2.25 on $50, $4.50 on $100).</p>
+    <div class="btnrow">
+      <label>Payment method
+        <select id="walletPayMethod">
+          <option value="ach" selected>ACH Bank Transfer — 0% fee</option>
+          <option value="card">Credit/Debit Card — 4.5% fee</option>
+        </select>
+      </label>
+      <button class="btn" data-action="wallet-topup" data-amount="5000">Top Up $50</button>
+      <button class="btn" data-action="wallet-topup" data-amount="10000">Top Up $100</button>
+    </div>
+    <h3>Auto-Reload</h3>
+    <p class="muted">When Auto-Reload is on, your saved card is charged automatically as soon as the balance drops below $10 — claim submissions never stop mid-day.</p>
+    <div class="btnrow">
+      <label>Reload amount
+        <select id="walletReloadAmount">
+          <option value="5000" ${w.autoReloadAmountCents === 5000 ? 'selected' : ''}>$50</option>
+          <option value="10000" ${w.autoReloadAmountCents === 10000 ? 'selected' : ''}>$100</option>
+        </select>
+      </label>
+      <button class="btn ${w.autoReloadEnabled ? 'ghost' : ''}" data-action="wallet-auto-reload" data-enabled="${w.autoReloadEnabled ? 'false' : 'true'}">${w.autoReloadEnabled ? 'Turn Auto-Reload off' : 'Turn Auto-Reload on'}</button>
+      <span class="muted">${w.autoReloadEnabled ? `On — reloads ${money(w.autoReloadAmountCents / 100)} below $10.` : 'Off — submissions pause at $0 until you top up.'}</span>
+    </div>
+    <h3>Billing mode</h3>
+    <p class="muted">Prepaid Wallet uses Zenvy's Stedi key and deducts overage from your wallet. BYOK uses your own Stedi API key — Stedi bills you directly and no wallet deduction happens for your claims.</p>
+    <div class="btnrow">
+      <button class="btn ${w.billingMode === 'wallet' ? '' : 'ghost'}" data-action="wallet-billing-mode" data-mode="wallet">Prepaid Wallet</button>
+      <button class="btn ${w.billingMode === 'byok' ? '' : 'ghost'}" data-action="wallet-billing-mode" data-mode="byok">My own Stedi key (BYOK)</button>
+      <span class="muted">${w.billingMode === 'byok' ? 'BYOK is on — your own Stedi key is used.' : 'Wallet is on — overage claims deduct from the balance above.'}</span>
+    </div>
+    <h3>Plan</h3>
+    <p class="muted">Switching plans applies from the next month — the current month keeps its allowance and the counter is not reset. Annual billing is 2 months free (10× the monthly price).</p>
+    <div class="btnrow">
+      <label>Billing period
+        <select id="walletBillingPeriod">
+          <option value="monthly" ${w.billingPeriod === 'monthly' ? 'selected' : ''}>Monthly</option>
+          <option value="annual" ${w.billingPeriod === 'annual' ? 'selected' : ''}>Annual — 2 months free</option>
+        </select>
+      </label>
+    </div>
+    <div class="statrow">
+      ${plans.map((p) => `<div class="stat">
+        <div class="l">${esc(p.name)}</div>
+        <div class="n">${money(p.monthlyPriceCents / 100)}<span class="muted" style="font-size:14px">/mo</span></div>
+        <div class="s">${Number(p.includedClaims).toLocaleString('en-US')} claims included · ${money(p.overageRateCents / 100)} overage · ${money(p.annualPriceCents / 100)}/yr</div>
+        <div class="btnrow">${p.code === w.plan && !w.pendingPlan ? '<span class="pill ok">Current plan</span>' : `<button class="btn small" data-action="wallet-plan" data-plan="${esc(p.code)}">Switch to ${esc(p.name)}</button>`}</div>
+      </div>`).join('')}
+    </div>
+    <h3>Recent wallet activity</h3>
+    <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>Balance after</th><th>Status</th><th>Note</th></tr></thead>
+    <tbody>${txRows || '<tr class="empty-row"><td colspan="6">No wallet activity yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
+// Pass 21 — HIPAA BAA & Terms signing (rendered inside the Subscribe
+// tab, below the Billing & Wallet section). `b` is the GET /baa view.
+// The BAA text is shown in full before signing; after signing it shows
+// who signed and when, with the signed PDF to download.
+function baaSectionHtml(b) {
+  if (!b) return '';
+  if (b.signed && b.signature) {
+    const s = b.signature;
+    return `
+  <div class="card">
+    <h2>HIPAA BAA &amp; Terms <span class="pill ok">Signed</span></h2>
+    <p><strong>BAA signed on ${esc((s.signed_at || '').slice(0, 10))} by ${esc(s.signed_by_name)}${s.signed_by_title ? ` (${esc(s.signed_by_title)})` : ''}</strong> — terms version ${esc(b.termsVersion || 'v1')}.</p>
+    <p class="muted">Signing the BAA is the third gate of the live-Stedi unlock (NPI verified + paid + wallet topped up + BAA signed). Your signed copy: ${b.pdfUrl ? `<a href="${esc(b.pdfUrl)}" target="_blank" rel="noopener">Download the signed BAA (PDF)</a>` : 'available on request.'}</p>
+  </div>`;
+  }
+  return `
+  <div class="card">
+    <h2>Sign the HIPAA BAA &amp; Terms</h2>
+    <p>Live Stedi billing unlocks only after your NPI is verified, your subscription is paid, your wallet is topped up, <strong>and this agreement is signed</strong>. Read it, then sign with your name.</p>
+    <div style="max-height:220px;overflow:auto;border:1px solid var(--line,#e0e3e7);border-radius:8px;padding:12px;white-space:pre-wrap;font-size:13px">${esc(b.text || '')}</div>
+    <div class="btnrow" style="margin-top:12px">
+      <label>Your name <input id="baaName" type="text" autocomplete="name" placeholder="Full name"></label>
+      <label>Title <input id="baaTitle" type="text" placeholder="Owner / Administrator"></label>
+    </div>
+    <div class="btnrow">
+      <label>Your email <input id="baaEmail" type="email" autocomplete="email" placeholder="you@yourclinic.com"></label>
+      <label>Type your name as your signature <input id="baaSignature" type="text" placeholder="Type your full name"></label>
+    </div>
+    <div class="btnrow"><button class="btn" type="button" data-action="baa-sign">Sign HIPAA BAA &amp; Terms</button></div>
+    <p class="muted">Your signature, the date and time, and your IP address are recorded as the signed agreement. The clinic is solely legally responsible for the accuracy of its medical claims; consumed claim credits are non-refundable.</p>
+  </div>`;
+}
+
+// Pass 21 — "Refer & Earn $50" (rendered inside the Subscribe tab,
+// below the BAA section). `r` is the GET /referral view.
+function referralCardHtml(r) {
+  if (!r) return '';
+  return `
+  <div class="card">
+    <h2>Refer &amp; Earn $50</h2>
+    <p>Share your link with another US ABA clinic. When they subscribe and pay, <strong>$50 is credited to your Prepaid Claim Wallet</strong>.</p>
+    <div class="btnrow">
+      <input id="referralLink" type="text" readonly value="${esc(r.link)}" style="flex:1;min-width:220px">
+      <button class="btn" type="button" data-action="copy-referral-link">Copy link</button>
+    </div>
+    <p class="muted">Earned so far: <strong>${money((r.earnedCents || 0) / 100)}</strong> (${r.creditedCount || 0} clinic(s) subscribed${(r.pendingCount || 0) > 0 ? ` · ${r.pendingCount} signed up, not paid yet` : ''}).</p>
+  </div>`;
+}
+
 async function renderSubscribe() {
   const c = clinic();
-  const [{ subscription: s }, cfg] = await Promise.all([
+  const [{ subscription: s }, cfg, walletRes, baaRes, refRes] = await Promise.all([
     get(`/api/clinics/${cid()}/subscription`),
     get('/api/config'),
+    // Pass 19 — the wallet is fetched alongside the subscription so
+    // the Billing & Wallet section renders below the subscribe card.
+    // It is allowed to fail (migration 030 not run yet on this
+    // deployment): the tab still renders, with a short note instead
+    // of the wallet section.
+    get(`/api/clinics/${cid()}/wallet`).catch(() => null),
+    // Pass 21 — the BAA status + the referral link render below the
+    // wallet section. Both are allowed to fail (migration 032 not
+    // run yet): the tab still renders without them.
+    get(`/api/clinics/${cid()}/baa`).catch(() => null),
+    get(`/api/clinics/${cid()}/referral`).catch(() => null),
   ]);
+  const wallet = walletRes && walletRes.wallet;
+  const baa = baaRes && baaRes.ok ? baaRes : null;
+  const referral = refRes && refRes.ok && refRes.referral ? refRes.referral : null;
   // Status pill: plain English, never a raw internal status. An expired
   // legacy trial reads as "Trial ended", not "trial" (Pass 16).
   const pill = { none: ['', 'Not subscribed'], trial: s.trialExpired ? ['bad', 'Trial ended'] : ['warn', 'Trial'], active: ['ok', 'Active'], paused: ['warn', 'Paused'], cancelled: ['bad', 'Cancelled'] }[s.status] || ['', s.status];
@@ -1774,7 +2442,14 @@ async function renderSubscribe() {
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
     </ul>
-  </div>`;
+  </div>
+  ${wallet ? walletSectionHtml(wallet) : `
+  <div class="card">
+    <h2>Billing &amp; Wallet</h2>
+    <p class="muted">The Prepaid Claim Wallet (overage claims, top-ups, plan tiers) is being set up — it appears here once the wallet tables are ready.</p>
+  </div>`}
+  ${baaSectionHtml(baa)}
+  ${referralCardHtml(referral)}`;
 }
 
 // ------------------------------------------------------------ automation
@@ -1857,6 +2532,146 @@ async function renderCosts() {
       <td>$${p.hosting}</td><td><strong>$${p.net.toLocaleString()}</strong></td><td>${esc(p.note)}</td>
     </tr>`).join('')}</tbody></table>
     <ul>${costs.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+  </div>`;
+}
+
+// ------------------------------------------------------------ test passes
+// Pass 18 — Super Admin only. Pending requests are approved for 24h or
+// 72h (or rejected); active passes show the hours remaining and can be
+// extended or upgraded to paid; expired/locked clinics can be upgraded
+// to paid. No "Free Trial" wording anywhere — it is always a Test Pass.
+
+function testPassRemainingText(c) {
+  // Hours remaining comes from the overview endpoint (server-computed);
+  // the raw expiry is shown as the date (MM/DD/YYYY, US format).
+  const h = c.testPassHoursRemaining;
+  if (h === null || h === undefined) return '—';
+  const totalMinutes = Math.max(0, Math.floor(Number(h) * 60));
+  const hh = Math.floor(totalMinutes / 60);
+  const mm = totalMinutes % 60;
+  if (hh <= 0) return `${mm}m`;
+  return mm === 0 ? `${hh}h` : `${hh}h ${mm}m`;
+}
+
+/** Pass 22 — "3 hours ago" for the Abandonment Recovery list. */
+function timeAgoText(iso) {
+  if (!iso) return '—';
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const h = Math.floor(mins / 60);
+  if (h < 24) {
+    const mm = mins % 60;
+    return mm === 0 ? `${h}h ago` : `${h}h ${mm}m ago`;
+  }
+  const d = Math.floor(h / 24);
+  return `${d}d ${h % 24}h ago`;
+}
+
+async function renderTestPasses() {
+  const [reqs, over, magic] = await Promise.all([
+    get('/api/admin/test-pass-requests'),
+    get('/api/admin/clinics/overview'),
+    // Pass 22 — the Signup & Risk Queue + Abandonment Recovery. It is
+    // allowed to fail (migration 034 not run yet on this deployment):
+    // the Test Passes tab still renders without the wizard sections.
+    get('/api/admin/signup-sessions').catch(() => null),
+  ]);
+  const pending = (reqs.requests || []).filter((r) => r.status === 'pending');
+  const decided = (reqs.requests || []).filter((r) => r.status !== 'pending');
+  const counts = over.counts || {};
+  const fmtDate = (v) => (v ? friendlyDate(v) : '—');
+  return `
+  <div class="card">
+    <h2>Test Passes <span class="pill">Zenvy owner only — clinics never see this page</span></h2>
+    <p>Only a <strong>1-day (24h)</strong> or <strong>3-day (72h)</strong> limited test pass — nothing more, under any circumstances. A pass locks itself the moment it expires; the clinic keeps read-only access to its data until it upgrades to the $500/month paid plan.</p>
+    <p><strong>${counts.pendingRequests ?? pending.length}</strong> pending request(s) · <strong>${counts.activeTestPass ?? 0}</strong> active test pass(es) · <strong>${counts.expired ?? 0}</strong> expired / locked · <strong>${counts.paid ?? 0}</strong> paid clinic(s)</p>
+  </div>
+
+  <div class="card">
+    <h3>Pending requests</h3>
+    ${pending.length === 0 ? '<p class="muted">No pending requests.</p>' : `<table><thead><tr><th>Clinic</th><th>Doctor / admin</th><th>Email</th><th>Phone</th><th>NPI</th><th>NPI check</th><th>Asked for</th><th>Requested</th><th>Actions</th></tr></thead><tbody>${pending.map((r) => `<tr>
+      <td><strong>${esc(r.clinic_name)}</strong></td><td>${esc(r.doctor_name)}</td><td>${esc(r.email)}${r.business_email && r.business_email !== r.email ? `<br><span class="muted">business: ${esc(r.business_email)}</span>` : ''}</td><td>${esc(r.phone)}</td>
+      <td>${esc(r.npi || '—')}</td>
+      <td>${r.npi_verification_status === 'verified' ? '<span class="pill ok">NPI verified</span>' : r.npi_verification_status === 'manual_review' ? '<span class="pill warn">Free email — manual review</span>' : r.npi_verification_status === 'failed' ? '<span class="pill bad">NPI failed</span>' : '<span class="pill">Pending</span>'}</td>
+      <td>${r.preferred_duration_hours === 24 ? '1 day (24h)' : '3 days (72h)'}</td><td>${fmtDate(r.created_at)}</td>
+      <td><div class="btnrow">
+        <button class="btn small" type="button" data-action="tp-approve" data-id="${r.id}" data-duration="24">Approve 24h</button>
+        <button class="btn small" type="button" data-action="tp-approve" data-id="${r.id}" data-duration="72">Approve 72h</button>
+        <button class="btn ghost small" type="button" data-action="tp-reject" data-id="${r.id}">Reject</button>
+        ${(r.npi_verification_status === 'manual_review' || r.npi_verification_status === 'failed') ? `<button class="btn ghost small" type="button" data-action="tp-verify-npi" data-id="${r.id}">Mark NPI verified</button>` : ''}
+      </div></td></tr>`).join('')}</tbody></table>`}
+    ${decided.length > 0 ? `<h3>Decided requests</h3><table><thead><tr><th>Clinic</th><th>Doctor / admin</th><th>Email</th><th>Status</th><th>Decided</th></tr></thead><tbody>${decided.map((r) => `<tr>
+      <td><strong>${esc(r.clinic_name)}</strong></td><td>${esc(r.doctor_name)}</td><td>${esc(r.email)}</td>
+      <td><span class="pill ${r.status === 'approved' ? 'ok' : 'bad'}">${esc(r.status)}</span></td><td>${fmtDate(r.decided_at)}</td></tr>`).join('')}</tbody></table>` : ''}
+  </div>
+
+  <div class="card">
+    <h3>Active test passes</h3>
+    ${over.active.length === 0 ? '<p class="muted">No active test passes.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th><th>Started</th><th>Expires</th><th>Remaining</th><th>Actions</th></tr></thead><tbody>${over.active.map((c) => `<tr>
+      <td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${fmtDate(c.test_pass_started_at)}</td>
+      <td>${fmtDate(c.test_pass_expires_at)}</td><td><strong>${testPassRemainingText(c)}</strong></td>
+      <td><div class="btnrow">
+        <button class="btn small" type="button" data-action="tp-extend" data-id="${c.id}" data-duration="24">Extend 24h</button>
+        <button class="btn small" type="button" data-action="tp-extend" data-id="${c.id}" data-duration="72">Extend 72h</button>
+        <button class="btn small" type="button" data-action="tp-activate-paid" data-id="${c.id}">Activate paid</button>
+      </div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+
+  <div class="card">
+    <h3>Expired / locked</h3>
+    ${over.expired.length === 0 ? '<p class="muted">No expired or locked test passes.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th><th>Expired</th><th>Actions</th></tr></thead><tbody>${over.expired.map((c) => `<tr>
+      <td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${fmtDate(c.test_pass_expires_at)}</td>
+      <td><div class="btnrow"><button class="btn small" type="button" data-action="tp-activate-paid" data-id="${c.id}">Activate paid</button></div></td></tr>`).join('')}</tbody></table>`}
+    <h3>Paid clinics</h3>
+    ${over.paid.length === 0 ? '<p class="muted">No paid clinics yet.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th><th>Live Stedi</th><th>Actions</th></tr></thead><tbody>${over.paid.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${c.live_stedi_unlocked ? '<span class="pill ok">Unlocked</span>' : '<span class="pill warn">Locked</span>'}</td><td><div class="btnrow">${c.live_stedi_unlocked ? '' : `<button class="btn small" type="button" data-action="tp-unlock-live" data-id="${c.id}">Unlock live Stedi</button>`}</div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+  ${magicQueueHtml(magic)}`;
+}
+
+// Pass 22 — Signup & Risk Queue + Abandonment Recovery (rendered inside
+// the Test Passes tab, below the pass tables). `m` is the GET
+// /api/admin/signup-sessions view (null when migration 034 is not run
+// yet — then the sections are skipped, not crashed).
+function magicQueueHtml(m) {
+  if (!m) return '';
+  const sessions = m.sessions || [];
+  const abandoned = m.abandoned || [];
+  const counts = m.counts || {};
+  const passText = (s) => (s.preferredDurationHours === 24 ? '1 day (24h)' : '3 days (72h)');
+  const remainText = (s) => {
+    if (s.timeRemainingHours === null || s.timeRemainingHours === undefined) return '—';
+    const totalMinutes = Math.max(0, Math.floor(Number(s.timeRemainingHours) * 60));
+    const hh = Math.floor(totalMinutes / 60);
+    const mm = totalMinutes % 60;
+    if (hh <= 0) return `${mm}m`;
+    return mm === 0 ? `${hh}h` : `${hh}h ${mm}m`;
+  };
+  const stepText = (s) => ({ step1: 'Step 1 — lookup', otp_pending: 'Step 2 — OTP', verified: 'Verified', active: 'Active', abandoned: 'Abandoned', live: 'Live', frozen: 'Frozen' }[s.status] || s.status);
+  return `
+  <div class="card">
+    <h3>Signup &amp; Risk Queue <span class="pill">Magic NPI wizard</span></h3>
+    <p>Every clinic that started the 3-step signup: verified NPI, email type, pass chosen, time left. A free personal email is flagged for manual review — it never blocks the test pass itself. <strong>${counts.total ?? sessions.length}</strong> signup(s) · <strong>${counts.abandoned ?? abandoned.length}</strong> abandoned.</p>
+    ${sessions.length === 0 ? '<p class="muted">No wizard signups yet.</p>' : `<table><thead><tr><th>Clinic</th><th>NPI</th><th>Email</th><th>Pass</th><th>Time remaining</th><th>Step</th><th>Actions</th></tr></thead><tbody>${sessions.map((s) => `<tr>
+      <td><strong>${esc(s.clinic_name || '—')}</strong>${s.emailType === 'free' ? '<br><span class="pill warn">Free email — manual review</span>' : ''}</td>
+      <td>${esc(s.npi || '—')}<br>${s.npiStatus === 'verified' ? '<span class="pill ok">NPI verified</span>' : '<span class="pill bad">NPI failed</span>'}</td>
+      <td>${esc(s.work_email || '')}<br><span class="muted">${s.emailType === 'free' ? 'Free email' : 'Work email'}</span></td>
+      <td>${passText(s)}</td>
+      <td><strong>${remainText(s)}</strong></td>
+      <td>${stepText(s)}</td>
+      <td><div class="btnrow">
+        ${s.testPassState === 'test_pass' ? `<button class="btn small" type="button" data-action="ms-extend" data-id="${s.id}" data-duration="24">Extend 24h</button><button class="btn small" type="button" data-action="ms-extend" data-id="${s.id}" data-duration="72">Extend 72h</button>` : ''}
+        ${s.status !== 'frozen' ? `<button class="btn ghost small" type="button" data-action="ms-freeze" data-id="${s.id}">Freeze / Ban</button>` : '<span class="pill bad">Frozen</span>'}
+        ${s.clinicId && !s.liveStediUnlocked ? `<button class="btn small" type="button" data-action="ms-approve-live" data-id="${s.id}">Approve for Live Stedi</button>` : ''}
+      </div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+
+  <div class="card">
+    <h3>Abandonment Recovery</h3>
+    <p>Clinics that entered their NPI in Step 1 and never finished Step 2 (no OTP for over an hour). Follow up by email or phone — the NPI is already verified, so one nudge can finish the signup.</p>
+    ${abandoned.length === 0 ? '<p class="muted">No abandoned signups.</p>' : `<table><thead><tr><th>Clinic</th><th>NPI</th><th>Email</th><th>Phone</th><th>Last step</th><th>Since</th></tr></thead><tbody>${abandoned.map((s) => `<tr>
+      <td><strong>${esc(s.clinic_name || '—')}</strong></td><td>${esc(s.npi || '—')}</td><td>${esc(s.work_email || '')}</td><td>${esc(s.phone || '—')}</td>
+      <td>${stepText(s)}</td><td>${timeAgoText(s.last_step_at)}</td></tr>`).join('')}</tbody></table>`}
   </div>`;
 }
 
@@ -1946,9 +2761,10 @@ async function renderPortal() {
   </div>
   <div class="card">
     <h2>Alerts</h2>
-    ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0
+    ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0 && (portal.alerts.authUsage || []).length === 0
       ? '<p>Nothing expiring soon.</p>'
       : `${portal.alerts.authExpiries.map((x) => `<div class="alert-item warn">Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</div>`).join('')}
+         ${(portal.alerts.authUsage || []).map((u) => `<div class="alert-item ${u.level === 'urgent' ? 'bad' : 'warn'}">${esc(u.message)}</div>`).join('')}
          ${portal.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}`}
   </div>
   <p class="muted" style="text-align:center">${esc(portal.poweredBy || 'Powered by Zenvy Digitals')}</p>`;
@@ -1976,6 +2792,7 @@ const TAB_RENDER = {
   import: renderImport,
   audit: renderAudit, settings: renderSettings,
   subscribe: renderSubscribe, automation: renderAutomation, costs: renderCosts,
+  'test-passes': renderTestPasses,
   integrations: renderIntegrations, connections: (...a) => renderClinicConnections(...a), portal: renderPortal,
 };
 
@@ -2436,6 +3253,35 @@ document.addEventListener('submit', async (e) => {
       toast('Email verified — welcome to Zenvy. Complete your $500/month subscription on the Subscribe page to start.');
       return showApp();
     }
+    if (kind === 'magic-lookup') {
+      // Pass 22, Step 1 — Instant Clinic Lookup. The server verifies
+      // the NPI live (NPPES) and emails the 6-digit code; a bad NPI
+      // is a plain error and no session is created.
+      const r = await post('/api/public/signup/lookup', {
+        npi: data.npi,
+        workEmail: data.workEmail,
+        phone: data.phone,
+        preferredDurationHours: Number(data.preferredDurationHours),
+        website: data.website || '',
+      });
+      state.magicSignup = {
+        sessionId: r.sessionId,
+        email: data.workEmail,
+        clinic: r.clinic,
+        emailType: r.emailType,
+        needsSuperAdminVerification: r.needsSuperAdminVerification,
+      };
+      toast(r.codeEmailSent ? 'Clinic found — check your email for the 6-digit code.' : (r.emailError || 'Clinic found — but we could not send the code. Use "Send a new code" on the next screen.'), !r.codeEmailSent);
+      return showMagicOtp();
+    }
+    if (kind === 'magic-otp') {
+      // Pass 22, Step 2 — the code activates the pass immediately and
+      // seeds the demo clinic. A wrong/expired code is a plain error
+      // and the pass is NOT activated.
+      const r = await post('/api/public/signup/verify-otp', { sessionId: Number(data.sessionId), otp: data.otp, website: data.website || '' });
+      toast(r.note || 'Test pass activated.');
+      return showMagicDone(r);
+    }
     if (kind === 'forgot-password') {
       const r = await post('/api/public/forgot-password', { email: data.email });
       toast(r.message || 'If an account exists for that email, a reset code is on its way.');
@@ -2449,6 +3295,17 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'add-patient') {
       await post(`/api/clinics/${cid()}/patients`, data);
       toast('Patient added.');
+    } else if (kind === 'edit-patient') {
+      // Inline demographics form (state.editPatientId). Empty fields
+      // become NULL (an empty string would break the DATE column).
+      const { patient_id, ...fields } = data;
+      const patchBody = {};
+      for (const [k, v] of Object.entries(fields)) {
+        patchBody[k] = (typeof v === 'string' && v.trim() === '') ? null : (k === 'gender' || k === 'state' ? String(v).toUpperCase() : v);
+      }
+      await patch(`/api/clinics/${cid()}/patients/${patient_id}`, patchBody);
+      state.editPatientId = null;
+      toast('Patient demographics saved.');
     } else if (kind === 'add-referral') {
       await post(`/api/clinics/${cid()}/referrals`, data);
       toast('Referral added.');
@@ -2464,6 +3321,11 @@ document.addEventListener('submit', async (e) => {
         authorization_id: data.authorization_id ? Number(data.authorization_id) : undefined,
       });
       toast('Session added.');
+    } else if (kind === 'session-note') {
+      // Pass 20: save the session note. Editing a signed note clears
+      // the signature — the form stays open so it can be signed again.
+      await post(`/api/clinics/${cid()}/sessions/${data.session_id}/note`, { note_text: data.note_text });
+      toast('Note saved — sign it to unblock billing for this session.');
     } else if (kind === 'add-claim') {
       await post(`/api/clinics/${cid()}/claims`, {
         ...data, patient_id: Number(data.patient_id),
@@ -2500,6 +3362,48 @@ document.addEventListener('submit', async (e) => {
         box.innerHTML = `<p><strong>276/277 check:</strong> ${esc(r.answer.message)}<br><span class="muted">276 ref ${esc(r.edi276Ref)} · 277 ref ${esc(r.edi277Ref)} · Simulation mode</span></p>`;
       }
       toast(r.answer.message);
+    } else if (kind === 'stedi-status-check') {
+      // Pass 17 (Stedi): real-time 276/277. Production only — the
+      // server refuses a sandbox call with a plain 409 instead of
+      // pretending. Subscriber details are typed per check, never stored.
+      const r = await post(`/api/clinics/${cid()}/stedi/claims/${data.claim_id}/stedi-status`, {
+        payerId: data.payerId, npi: data.npi, firstName: data.firstName, lastName: data.lastName,
+        dateOfBirth: data.dateOfBirth, memberId: data.memberId || undefined,
+      });
+      const box = $('#stediStatusResult');
+      const first = (r.claims && r.claims[0] && r.claims[0].claimStatus) || {};
+      if (box) {
+        box.innerHTML = `<p><strong>Stedi status:</strong> ${esc(r.status || 'no status returned')}<br><span class="muted">Stedi check ${esc(r.stediCheckId || '')}${first.tradingPartnerClaimNumber ? ` · payer claim ${esc(first.tradingPartnerClaimNumber)}` : ''}${first.amountPaid ? ` · paid ${esc(String(first.amountPaid))}` : ''}</span></p>`;
+      }
+      state.stediStatusClaim = null;
+      toast(r.status ? `Stedi status: ${r.status}` : 'Stedi returned no status for this claim.');
+    } else if (kind === 'stedi-eligibility') {
+      // Pass 17 (Stedi): real 270/271. The server updates the
+      // verification only when Stedi's answer clearly supports it.
+      // Validate FIRST: Stedi needs at least one subscriber identifier
+      // (member ID, date of birth, or last name). Without one the call
+      // goes nowhere and the form just sits there with no answer —
+      // say so now, in place, instead of a silent non-result.
+      if (!data.memberId && !data.dateOfBirth && !data.lastName) {
+        const box = $('#stediEligibilityResult');
+        if (box) box.innerHTML = '<p><strong>Stedi eligibility:</strong> enter at least one subscriber identifier — member ID, date of birth, or last name — then run the check again.</p>';
+        toast('Enter a member ID, date of birth, or last name first — Stedi needs one to run the check.', true);
+        return;
+      }
+      // Stedi holds an eligibility request up to 120s while it retries
+      // the payer, so this call gets a longer client timeout (130s) —
+      // the default 30s would cut it off before Stedi answers.
+      const r = await post(`/api/clinics/${cid()}/stedi/eligibility`, {
+        verification_id: Number(data.verification_id), payerId: data.payerId, npi: data.npi,
+        firstName: data.firstName || undefined, lastName: data.lastName || undefined,
+        dateOfBirth: data.dateOfBirth || undefined, memberId: data.memberId || undefined,
+      }, 130000);
+      const box = $('#stediEligibilityResult');
+      if (box) {
+        box.innerHTML = `<p><strong>Stedi eligibility:</strong> ${esc(r.verdict)}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</p>`;
+      }
+      state.stediEligibilityVerification = null;
+      toast(`Stedi eligibility: ${r.verdict}.`);
     } else if (kind === 'era-import') {
       const file = form.querySelector('input[type="file"]').files[0];
       const rows = parseCsv(await readFileAsText(file));
@@ -2773,6 +3677,13 @@ document.addEventListener('click', async (e) => {
       $('#clinicPicker').classList.add('hidden');
       showLogin();
       return;
+    } else if (action === 'edit-patient') {
+      // Opens the inline demographics form in the Patients card
+      // (state.editPatientId) — never native prompt() dialogs: they
+      // auto-cancel in automated browsers and cannot be typed into.
+      state.editPatientId = Number(id);
+    } else if (action === 'patient-edit-cancel') {
+      state.editPatientId = null;
     } else if (action === 'delete-patient') {
       if (!confirm('Delete this patient? Their referrals are unlinked and closed.')) return;
       await del(`/api/clinics/${cid()}/patients/${id}`);
@@ -2807,6 +3718,40 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'session-to-claim') {
       const r = await post(`/api/clinics/${cid()}/sessions/${id}/create-claim`, {});
       toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
+    } else if (action === 'session-note') {
+      // Pass 20: open the inline note form for this session.
+      state.noteSessionId = Number(id);
+    } else if (action === 'session-note-cancel') {
+      state.noteSessionId = null;
+    } else if (action === 'sign-session-note') {
+      // Pass 20: save the note text first (when the inline form is
+      // open), then sign it. One tap unblocks the claim.
+      const box = document.getElementById('sessionNoteText');
+      const text = box ? box.value.trim() : '';
+      if (text) await post(`/api/clinics/${cid()}/sessions/${id}/note`, { note_text: text });
+      await post(`/api/clinics/${cid()}/sessions/${id}/sign-note`, {});
+      state.noteSessionId = null;
+      toast('Note signed — this session can now be billed.');
+    } else if (action === 'appeal-pdf') {
+      // Pass 20: one-click appeal PDF for a denied claim. The letter
+      // is also saved as an appeal draft (Denials tab). Download
+      // only — return early so renderTab() does not wipe anything.
+      const r = await fetch(`/api/clinics/${cid()}/claims/${id}/appeal-pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store' });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        toast(j.error || `Appeal PDF failed (${r.status}).`, true);
+        return;
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="([^"]+)"/);
+      const name = m ? m[1] : `zenvy-appeal-claim-${id}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast('Appeal PDF downloaded — review it before filing. A draft was saved in Denials.');
+      return;
     } else if (action === 'ts-calculate') {
       // Timesheet Converter (Pass 15): preview only — paint the result
       // in place and return early, so the tail's renderTab() does not
@@ -2915,6 +3860,79 @@ document.addEventListener('click', async (e) => {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       toast(`837P file downloaded (${ids.length} claim${ids.length === 1 ? '' : 's'}). Upload it to your clearinghouse yourself — Zenvy did not submit it anywhere.`);
       return;
+    } else if (action === 'submit-stedi') {
+      // Pass 17 (Stedi): submit ready claims to the REAL clearinghouse.
+      // A per-row button passes data-id; the panel button submits the
+      // ticked boxes. Same four billing identifiers as the download
+      // (validated in the browser first, re-validated by the server),
+      // plus the payer's Stedi ID. Errors stay in the panel's own box.
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const ids = id ? [Number(id)] : [...document.querySelectorAll('.claim837:checked')].map((x) => Number(x.value)).filter((n) => n > 0);
+      if (ids.length === 0) { setStediError('Tick at least one ready claim to submit via Stedi. Run Scrub on a draft claim first if none are ready.'); return; }
+      const payerId = pick('stediPayerId');
+      if (!payerId) { setStediError('Enter the payer’s Stedi ID — search payers below, or find it in the Stedi portal (Payer Network).', 'stediPayerId'); return; }
+      const prov = validateEdiProvider({ npi: pick('ediNpi'), taxId: pick('ediTaxId'), taxonomy: pick('ediTaxonomy'), diagnosis: pick('ediDiagnosis') });
+      if (!prov.ok) { setStediError(prov.message, prov.field); return; }
+      setStediError('');
+      const r = await post(`/api/clinics/${cid()}/stedi/submit`, { ids, payerId, payerName: pick('stediPayerName') || undefined, npi: prov.npi, taxId: prov.taxId, taxonomy: prov.taxonomy, diagnosis: prov.diagnosis });
+      toast(r.sandbox
+        ? `Stedi sandbox submission ${r.submissionId || ''} — mock response, no real claim was sent to a payer.`
+        : `Submitted to Stedi — batch ${r.batchRef}. The payer’s own acceptance comes later, via the 277CA.`);
+    } else if (action === 'stedi-status-check') {
+      // Open the Stedi status form in the claims card (pre-filled with
+      // this claim); the form handler below runs the 276/277 check.
+      state.stediStatusClaim = Number(id);
+    } else if (action === 'stedi-status-cancel') {
+      state.stediStatusClaim = null;
+    } else if (action === 'stedi-payer-search') {
+      const pick = (elId) => { const el = document.getElementById(elId); return el ? el.value.trim() : ''; };
+      const q = pick('stediPayerName') || pick('stediPayerId');
+      const box = document.getElementById('stediPayerResults');
+      const r = await get(`/api/clinics/${cid()}/stedi/payers/search?q=${encodeURIComponent(q)}`);
+      if (box) {
+        box.innerHTML = r.payers.length === 0
+          ? '<p class="muted">No payers found for that search — try the payer’s name in the Stedi portal (Payer Network).</p>'
+          : `<table><thead><tr><th>Payer</th><th>ID</th><th></th></tr></thead><tbody>${r.payers.slice(0, 10).map((p) => {
+            // Stedi's Payer Network returns displayName + primaryPayerId
+            // (the routable ID for claims) + stediId — NOT name/payerId/id.
+            // The old field names rendered "Unknown" and an empty ID, so
+            // "Use this payer" filled nothing. primaryPayerId is the ID
+            // Stedi routes claims on; stediId is only a fallback.
+            const payerName = (p.payer && (p.payer.displayName || p.payer.name)) || 'Unknown';
+            const payerId = (p.payer && (p.payer.primaryPayerId || p.payer.payerId || p.payer.id || p.payer.stediId)) || '';
+            return `<tr>
+            <td><strong>${esc(payerName)}</strong>${p.payer && p.payer.aliases ? `<br><span class="muted">${esc(p.payer.aliases.join(', '))}</span>` : ''}</td>
+            <td>${esc(payerId)}</td>
+            <td><button class="btn ghost small" type="button" data-action="stedi-payer-use" data-id="${esc(payerId)}" data-name="${esc(payerName)}">Use this payer</button></td>
+          </tr>`; }).join('')}</tbody></table>`;
+      }
+      return; // do not re-render — that would wipe the results + the typed payer name
+    } else if (action === 'stedi-payer-use') {
+      const payerIdEl = document.getElementById('stediPayerId');
+      if (payerIdEl) payerIdEl.value = btn.dataset.id || '';
+      const payerNameEl = document.getElementById('stediPayerName');
+      if (payerNameEl) payerNameEl.value = btn.dataset.name || '';
+      return; // do not re-render — the typed values live in the panel
+    } else if (action === 'stedi-fetch-era') {
+      const box = document.getElementById('stediEraResult');
+      if (box) box.innerHTML = '<p class="muted">Asking Stedi for new 835 ERAs…</p>';
+      try {
+        const r = await post(`/api/clinics/${cid()}/stedi/era/fetch`, {});
+        if (box) {
+          box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${r.summary.total} line(s) imported — ${r.summary.matched} matched, ${r.summary.unmatched} unmatched${r.skipped ? `, ${r.skipped} already imported (skipped)` : ''}. Unmatched lines are in the review queue below — match them by hand.</p>`;
+        }
+        toast(`Stedi ERAs: ${r.summary.matched} matched, ${r.summary.unmatched} unmatched.`);
+      } catch (err) {
+        // The "Asking…" line must not stay stuck after a refusal —
+        // show the reason in place (the toast alone vanishes).
+        if (box) box.innerHTML = `<p><strong>Stedi ERAs:</strong> ${esc(err.message || 'Stedi did not answer.')}</p>`;
+        throw err;
+      }
+    } else if (action === 'stedi-eligibility') {
+      // Open the Stedi eligibility form in the verifications card.
+      state.stediEligibilityVerification = Number(id);
+    } else if (action === 'stedi-eligibility-cancel') {
+      state.stediEligibilityVerification = null;
     } else if (action === 'duplicate-claim') {
       const r = await post(`/api/clinics/${cid()}/claims/${id}/duplicate`, {});
       toast(`Claim duplicated as draft #${r.claim.id}.`);
@@ -3076,10 +4094,150 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Cancel this subscription? The clinic can re-subscribe any time.')) return;
       const r = await post(`/api/clinics/${cid()}/subscription/cancel`, {});
       toast(r.note || 'Subscription cancelled.');
+    } else if (action === 'wallet-topup') {
+      // Pass 19 — Prepaid Claim Wallet top-up ($50 or $100 only).
+      // ACH is the default (0% fee); a card pays a 4.5% convenience
+      // fee. The server charges the saved payment method once via
+      // Paddle (POST /transactions) and credits the wallet the
+      // top-up amount only — the fee is Paddle's cut. A declined
+      // card comes back as a 402 and the global error handler toasts
+      // the friendly message; nothing is credited on failure.
+      const payMethod = ($('#walletPayMethod') && $('#walletPayMethod').value) || 'ach';
+      const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: payMethod });
+      toast(r.note || `Top-up of ${money(r.amountCents)} recorded (${r.paymentMethod === 'card' ? 'card, 4.5% fee' : 'ACH, no fee'}).`);
+    } else if (action === 'wallet-auto-reload') {
+      // Pass 19 — Auto-Reload toggle. The button carries the target
+      // state (data-enabled="true"/"false"); the amount comes from
+      // the reload-amount select ($50 or $100).
+      const amount = Number(($('#walletReloadAmount') && $('#walletReloadAmount').value) || 5000);
+      await post(`/api/clinics/${cid()}/wallet/auto-reload`, { enabled: btn.dataset.enabled === 'true', amountCents: amount });
+      toast(btn.dataset.enabled === 'true' ? `Auto-Reload on — ${money(amount)} when the balance drops below $10.` : 'Auto-Reload off — claim submissions pause at $0 until you top up.');
+    } else if (action === 'wallet-billing-mode') {
+      // Pass 19 — Wallet vs BYOK. BYOK needs Stedi credentials saved
+      // first (the server returns 400 otherwise).
+      await post(`/api/clinics/${cid()}/wallet/billing-mode`, { mode: btn.dataset.mode });
+      toast(btn.dataset.mode === 'byok' ? 'BYOK on — Stedi bills you directly, and no wallet deduction happens for your claims.' : 'Prepaid wallet on — overage claims deduct from your wallet balance.');
+    } else if (action === 'wallet-plan') {
+      // Pass 19 — plan change (Core/Growth/Enterprise). The new tier
+      // applies from the NEXT month; the current month keeps its
+      // allowance and the counter is not reset.
+      const period = ($('#walletBillingPeriod') && $('#walletBillingPeriod').value) || 'monthly';
+      const r = await post(`/api/clinics/${cid()}/wallet/plan`, { plan: btn.dataset.plan, billingPeriod: period });
+      toast(r.note || `Plan change recorded — ${r.planName} from ${r.effectiveMonth}.`);
     } else if (action === 'run-daily') {
       const r = await post('/api/automation/run-daily', {});
       const ran = Object.values(r.sweep.rules).filter((x) => x.ran).length;
       toast(`Daily sweep finished — ${ran} rule(s) ran.`);
+    } else if (action === 'tp-approve') {
+      // Pass 18 — approve a Test Pass request for 24h or 72h. The
+      // server creates (or links) the clinic and starts the pass.
+      const r = await post(`/api/admin/test-pass-requests/${id}/approve`, { durationHours: Number(btn.dataset.duration) });
+      toast(`Test pass approved for ${r.clinic.name} — ${btn.dataset.duration} hours.`);
+    } else if (action === 'tp-reject') {
+      await post(`/api/admin/test-pass-requests/${id}/reject`, {});
+      toast('Request rejected.');
+    } else if (action === 'tp-extend') {
+      const r = await post(`/api/admin/clinics/${id}/test-pass`, { durationHours: Number(btn.dataset.duration) });
+      toast(`Test pass extended for ${r.clinic.name} — ${btn.dataset.duration} hours from now.`);
+    } else if (action === 'tp-activate-paid') {
+      const r = await post(`/api/admin/clinics/${id}/activate-paid`, {});
+      toast(`${r.clinic.name} is now on the paid $500/month plan.${r.referralCredited ? ' A $50 referral credit was paid to the referrer.' : ''}`);
+    } else if (action === 'tp-verify-npi') {
+      // Pass 21 — the Super Admin's manual NPI decision (the registry
+      // lookup failed, or the clinic was verified by hand).
+      const r = await post(`/api/admin/test-pass-requests/${id}/verify-npi`, { status: 'verified' });
+      toast(`NPI marked verified for ${r.request.clinic_name}.`);
+    } else if (action === 'tp-unlock-live') {
+      // Pass 21 — re-check the three live-Stedi gates and unlock when
+      // all three pass; otherwise the server names the missing gates.
+      const r = await post(`/api/admin/clinics/${id}/unlock-live-stedi`, {});
+      toast(r.note || `Live Stedi unlocked for ${r.clinic.name}.`);
+    } else if (action === 'go-live') {
+      // Pass 22 — the 1-click "Go Live" upgrade: open the 3-part
+      // checklist modal (BAA + plan/card + wallet top-up).
+      const r = await post(`/api/clinics/${cid()}/go-live-check`, {});
+      openModal(goLiveChecklistHtml(r));
+    } else if (action === 'modal-close') {
+      closeModal();
+    } else if (action === 'go-live-baa-sign') {
+      // Pass 22 — the BAA e-signature inside the Go-Live modal (the
+      // existing /baa-sign endpoint; the modal refreshes after).
+      const name = ($('#goLiveBaaName') || {}).value || '';
+      const title = ($('#goLiveBaaTitle') || {}).value || '';
+      const email = ($('#goLiveBaaEmail') || {}).value || '';
+      const signature = ($('#goLiveBaaSignature') || {}).value || '';
+      const r = await post(`/api/clinics/${cid()}/baa-sign`, { signedByName: name, signedByTitle: title, signedByEmail: email, signature });
+      toast(r.note || 'BAA & Terms signed.');
+      await refreshGoLiveModal();
+    } else if (action === 'go-live-topup') {
+      // Pass 22 — the wallet top-up inside the Go-Live modal (the
+      // existing /wallet/topup endpoint, ACH 0% fee by default).
+      const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: 'ach' });
+      toast(r.note || `Wallet topped up — balance ${money((r.wallet && r.wallet.balanceCents ? r.wallet.balanceCents : 0) / 100)}.`);
+      await refreshGoLiveModal();
+    } else if (action === 'go-live-plan') {
+      // Pass 22 — the plan + card step lives on the Subscribe tab
+      // (the existing plan switcher + Paddle checkout); close the
+      // modal and go there.
+      closeModal();
+      state.tab = 'subscribe';
+      state.cache = {};
+      renderTab();
+      return;
+    } else if (action === 'magic-resend-otp') {
+      // Pass 22 — Step 2's "Send a new code" (public screen, no
+      // sign-in needed; the session id lives in state.magicSignup).
+      const sessionId = state.magicSignup && state.magicSignup.sessionId;
+      if (!sessionId) { toast('Start again from Step 1 — your signup session is gone.', true); return; }
+      const r = await post('/api/public/signup/resend-otp', { sessionId });
+      toast(r.message || 'A new code is on its way.');
+    } else if (action === 'ms-extend') {
+      // Pass 22 — extend a wizard clinic's live Test Pass (max 3 days
+      // total from the pass start; the server enforces the cap).
+      const r = await post(`/api/admin/signup-sessions/${id}/extend`, { hours: Number(btn.dataset.duration) });
+      toast(`Test pass extended — now expires ${r.clinic.test_pass_expires_at ? String(r.clinic.test_pass_expires_at).slice(0, 10) : '—'}.`);
+    } else if (action === 'ms-freeze') {
+      // Pass 22 — Freeze/Ban a wizard signup (the clinic locks:
+      // reads stay open, writes are refused).
+      const r = await post(`/api/admin/signup-sessions/${id}/freeze`, {});
+      toast(r.note || 'Signup frozen.');
+    } else if (action === 'ms-approve-live') {
+      // Pass 22 — approve a wizard clinic for live Stedi billing
+      // (the server re-checks the three gates; 409 names the gaps).
+      const r = await post(`/api/admin/signup-sessions/${id}/approve-live`, {});
+      toast(r.note || 'Live Stedi unlocked.');
+    } else if (action === 'baa-sign') {
+      // Pass 21 — the 1-click BAA e-signature (name + title + email
+      // + typed signature). The server records the timestamp + IP.
+      const name = ($('#baaName') || {}).value || '';
+      const title = ($('#baaTitle') || {}).value || '';
+      const email = ($('#baaEmail') || {}).value || '';
+      const signature = ($('#baaSignature') || {}).value || '';
+      const r = await post(`/api/clinics/${cid()}/baa-sign`, { signedByName: name, signedByTitle: title, signedByEmail: email, signature });
+      toast(r.note || 'BAA & Terms signed.');
+    } else if (action === 'copy-referral-link') {
+      // Pass 21 — copy the clinic's referral link to the clipboard.
+      const el = $('#referralLink');
+      if (el) {
+        el.select();
+        try { await navigator.clipboard.writeText(el.value); toast('Referral link copied.'); }
+        catch { document.execCommand('copy'); toast('Referral link copied.'); }
+      }
+    } else if (action === 'audit-search') {
+      // Pass 21 — the Super Admin audit-log filter (text / action /
+      // clinic / date range). Re-renders the Audit Log tab with the
+      // filters applied (state.auditFilters survives the re-render).
+      state.auditFilters = {
+        q: ($('#auditQ') || {}).value || '',
+        action: ($('#auditAction') || {}).value || '',
+        clinicId: ($('#auditClinic') || {}).value || '',
+        from: ($('#auditFrom') || {}).value || '',
+        to: ($('#auditTo') || {}).value || '',
+      };
+      await renderTab();
+    } else if (action === 'audit-clear') {
+      state.auditFilters = null;
+      await renderTab();
     } else if (action === 'send-digest') {
       const r = await post(`/api/clinics/${cid()}/alerts/send-digest`, {});
       toast(r.sent ? `Digest sent (${r.items} item(s)).` : r.note, !!(r.digest && r.digest.status === 'failed'));

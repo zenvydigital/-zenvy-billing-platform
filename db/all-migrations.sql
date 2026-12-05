@@ -1,7 +1,7 @@
 -- ============================================================================
 -- all-migrations.sql — Zenvy Digitals Billing Platform (Vercel deploy).
 -- Run ONCE in the Supabase dashboard: SQL Editor -> paste this whole file
--- -> Run. It creates all 30 tables, seeds the 5 automation rules + 11 vendor
+-- -> Run. It creates all 31 tables, seeds the 5 automation rules + 11 vendor
 -- connections, adds the Paddle columns, installs the audit-log trigger,
 -- widens the user/audit role checks for the 'clinic' role (Pass 5),
 -- adds email verification (Pass 8: users.email_verified + email_codes)
@@ -16,9 +16,18 @@
 --   Supersedes 023 (Purple default): 'dark' stays 'dark', everything else -> 'light',
 --   default 'light', CHECK re-added for ('light', 'dark'). Run the whole file
 --   (023 then 024) — the net result is the Pass 14 state.
+-- Pass 17 (branch pass17-stedi): Stedi clearinghouse tracking columns (025).
+-- Pass 17 (branch pass17-stedi): clinic billing address for a valid 837P (027).
+-- Pass 17 (branch pass17-stedi): patient demographics for a valid 837P (028).
+-- Pass 18 (branch pass17-stedi): 1-to-3-day Test Pass — access_status +
+--   test_pass_* columns on clinics + test_pass_requests table (029).
+--   No standard free trial: only a 24h or 72h Test Pass, granted by the
+--   Super Admin. The 14-day trial is gone (Pass 11).
 --
 -- SOURCE: verbatim concatenation of db/migrations/001_core.sql ..
--- 024_google_themes.sql, in order, with exactly FIVE adjustments so this
+-- 029_test_pass.sql, in order (026 is the Pass 17-complete session/audit
+-- migration, which lives on the pass17-complete branch, NOT this branch —
+-- it is applied from that branch's bundle), with exactly FIVE adjustments so this
 -- file is safe to re-run (the original migration files are UNCHANGED):
 --   (1) 002_billing.sql's two ALTER TABLE ... ADD CONSTRAINT statements are
 --       wrapped in guarded DO blocks (a plain ADD CONSTRAINT errors if the
@@ -1087,6 +1096,42 @@ ALTER TABLE clinics ALTER COLUMN theme_preset SET DEFAULT 'light';
 UPDATE clinics SET theme_preset = 'light' WHERE theme_preset <> 'dark';
 ALTER TABLE clinics ADD CONSTRAINT clinics_theme_preset_check CHECK (theme_preset IN ('light', 'dark'));
 
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql (Pass 17)
+-- ----------------------------------------------------------------------------
+-- 025_stedi.sql — Stedi clearinghouse (live EDI) tracking columns (Pass 17).
+-- See db/migrations/025_stedi.sql for the full comment. All statements use
+-- IF NOT EXISTS, so no adjustment is needed for re-runs.
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submission_id TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_environment TEXT
+  CHECK (stedi_environment IS NULL OR stedi_environment IN ('sandbox', 'production'));
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_status TEXT;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS stedi_submitted_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_claims_stedi_submission ON claims(stedi_submission_id);
+
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_vendor_check;
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_constraint_1;
+ALTER TABLE connections ADD CONSTRAINT connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_vendor_check;
+ALTER TABLE clinic_vendor_connections DROP CONSTRAINT IF EXISTS clinic_vendor_connections_constraint_1;
+ALTER TABLE clinic_vendor_connections ADD CONSTRAINT clinic_vendor_connections_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_vendor_check;
+ALTER TABLE clinic_vendor_credentials DROP CONSTRAINT IF EXISTS clinic_vendor_credentials_constraint_1;
+ALTER TABLE clinic_vendor_credentials ADD CONSTRAINT clinic_vendor_credentials_vendor_check CHECK (vendor IN (
+  'centralreach', 'rethink', 'catalyst', 'availity', 'office_ally',
+  'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'twilio', 'stedi'
+));
+
 INSERT INTO schema_migrations (filename) VALUES
   ('001_core.sql'),
   ('002_billing.sql'),
@@ -1111,5 +1156,581 @@ INSERT INTO schema_migrations (filename) VALUES
   ('021_themes.sql'),
   ('022_avatar.sql'),
   ('023_purple_default.sql'),
-  ('024_google_themes.sql')
+  ('024_google_themes.sql'),
+  ('025_stedi.sql'),
+  ('027_clinic_billing_address.sql'),
+  ('028_patient_demographics.sql'),
+  ('029_test_pass.sql'),
+  ('030_wallet_pricing.sql'),
+  ('031_aba_features.sql'),
+  ('032_antifraud.sql'),
+  ('033_audit_log_immutable.sql'),
+  ('034_magic_npi_signup.sql')
 ON CONFLICT (filename) DO NOTHING;
+-- 027_clinic_billing_address.sql — billing address + phone for the clinic (Pass 17 fix).
+--
+-- A valid 837P REQUIRES the billing provider's address in Loop 2010AA
+-- (N3 street + N4 city/state/ZIP). The clinics table had no street
+-- address, no ZIP and no phone, so build837P emitted an invalid N1*PE
+-- segment instead — Stedi's strict parser refused every submission
+-- ("Unexpected segment N1: segment N3 is the next required segment",
+-- Loop 2010AA). These columns let the clinic owner enter the real
+-- billing address in Settings; the Stedi submit refuses with a plain
+-- message until the address is complete, instead of sending a file
+-- Stedi will reject. Existing clinics are unaffected (all nullable).
+-- The 837P download path uses the same address when present.
+--
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS address_line1 TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS address_line2 TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS zip TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS phone TEXT;
+-- 028_patient_demographics.sql — patient demographics for a valid 837P (Pass 17 fix).
+--
+-- A valid 837P REQUIRES the subscriber's identity in Loop 2000B: first
+-- name + last name (NM1*IL, entity type 1 = person), date of birth +
+-- gender (DMG), and address (N3 + N4) — because SBR02 = 18 means the
+-- patient IS the subscriber. The patients table stored initials only,
+-- so Stedi rejected every submission with three data errors ("The
+-- patient's date of birth and gender are both missing", "Missing First
+-- Name", "Missing subscriber address and/or demographics") even though
+-- the X12 structure itself was valid. These columns let the clinic
+-- record the demographics the payer requires. The app still shows
+-- initials everywhere in lists and reports — full names appear only
+-- inside the 837P file itself, which is the payer's document.
+-- Existing patients are unaffected (all nullable); a claim for a
+-- patient without demographics is refused with a plain message naming
+-- the patient and the missing fields, instead of sending a file Stedi
+-- will reject.
+--
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS first_name TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS last_name TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS date_of_birth DATE;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS gender TEXT CHECK (gender IS NULL OR gender IN ('M', 'F', 'U'));
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS address_line1 TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS address_line2 TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS city TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS state TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS zip TEXT;
+-- 029_test_pass.sql — strict 1-to-3-day Test Pass (Pass 18).
+--
+-- The 14-day free trial is GONE (Pass 11 ended it; POST /start-trial
+-- returns 410). The ONLY trial-like access from now on is the strict
+-- 1-day (24h) or 3-day (72h) Test Pass, granted by the Zenvy platform
+-- owner — never "Free Trial" (that wording is banned everywhere in
+-- user-facing copy). A clinic on a live Test Pass can use the platform;
+-- once it expires the account locks and the clinic must upgrade to the
+-- paid $500/month plan to continue using its data. The clinic can
+-- still READ its own data while locked (so it can see what it would
+-- lose) but cannot create or submit anything new.
+--
+-- access_status is the Test Pass state machine:
+--   test_pass — a live Test Pass (test_pass_expires_at in the future)
+--   paid      — full paid access (Paddle, or owner-activated)
+--   expired   — the Test Pass ran out (set by the daily sweep)
+--   locked    — manually locked / no access (see below)
+-- A fresh public signup starts with subscription 'none' and the
+-- default access_status 'test_pass' but NO expiry — which means "no
+-- pass granted yet", not a live pass (the gate requires an expiry in
+-- the future). Backfill: paying clinics are 'paid'; legacy 14-day
+-- trials (pre-Pass-11) become test passes expiring at their old
+-- trial_ends_at; trials that already ended are 'expired'; everyone
+-- else (never paid, never had a pass) is 'locked' with no expiry —
+-- the gate treats those as "no access" (generic subscribe message,
+-- reads blocked), NOT as expired test passes, because they never had
+-- a pass to lose.
+-- test_pass_duration_hours is 24 or 72 for a real pass; NULL for
+-- legacy trials (they were 14 days — no 24/72 duration applies) and
+-- for clinics with no pass at all.
+--
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS access_status TEXT NOT NULL DEFAULT 'test_pass'
+  CHECK (access_status IN ('test_pass', 'paid', 'locked', 'expired'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_started_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_expires_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_duration_hours INT
+  CHECK (test_pass_duration_hours IS NULL OR test_pass_duration_hours IN (24, 72));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS test_pass_granted_by INT REFERENCES users(id) ON DELETE SET NULL;
+
+-- Backfill from the subscription state (idempotent: a re-run is a
+-- no-op for clinics already migrated, because the DEFAULT is
+-- 'test_pass' and these UPDATEs only move clinics whose state says
+-- otherwise — but they are written to be safe on a re-run anyway).
+UPDATE clinics SET access_status = 'paid'
+  WHERE subscription_status = 'active';
+UPDATE clinics SET access_status = 'test_pass',
+  test_pass_expires_at = trial_ends_at::timestamptz
+  WHERE subscription_status = 'trial' AND trial_ends_at IS NOT NULL AND trial_ends_at >= CURRENT_DATE;
+UPDATE clinics SET access_status = 'expired',
+  test_pass_expires_at = trial_ends_at::timestamptz
+  WHERE subscription_status = 'trial' AND trial_ends_at IS NOT NULL AND trial_ends_at < CURRENT_DATE;
+UPDATE clinics SET access_status = 'locked'
+  WHERE subscription_status NOT IN ('active', 'trial');
+
+-- Test Pass requests (Website 1 form → Super Admin approval queue).
+-- A request is a prospect, not a clinic yet: clinic_id is set only
+-- when the owner approves it (the clinic is created or linked then).
+CREATE TABLE IF NOT EXISTS test_pass_requests (
+  id SERIAL PRIMARY KEY,
+  clinic_name TEXT NOT NULL,
+  doctor_name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  preferred_duration_hours INT NOT NULL CHECK (preferred_duration_hours IN (24, 72)),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected')),
+  clinic_id INT REFERENCES clinics(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  decided_by INT REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_test_pass_requests_status_created
+  ON test_pass_requests (status, created_at DESC);
+-- 030_wallet_pricing.sql — Prepaid Claim Wallet + 3-Tier Pricing (Pass 19).
+--
+-- The owner's final pricing (5 Dec 2026) — this SUPERSEDES the single
+-- $500/month plan and the $0.40 flat per-claim rate. There is NO $0.40
+-- flat rate anywhere: the wallet is for OVERAGE claims ONLY, and the
+-- clinic's tier sets its included allowance + overage rate.
+--
+--   Core Clinic       $500/month   1,000 claims/mo included, overage $0.45
+--   Growth Clinic     $799/month   2,500 claims/mo included, overage $0.35
+--   Enterprise/Agency $1,199/month 5,000 claims/mo included, overage $0.25
+-- Annual prepay is 10x monthly ("Pay Annually & Get 2 Months Free"):
+--   Core $5,000/yr, Growth $7,990/yr, Enterprise $11,990/yr.
+-- $0 setup fee on every tier.
+--
+-- Zero-loss rule: per-claim costs are NEVER paid out of the owner's
+-- pocket. A clinic prepays into its wallet ($50 or $100 bulk top-ups
+-- only, so the $0.50 + 5% gateway fee is paid once per top-up, never
+-- on a micro-claim). A claim submitted BEYOND the tier's included
+-- allowance deducts that tier's overage rate from the wallet BEFORE
+-- the Stedi call; if the wallet cannot cover it, the submit is refused
+-- with 402 and Stedi is never called (no Stedi credit is burned). If
+-- Stedi rejects the file, the deducted overage is REFUNDED — a
+-- rejected claim never costs the clinic money or allowance.
+-- BYOK (billing_mode 'byok'): the clinic uses its OWN Stedi API key
+-- and Stedi bills them directly — no wallet deduction at all.
+--
+-- Payment-method incentive: ACH Bank Transfer is the default
+-- (0% extra fee); a 4.5% Card Convenience Fee applies when the clinic
+-- pays by Credit/Debit Card, so the ~5% gateway fee is covered by the
+-- clinic, not Zenvy's margin.
+--
+-- Plan changes: changing plan resets NOTHING (the monthly counter
+-- keeps counting). The new tier's included allowance applies from the
+-- NEXT month — the change is stored as a pending plan (pending_plan /
+-- pending_billing_period / pending_plan_month) and applied by the
+-- monthly rollover (src/wallet.js resetMonthlyUsageIfNeeded). The
+-- current month keeps the old tier's allowance.
+--
+-- Top-ups: the Paddle one-time charge helper (chargeSavedCard,
+-- src/paddle.js) charges the saved card via POST /transactions and
+-- credits the wallet on success. A top-up whose charge has not been
+-- made is recorded as PENDING and does NOT move the balance.
+-- (The same honesty rule applies to auto-reload: a failed attempt is
+-- recorded as 'auto_reload_failed' and never throws inside the
+-- submit path.)
+
+-- Plans config (the single source of truth for tiers; src/wallet.js
+-- mirrors it as a constant so the frontend and tests never hardcode
+-- a price or an overage rate).
+CREATE TABLE IF NOT EXISTS plans (
+  code TEXT PRIMARY KEY CHECK (code IN ('core', 'growth', 'enterprise')),
+  name TEXT NOT NULL,
+  monthly_price_cents INT NOT NULL CHECK (monthly_price_cents > 0),
+  annual_price_cents INT NOT NULL CHECK (annual_price_cents > 0),
+  included_claims INT NOT NULL CHECK (included_claims > 0),
+  overage_rate_cents INT NOT NULL CHECK (overage_rate_cents > 0)
+);
+INSERT INTO plans (code, name, monthly_price_cents, annual_price_cents, included_claims, overage_rate_cents)
+VALUES
+  ('core', 'Core Clinic', 50000, 500000, 1000, 45),
+  ('growth', 'Growth Clinic', 79900, 799000, 2500, 35),
+  ('enterprise', 'Enterprise / Billing Agency', 119900, 1199000, 5000, 25)
+ON CONFLICT (code) DO NOTHING;
+
+-- One wallet per clinic. The balance is in cents; it only ever grows
+-- by a COMPLETED top-up (or a refund) and shrinks by an overage
+-- deduction. A pending top-up does not move the balance.
+CREATE TABLE IF NOT EXISTS claim_wallets (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT NOT NULL UNIQUE REFERENCES clinics(id) ON DELETE CASCADE,
+  balance_cents INT NOT NULL DEFAULT 0 CHECK (balance_cents >= 0),
+  auto_reload_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  auto_reload_amount_cents INT NOT NULL DEFAULT 5000 CHECK (auto_reload_amount_cents IN (5000, 10000)),
+  auto_reload_threshold_cents INT NOT NULL DEFAULT 1000 CHECK (auto_reload_threshold_cents > 0),
+  paddle_customer_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Every wallet movement, append-only. amount_cents is positive for a
+-- credit (top-up, refund) and negative for a debit (claim deduction).
+-- balance_after_cents is the wallet balance after this row — the audit
+-- trail for "where did the money go". status: 'completed' moves money;
+-- 'pending' is a top-up whose charge has not been made yet (balance
+-- NOT credited); 'failed' is an auto-reload attempt that could not
+-- charge.
+CREATE TABLE IF NOT EXISTS wallet_transactions (
+  id SERIAL PRIMARY KEY,
+  wallet_id INT NOT NULL REFERENCES claim_wallets(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('top_up', 'claim_deduction', 'auto_reload', 'auto_reload_failed', 'refund', 'adjustment')),
+  status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'pending', 'failed')),
+  amount_cents INT NOT NULL,
+  claim_id INT REFERENCES claims(id) ON DELETE SET NULL,
+  balance_after_cents INT NOT NULL,
+  description TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_transactions_wallet_created
+  ON wallet_transactions (wallet_id, created_at DESC);
+
+-- The clinic's tier + billing mode + monthly claim counter.
+-- plan/billing_mode/billing_period are the CURRENT values; a plan
+-- change is stored as pending_* and applied by the monthly rollover
+-- (see the header comment). claims_month is 'YYYY-MM' (UTC) — the
+-- month the counter belongs to; when the month rolls over, the
+-- counter resets to 0 and the pending plan (if any) becomes current.
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'core'
+  CHECK (plan IN ('core', 'growth', 'enterprise'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'wallet'
+  CHECK (billing_mode IN ('wallet', 'byok'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS billing_period TEXT NOT NULL DEFAULT 'monthly'
+  CHECK (billing_period IN ('monthly', 'annual'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS claims_used_this_month INT NOT NULL DEFAULT 0
+  CHECK (claims_used_this_month >= 0);
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS claims_month TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_plan TEXT
+  CHECK (pending_plan IS NULL OR pending_plan IN ('core', 'growth', 'enterprise'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_billing_period TEXT
+  CHECK (pending_billing_period IS NULL OR pending_billing_period IN ('monthly', 'annual'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_plan_month TEXT;
+-- 031_aba_features.sql — ABA-native features (Pass 20).
+--
+-- The four must-haves that make the software ABA-native, not generic
+-- billing (owner's US market-intelligence spec, 5 Dec 2026):
+--   (1) CPT Modifier Engine — 97151–97158 + HN/HO/U7, RBT/BCBA
+--       supervision validation (src/cpt.js).
+--   (2) Authorization unit tracker — 80%/90% usage alerts
+--       (src/auth-units.js).
+--   (3) "No Signed Note = No Bill" lock + therapist time-overlap
+--       blocker (scrubber rules in src/scrub.js).
+--   (4) One-Click AI Appeal PDF for denied claims
+--       (src/appeal-pdf.js).
+--
+-- NOTE on authorizations.total_units / units_used: they ALREADY exist
+-- (db/migrations/001_core.sql) — this file does NOT re-add them.
+-- The stored units_used is what the biller maintains by hand (and
+-- what the scrubber's auth-units check enforces); the 80%/90% alerts
+-- use a LIVE computed usage (sessions + claims linked to the auth),
+-- which is the honest number when the stored counter is stale.
+-- See ABA-FEATURES.md.
+--
+-- NOTE on the three extra session columns (therapist, provider_role,
+-- supervised_by): the task's list names only start/end time + note
+-- columns, but the overlap blocker needs a therapist identity and
+-- the role/supervision scrub needs the rendering role + the
+-- supervising BCBA — without them those two features cannot run.
+-- All three are nullable; legacy sessions (no times, no therapist,
+-- no role) are never blocked by the overlap check, only by the
+-- signed-note lock when a claim is built from them.
+
+-- CPT reference (the single source of truth; src/cpt.js mirrors it
+-- as a static fallback so the reference endpoint never dies when
+-- the table is empty). Descriptions are the standard published CPT
+-- descriptors (short form); no code or rate is invented here.
+CREATE TABLE IF NOT EXISTS cpt_codes (
+  code TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('assessment', 'treatment', 'family-guidance')),
+  billable_by TEXT NOT NULL,
+  requires_supervision BOOLEAN NOT NULL DEFAULT FALSE,
+  supervision_note TEXT,
+  default_modifiers TEXT
+);
+INSERT INTO cpt_codes (code, description, category, billable_by, requires_supervision, supervision_note, default_modifiers)
+VALUES
+  ('97151', 'Behavior identification assessment, face-to-face with patient and/or guardian(s), each 15 minutes', 'assessment', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97152', 'Behavior identification-supporting assessment, each 15 minutes (add-on to 97151)', 'assessment', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97153', 'Adaptive behavior treatment by protocol, administered by technician, face-to-face with one patient, each 15 minutes', 'treatment', 'RBT/BCBA/BCaBA', TRUE, 'Rendered by an RBT under BCBA supervision — record the supervising BCBA on the session; supervision must meet the 5% BCBA supervision standard.', 'HN'),
+  ('97154', 'Group adaptive behavior treatment by protocol, administered by technician, face-to-face with two or more patients, each 15 minutes', 'treatment', 'RBT/BCBA/BCaBA', TRUE, 'Rendered by an RBT under BCBA supervision — record the supervising BCBA on the session; supervision must meet the 5% BCBA supervision standard.', 'HN'),
+  ('97155', 'Adaptive behavior treatment with protocol modification, administered by physician or other qualified health care professional, face-to-face with one patient, each 15 minutes', 'treatment', 'BCBA', FALSE, NULL, 'HO'),
+  ('97156', 'Family adaptive behavior treatment guidance, administered by physician or other qualified health care professional, face-to-face with guardian(s)/caregiver(s), each 15 minutes', 'family-guidance', 'RBT/BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97157', 'Multiple-family group adaptive behavior treatment guidance, administered by physician or other qualified health care professional, face-to-face with multiple sets of guardians/caregivers, each 15 minutes', 'family-guidance', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97158', 'Group adaptive behavior treatment with protocol modification, administered by physician or other qualified health care professional, face-to-face with multiple patients, each 15 minutes', 'treatment', 'BCBA', FALSE, NULL, 'HO')
+ON CONFLICT (code) DO NOTHING;
+
+-- Modifier reference (standard meanings; nothing invented).
+CREATE TABLE IF NOT EXISTS cpt_modifiers (
+  code TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  applies_to TEXT NOT NULL
+);
+INSERT INTO cpt_modifiers (code, description, applies_to)
+VALUES
+  ('HN', 'Bachelor''s degree level — rendering provider holds a bachelor''s degree', 'RBT, BCaBA'),
+  ('HO', 'Master''s degree level — rendering provider holds a master''s degree', 'BCBA'),
+  ('U7', 'Medicaid', 'Medicaid payers')
+ON CONFLICT (code) DO NOTHING;
+
+-- Sessions: start/end times (the overlap blocker needs them),
+-- therapist identity (the overlap blocker needs it), rendering
+-- role + supervising BCBA (the CPT role/supervision scrub needs
+-- them), and the session note + signature (the "No Signed Note =
+-- No Bill" lock needs them). All nullable — existing sessions have
+-- none of these and must NOT break.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS start_time TIME;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS end_time TIME;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS therapist TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS provider_role TEXT
+  CHECK (provider_role IS NULL OR provider_role IN ('RBT', 'BCaBA', 'BCBA'));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS supervised_by TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_text TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_signed_by TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_signed_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_sessions_therapist_date ON sessions (clinic_id, therapist, session_date);
+-- 032_antifraud.sql — Anti-Fraud, Security, Legal Shield + Growth Engine (Pass 21).
+--
+-- The owner's rules (5 Dec 2026): only real US ABA clinics get access.
+-- NPI verification is MANDATORY (NPPES registry). Live Stedi stays locked
+-- until NPI verified + paid + BAA signed. The clinic is solely legally
+-- responsible for the accuracy of its medical claims; consumed claim
+-- credits are non-refundable. Referral credit is $50 (the owner's
+-- default), NOT the old $250 idea (never built, superseded).
+--
+-- NOTES on names (read before renaming anything):
+--   * `clinic_referrals`, NOT `referrals`: a `referrals` table already
+--     exists (001_core.sql) and it is the PATIENT-referral table
+--     (referral_initials, source, notes, status new/contacted/
+--     converted/closed). A second table named `referrals` would fail
+--     (or silently no-op and leave the wrong shape). The clinic-to-
+--     clinic referral system lives in `clinic_referrals` with the
+--     exact columns the spec names.
+--   * `clinics.baa_signed` already exists (001_core.sql) — the ADD
+--     COLUMN below is a guarded no-op. `baa_signed_at` is new.
+--   * `audit_log.ip_address` does NOT exist in this branch (migration
+--     026 lives on the pass17-complete branch only) — it is added
+--     here, and src/audit.js records it (login IP first).
+--   * The audit-log immutability TRIGGER is NOT in this file: pg-mem
+--     cannot run plpgsql / CREATE TRIGGER, and the migration runner
+--     (src/migrate.js) + the migration smoke test
+--     (test/migrations.test.js) already expect it as its own
+--     in a separate file that the test runner skips — see
+--     033_audit_log_immutable.sql.
+--     That file applies on real Postgres (Supabase) and is skipped
+--     in the pg-mem test env, where the DDL is asserted by reading
+--     the file instead.
+
+-- BAA digital signatures (one row per signing; the latest signed row
+-- is the clinic's BAA of record). pdf_url is the download URL
+-- (/api/clinics/:id/baa.pdf) — the PDF is regenerated from the stored
+-- row, so there is no file to lose. terms_version 'v1' is the text in
+-- BAA-TERMS.md (the single source of truth) + src/baa.js.
+CREATE TABLE IF NOT EXISTS baa_signatures (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  signed_by_name TEXT NOT NULL,
+  signed_by_title TEXT,
+  signed_by_email TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ip_address TEXT,
+  pdf_url TEXT,
+  terms_version TEXT NOT NULL DEFAULT 'v1',
+  status TEXT NOT NULL DEFAULT 'signed' CHECK (status IN ('signed', 'revoked'))
+);
+CREATE INDEX IF NOT EXISTS idx_baa_signatures_clinic ON baa_signatures (clinic_id, signed_at DESC);
+
+-- Clinic-to-clinic referrals (named clinic_referrals — see the header
+-- note: `referrals` is already the patient-referral table).
+-- status: pending (referred clinic signed up, not paid yet) →
+-- subscribed (they paid) → credited ($50 wallet credit given).
+CREATE TABLE IF NOT EXISTS clinic_referrals (
+  id SERIAL PRIMARY KEY,
+  referrer_clinic_id INT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  referral_code TEXT NOT NULL,
+  referred_email TEXT NOT NULL,
+  referred_clinic_id INT REFERENCES clinics(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'subscribed', 'credited')),
+  credit_amount_cents INT NOT NULL DEFAULT 5000 CHECK (credit_amount_cents > 0),
+  credited_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_referrer ON clinic_referrals (referrer_clinic_id);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_referred ON clinic_referrals (referred_clinic_id);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_code ON clinic_referrals (referral_code);
+
+-- Billing agencies: one agency manages many clinics under one login.
+-- The agency's owner is a users row with role 'agency'.
+CREATE TABLE IF NOT EXISTS agencies (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agencies_owner ON agencies (owner_user_id);
+
+-- Clinics: NPI + verification, business email, agency link, BAA
+-- timestamp, the live-Stedi lock flag, and the clinic's own referral
+-- code (unique, generated lazily on first GET /referral).
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi_verified_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS business_email TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS agency_id INT REFERENCES agencies(id) ON DELETE SET NULL;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS baa_signed_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS live_stedi_unlocked BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS referral_code TEXT UNIQUE;
+
+-- Test Pass requests: the NPI + business email the clinic asked with,
+-- and the verification outcome (a free email is accepted but flagged
+-- manual_review for the Super Admin to check by hand).
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS npi TEXT;
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS business_email TEXT;
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS npi_verification_status TEXT NOT NULL DEFAULT 'pending'
+  CHECK (npi_verification_status IN ('pending', 'verified', 'failed', 'manual_review'));
+
+-- Audit log: the IP address of the actor (the login audit is the first
+-- writer; the BAA signing and the admin actions follow). See
+-- 033_audit_log_immutable.sql for the append-only trigger.
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS ip_address TEXT;
+
+-- The 'agency' role: a billing agency manages many clinics under one
+-- login. Widen the users role CHECK (migration 006's two-name DROP
+-- pattern: real Postgres calls it users_role_check, pg-mem calls it
+-- users_constraint_1) and the audit_log actor_role CHECK the same way,
+-- or every write an agency user makes would fail on the audit insert.
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_constraint_1;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'biller', 'viewer', 'clinic', 'agency'));
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_actor_role_check;
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_constraint_1;
+ALTER TABLE audit_log ADD CONSTRAINT audit_log_actor_role_check CHECK (actor_role IN ('owner', 'biller', 'viewer', 'clinic', 'agency'));
+
+-- The referral credit: a 'referral_credit' wallet transaction (the
+-- $50 credit to the referrer when a referred clinic pays). Same
+-- two-name DROP pattern as the role CHECKs above (the inline CHECK
+-- from 030 is wallet_transactions_type_check on real Postgres,
+-- wallet_transactions_constraint_1 in pg-mem).
+ALTER TABLE wallet_transactions DROP CONSTRAINT IF EXISTS wallet_transactions_type_check;
+ALTER TABLE wallet_transactions DROP CONSTRAINT IF EXISTS wallet_transactions_constraint_1;
+ALTER TABLE wallet_transactions ADD CONSTRAINT wallet_transactions_type_check
+  CHECK (type IN ('top_up', 'claim_deduction', 'auto_reload', 'auto_reload_failed', 'refund', 'adjustment', 'referral_credit'));
+-- 033_audit_log_immutable.sql — append-only audit log (Pass 21).
+--
+-- REAL-POSTGRES-ONLY: pg-mem cannot run plpgsql or CREATE TRIGGER, so
+-- this file is skipped in the test environment by the migration
+-- runner (src/migrate.js) and the migration smoke test
+-- (test/migrations.test.js) — both assert the DDL by reading this
+-- file instead (it must contain CREATE TRIGGER, audit_log and
+-- RAISE EXCEPTION). On real Postgres (Supabase) it applies normally.
+--
+-- The audit log is the HIPAA record of who did what: logins (with IP),
+-- patient record access, claim submissions, BAA signings, admin
+-- actions. It must be append-only — no UPDATE, no DELETE, ever. The
+-- app never issues either (src/audit.js only INSERTs), and this
+-- trigger is the database-level backstop: even a compromised or
+-- mistaken session cannot rewrite history.
+-- REAL-POSTGRES-ONLY
+
+CREATE OR REPLACE FUNCTION forbid_audit_log_change() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only — entries are never updated or deleted';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_log_no_update ON audit_log;
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION forbid_audit_log_change();
+
+DROP TRIGGER IF EXISTS audit_log_no_delete ON audit_log;
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION forbid_audit_log_change();
+-- 034_magic_npi_signup.sql — Magic NPI Auto-Fill Signup & Onboarding (Pass 22).
+--
+-- The capstone signup flow (owner spec, 5 Dec 2026): a clean 3-step
+-- progressive wizard. Step 1 — Instant Clinic Lookup: ONLY 4 fields
+-- (10-digit US NPI, Work Email, Phone, Preferred Evaluation Pass
+-- 1 Day / 3 Days). The NPI is verified live against the free public
+-- NPPES NPI Registry (src/npi.js — the Pass 21 verifier, reused, no
+-- second NPPES call anywhere) and the official clinic name, practice
+-- address, city/state and taxonomy are auto-filled. An invalid /
+-- inactive / not-found NPI blocks signup immediately — no session is
+-- ever created for it. A free personal email (gmail, yahoo, …) is
+-- accepted but tagged for "Pending Super Admin Verification".
+-- Step 2 — Email OTP (the platform's existing 6-digit email-code
+-- flow, purpose 'magic_signup', 10-minute expiry) + the pre-loaded
+-- ABA Demo Environment (5 sample patients, authorizations 97153 +
+-- 97155, 3 sample claims — all is_demo, cleared by the existing
+-- 1-click demo remove). Once the code verifies, the 24h or 72h
+-- Evaluation Pass activates IMMEDIATELY via the existing
+-- grantTestPass — no second pass mechanism. Step 3 — 1-Click "Go
+-- Live" Upgrade: the existing BAA signing + plan/card + wallet
+-- top-up, surfaced as one checklist (src/routes/go-live.js).
+--
+-- NOTES on names (read before renaming anything):
+--   * `signup_sessions` is the wizard's own table — it is NOT the
+--     test_pass_requests table (Pass 18, the Website 1 request form)
+--     and NOT the email_codes table (Pass 8, the OTP store). A
+--     session tracks ONE wizard run from lookup to live.
+--   * Abandonment is COMPUTED, never stored: status step1/otp_pending
+--     with last_step_at more than 1 hour old. No flag column.
+--   * The status CHECK carries 'frozen' as well as the spec's six
+--     values: the Super Admin's Freeze/Ban action parks a session
+--     here (the clinic itself is flipped to access_status 'locked').
+--   * `clinics.is_frozen` is new: freezing must block even a PAID
+--     clinic, and subscription_status 'active' would otherwise sail
+--     straight through requireActiveSubscription. The middleware
+--     checks is_frozen FIRST (reads 200, writes 402). Re-granting a
+--     Test Pass or activating paid clears it (src/test-pass.js) —
+--     that is the owner's unfreeze path.
+
+CREATE TABLE IF NOT EXISTS signup_sessions (
+  id SERIAL PRIMARY KEY,
+  npi TEXT NOT NULL,
+  clinic_name TEXT,
+  practice_address TEXT,
+  city TEXT,
+  state TEXT,
+  taxonomy TEXT,
+  work_email TEXT NOT NULL,
+  email_type TEXT NOT NULL DEFAULT 'work' CHECK (email_type IN ('work', 'free')),
+  phone TEXT,
+  preferred_duration_hours INT NOT NULL CHECK (preferred_duration_hours IN (24, 72)),
+  otp_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  otp_code_hash TEXT,
+  otp_expires_at TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'step1'
+    CHECK (status IN ('step1', 'otp_pending', 'verified', 'active', 'abandoned', 'live', 'frozen')),
+  clinic_id INT REFERENCES clinics (id),
+  last_step_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_status_last_step
+  ON signup_sessions (status, last_step_at);
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_work_email
+  ON signup_sessions (work_email);
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_clinic
+  ON signup_sessions (clinic_id);
+
+-- The Super Admin's Freeze/Ban: a frozen clinic stays frozen even
+-- when its subscription is paid (subscription_status 'active' alone
+-- would pass the gate). See src/middleware.js — is_frozen is checked
+-- first: reads stay open (200), writes are refused (402).
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- The wizard OTP reuses the platform's existing email-code flow with a
+-- new purpose ('magic_signup', 10-minute TTL — see src/email-codes.js).
+-- Migration 015 created email_codes with a purpose CHECK that only
+-- allows 'signup_verify' + 'password_reset', so the wizard code could
+-- never be stored (the insert fails the CHECK and the send is
+-- best-effort — the lookup would answer 201 but no code would ever
+-- arrive). Widen the CHECK here. The constraint is unnamed in 015, so
+-- real Postgres auto-named it email_codes_purpose_check while pg-mem
+-- calls it email_codes_constraint_1 — drop both names (IF EXISTS) and
+-- re-add one explicit constraint. Migration 034 has not run on live
+-- yet, so this rides with it.
+ALTER TABLE email_codes DROP CONSTRAINT IF EXISTS email_codes_purpose_check;
+ALTER TABLE email_codes DROP CONSTRAINT IF EXISTS email_codes_constraint_1;
+ALTER TABLE email_codes ADD CONSTRAINT email_codes_purpose_check
+  CHECK (purpose IN ('signup_verify', 'password_reset', 'magic_signup'));

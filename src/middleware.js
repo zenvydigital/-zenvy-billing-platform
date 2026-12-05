@@ -20,6 +20,7 @@ const { query } = require('./db');
 const { ApiError, isoDate } = require('./util');
 const { parseCookies, verifyToken, COOKIE_NAME } = require('./auth');
 const { checkTokenVersion } = require('./security');
+const { TEST_PASS_EXPIRED_MESSAGE, isTestPassExpired } = require('./test-pass');
 
 /** Attach req.user from the session cookie; 401 when missing/invalid.
  *
@@ -103,6 +104,10 @@ function requireClinicOwner(req, res, next) {
 /**
  * Load :clinicId and check the caller may touch it. Zenvy owners
  * (clinic_id NULL) may access any clinic; clinic users only their own.
+ * Pass 21 — an agency user (role 'agency', clinic_id NULL) may access
+ * ONLY the clinics of the agencies they own (clinics.agency_id in an
+ * agency whose owner_user_id is them). Anything else is a 403 — the
+ * multi-tenant rule holds for agencies too.
  */
 async function loadClinic(req, res, next) {
   // Pass 13.4 — idempotent per request (see requireAuth above): an
@@ -117,6 +122,15 @@ async function loadClinic(req, res, next) {
     if (req.user.clinic_id !== null && req.user.clinic_id !== clinic.id) {
       throw new ApiError(403, 'You can only access your own clinic’s data.');
     }
+    if (req.user.role === 'agency' && req.user.clinic_id === null) {
+      const agency = (await query(
+        `SELECT 1 FROM agencies WHERE id = $1 AND owner_user_id = $2`,
+        [clinic.agency_id, req.user.id]
+      )).rows[0];
+      if (!agency) {
+        throw new ApiError(403, 'That clinic is not in your agency — you can only access your own agency’s clinics.');
+      }
+    }
     req.clinic = clinic;
     next();
   } catch (err) {
@@ -126,15 +140,24 @@ async function loadClinic(req, res, next) {
 
 /**
  * Subscription gate (Pass 11 — the free trial ended 2026-12-02, so new
- * signups pay first). Run AFTER loadClinic on the billing-data routes
- * (patients, claims, ERA, analytics, credentialing, …). A clinic may
- * use those routes only while its subscription is live:
+ * signups pay first; Pass 18 — the 1-to-3-day Test Pass replaces it as
+ * the ONLY trial-like access). Run AFTER loadClinic on the billing-data
+ * routes (patients, claims, ERA, analytics, credentialing, …). A clinic
+ * may use those routes only while its access is live:
  *   - 'active' — always allowed.
  *   - 'trial' — LEGACY only: clinics that started a trial before the
  *     trial ended keep full access until their trial_ends_at; once
  *     that date passes they fall under the same gate.
+ *   - a live Test Pass (access_status 'test_pass' with an expiry in
+ *     the future) — full access until the expiry, then auto-locked.
  *   - anything else ('none', 'paused', 'cancelled', expired trial) —
  *     402 with a plain message pointing at the Subscribe screen.
+ * Auto-lock (Pass 18): a clinic whose Test Pass has EXPIRED is locked
+ * for WRITES — POST/PATCH/DELETE get a 402 naming the expired Test
+ * Pass and the paid plan — but READS (GET) still pass, so the clinic
+ * can see its own data (what it would lose) while it decides to
+ * upgrade. A clinic that never had a pass ('none', no expiry) keeps
+ * the old behaviour: every method gets the generic 402.
  * The Zenvy platform owner (clinic_id NULL) is exempt — they manage
  * clinics, they do not use them. Sign-in, email verification, the
  * Subscribe screen and Settings basics are NOT gated (they live on
@@ -149,12 +172,35 @@ function subscriptionActive(clinic) {
     const ends = isoDate(clinic.trial_ends_at);
     return ends >= today;
   }
+  // Pass 18 — a live Test Pass (24h or 72h, expiry in the future).
+  // A 'test_pass' row with NO expiry has never actually been granted
+  // a pass (fresh public signup) — it is not live.
+  if (clinic.access_status === 'test_pass' && clinic.test_pass_expires_at) {
+    return new Date(clinic.test_pass_expires_at).getTime() > Date.now();
+  }
   return false;
 }
 
 function requireActiveSubscription(req, res, next) {
   if (req.user && req.user.clinic_id === null) return next();
+  // Pass 22 — a FROZEN clinic (Super Admin Freeze/Ban) keeps READ
+  // access (the clinic can see its own data) but every write is
+  // refused. The check runs FIRST: a frozen PAID clinic must be
+  // blocked too, and subscription_status 'active' alone would
+  // otherwise sail straight through subscriptionActive below.
+  if (req.clinic && req.clinic.is_frozen) {
+    if (req.method === 'GET') return next();
+    return next(new ApiError(402, 'This clinic is frozen — contact Zenvy to restore access.'));
+  }
   if (subscriptionActive(req.clinic)) return next();
+  // Pass 18 auto-lock: an expired Test Pass keeps READ access (the
+  // clinic can see its own data) but blocks every write with the
+  // Test Pass message. Never-had-access clinics ('none', no expiry)
+  // are not expired passes — they keep the generic 402 on all methods.
+  if (isTestPassExpired(req.clinic)) {
+    if (req.method === 'GET') return next();
+    return next(new ApiError(402, TEST_PASS_EXPIRED_MESSAGE));
+  }
   return next(new ApiError(
     402,
     'Your subscription is not active — subscribe for $500/month to use the platform.'

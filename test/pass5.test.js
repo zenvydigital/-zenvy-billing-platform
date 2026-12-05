@@ -121,7 +121,7 @@ async function main() {
   }
 
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'trial@brightsteps.com', password: 'password123' },
+    { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'trial@brightsteps.com', password: 'Zenvy!2026-Secure' },
     null, ip(1));
   check('public signup creates clinic (pay-first, no trial)', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
   check('new clinic has status none and NO trial end date', r.json.clinic.subscription_status === 'none' && r.json.clinic.trial_ends_at === null && r.json.trialEndsAt === undefined);
@@ -152,21 +152,22 @@ async function main() {
 
   // --- one signup per email ------------------------------------------
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Other Clinic', name: 'Second Try', email: 'trial@brightsteps.com', password: 'password123' },
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'trial@brightsteps.com', password: 'Zenvy!2026-Secure' },
     null, ip(2));
   check('duplicate email rejected with a clear message', r.status === 400 && /already exists/.test(r.json.error || ''));
 
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Other Clinic', name: 'Second Try', email: 'owner@zenvydigitals.online', password: 'password123' },
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'owner@zenvydigitals.online', password: 'Zenvy!2026-Secure' },
     null, ip(2));
   check('platform owner email cannot sign up again either', r.status === 400 && /already exists/.test(r.json.error || ''));
 
   // --- validation -----------------------------------------------------
-  r = await req('POST', '/api/public/start-signup', { clinicName: 'X', name: 'Y', email: 'not-an-email', password: 'password123' }, null, ip(3));
+  r = await req('POST', '/api/public/start-signup', { clinicName: 'X', name: 'Y', email: 'not-an-email', password: 'Zenvy!2026-Secure' }, null, ip(3));
   check('bad email rejected', r.status === 400 && /email/i.test(r.json.error || ''));
   r = await req('POST', '/api/public/start-signup', { clinicName: 'X', name: 'Y', email: 'ok@example.com', password: 'short' }, null, ip(3));
-  check('short password rejected', r.status === 400 && /8 characters/.test(r.json.error || ''));
-  r = await req('POST', '/api/public/start-signup', { name: 'Y', email: 'ok2@example.com', password: 'password123' }, null, ip(3));
+  check('short password rejected (Pass 21: the strong rule is 12 characters, not 8)',
+    r.status === 400 && /12 characters/.test(r.json.error || ''));
+  r = await req('POST', '/api/public/start-signup', { name: 'Y', email: 'ok2@example.com', password: 'Zenvy!2026-Secure' }, null, ip(3));
   check('missing clinic name rejected', r.status === 400 && /Clinic name/.test(r.json.error || ''));
 
   // --- a second clinic, owned by the platform owner -------------------
@@ -240,7 +241,7 @@ async function main() {
 
   // --- delete clinic (Pass 5 follow-up: Settings button surfaces DELETE /api/clinics/:id) ---
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Delete Me Clinic', name: 'Temp Owner', email: 'deleteme@example.com', password: 'password123' },
+    { clinicName: 'Delete Me Clinic', name: 'Temp Owner', email: 'deleteme@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(20));
   check('empty clinic created for the delete test', r.status === 201);
   const deleteClinicId = r.json.clinic.id;

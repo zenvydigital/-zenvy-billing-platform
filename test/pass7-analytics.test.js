@@ -115,10 +115,10 @@ async function main() {
   // Pass 8: signup no longer signs in — mark verified in the test DB
   // (the verify-code flow is covered by pass8-auth) and sign in.
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Trial Clinic', name: 'Trial Owner', email: 'trial@brightsteps.com', password: 'password123' });
+    { clinicName: 'Trial Clinic', name: 'Trial Owner', email: 'trial@brightsteps.com', password: 'Zenvy!2026-Secure' });
   check('paid signup creates a scoped user for the 403 check', r.status === 201);
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@brightsteps.com'");
-  r = await req('POST', '/api/auth/login', { email: 'trial@brightsteps.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@brightsteps.com', password: 'Zenvy!2026-Secure' });
   check('clinic user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
 

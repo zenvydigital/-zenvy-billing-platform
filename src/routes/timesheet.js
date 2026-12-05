@@ -254,10 +254,16 @@ router.post('/timesheet/convert', requireWrite, async (req, res, next) => {
         });
       }
       const notes = `Timesheet Converter: ${body.role}, ${locationLabel}, ${minutes} min, ${units} units, CPT ${cpt}, Modifier ${modifiers.join(', ')}, POS ${pos}`;
+      // Pass 20: the start/end times are stored as columns now (the
+      // note line keeps them too, for the old readers). The converter
+      // takes no therapist name, so converter sessions carry no
+      // therapist — the overlap blocker skips them (it is per
+      // therapist). The rendering role is stored too, so the claim
+      // scrubber can run the CPT role/supervision check on it.
       const ins = await query(
-        `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed', $8) RETURNING *`,
-        [req.clinic.id, patient.id, authorizationId, date, cpt, units, minutes, notes]
+        `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status, notes, start_time, end_time, provider_role)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed', $8, $9, $10, $11) RETURNING *`,
+        [req.clinic.id, patient.id, authorizationId, date, cpt, units, minutes, notes, body.start_time, body.end_time, body.role]
       );
       const session = cleanRow(ins.rows[0], [], ['session_date']);
       await audit(query, {

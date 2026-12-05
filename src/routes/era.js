@@ -232,3 +232,8 @@ router.post('/era/:id/post', requireWrite, async (req, res, next) => {
 });
 
 module.exports = router;
+// Helpers reused by the Stedi clearinghouse routes (Pass 17): the ERA
+// import there goes through the SAME posting/matching path as the file
+// import, so a Stedi ERA is never a second, divergent code path.
+router.postEraLine = postEraLine;
+router.autoMatch = autoMatch;

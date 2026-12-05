@@ -262,8 +262,8 @@ async function main() {
 
   // --- 8. integrations: live refused ---------------------------------------
   r = await req('GET', '/api/integrations');
-  check('integrations page: 10 vendors, each with steps, all simulation',
-    r.status === 200 && r.json.integrations.length === 10
+  check('integrations page: 11 vendors, each with steps, all simulation',
+    r.status === 200 && r.json.integrations.length === 11
     && r.json.integrations.every((v) => Array.isArray(v.steps) && v.steps.length > 0 && v.mode === 'simulation')
     && r.json.simulation === true);
   r = await req('POST', '/api/integrations/availity/mode', { mode: 'live' });
