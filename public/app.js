@@ -1091,24 +1091,36 @@ async function renderPatients() {
   const { patients } = await get(`/api/clinics/${cid()}/patients`);
   return `
   <div class="card">
-    <h2>Patients <span class="pill">initials only — never full names, never date of birth</span></h2>
+    <h2>Patients <span class="pill">demographics stay in this clinic — never shared</span></h2>
     <p>Real patients need the clinic's BAA signed first. ${clinic().baa_signed ? '' : '<strong>This clinic has not signed the BAA yet — patient entry is blocked.</strong>'}</p>
+    <p class="muted">The payer requires each patient's full name, date of birth, gender and address to pay a claim — add them here and the 837P carries them to the payer. Lists still show initials only.</p>
     ${canWrite() ? `
     <form class="grid" data-form="add-patient">
       <label>Initials (e.g. A.B.)<input name="initials" required maxlength="10"></label>
       <label>Payer<input name="payer" placeholder="BCBS / Aetna / UHC"></label>
       <label>Member ID<input name="member_id"></label>
-      <span></span><span></span><span></span>
+      <label>First name<input name="first_name" placeholder="Needed for claims"></label>
+      <label>Last name<input name="last_name" placeholder="Needed for claims"></label>
+      <label>Date of birth<input name="date_of_birth" type="date"></label>
+      <label>Gender<select name="gender"><option value="">—</option><option value="M">Male</option><option value="F">Female</option><option value="U">Unknown</option></select></label>
+      <label>Street address<input name="address_line1" placeholder="Needed for claims"></label>
+      <label>City<input name="city"></label>
+      <label>State<input name="state" maxlength="2"></label>
+      <label>ZIP<input name="zip" inputmode="numeric"></label>
+      <span></span>
       <button class="btn" type="submit">Add patient</button>
     </form>` : '<p>Viewer accounts are read-only.</p>'}
-    <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Status</th><th></th></tr></thead>
+    <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Demographics</th><th>Status</th><th></th></tr></thead>
     <tbody>${patients.map((p) => `<tr>
       <td><strong>${esc(p.initials)}</strong>${p.is_demo ? ' <span class="pill">SAMPLE</span>' : ''}</td>
-      <td>${esc(p.payer)}</td><td>${esc(p.member_id)}</td><td>${pillFor(p.status)}</td>
+      <td>${esc(p.payer)}</td><td>${esc(p.member_id)}</td>
+      <td>${(p.first_name && p.last_name && p.date_of_birth && p.gender && p.address_line1 && p.city && p.state && p.zip) ? '<span class="pill">Complete</span>' : '<span class="pill">Missing — claims will be refused</span>'}</td>
+      <td>${pillFor(p.status)}</td>
       <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="edit-patient" data-id="${p.id}">Edit</button>
         <button class="btn ghost small" data-action="discharge-patient" data-id="${p.id}" ${p.status === 'discharged' ? 'disabled' : ''}>Discharge</button>
         <button class="btn danger small" data-action="delete-patient" data-id="${p.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="5">No patients yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No patients yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -2924,6 +2936,33 @@ document.addEventListener('click', async (e) => {
       $('#clinicPicker').classList.add('hidden');
       showLogin();
       return;
+    } else if (action === 'edit-patient') {
+      // Fill in (or fix) the demographics the payer requires for a
+      // claim — first + last name, date of birth, gender, address.
+      // One prompt per field; leave a field blank to keep its value.
+      const p = await get(`/api/clinics/${cid()}/patients/${id}`);
+      const cur = p.patient || {};
+      const ask = (label, curVal) => { const v = prompt(`${label} (blank keeps "${curVal || '—'}"):`, ''); return v === null ? undefined : (v.trim() === '' ? undefined : v.trim()); };
+      const patchBody = {};
+      const firstName = ask('First name', cur.first_name);
+      if (firstName !== undefined) patchBody.first_name = firstName;
+      const lastName = ask('Last name', cur.last_name);
+      if (lastName !== undefined) patchBody.last_name = lastName;
+      const dob = ask('Date of birth (YYYY-MM-DD)', cur.date_of_birth ? String(cur.date_of_birth).slice(0, 10) : '');
+      if (dob !== undefined) patchBody.date_of_birth = dob;
+      const gender = ask('Gender (M / F / U)', cur.gender);
+      if (gender !== undefined) patchBody.gender = gender.toUpperCase();
+      const street = ask('Street address', cur.address_line1);
+      if (street !== undefined) patchBody.address_line1 = street;
+      const city = ask('City', cur.city);
+      if (city !== undefined) patchBody.city = city;
+      const state = ask('State (2 letters)', cur.state);
+      if (state !== undefined) patchBody.state = state.toUpperCase();
+      const zip = ask('ZIP', cur.zip);
+      if (zip !== undefined) patchBody.zip = zip;
+      if (Object.keys(patchBody).length === 0) { toast('Nothing changed.'); return; }
+      await patch(`/api/clinics/${cid()}/patients/${id}`, patchBody);
+      toast('Patient updated.');
     } else if (action === 'delete-patient') {
       if (!confirm('Delete this patient? Their referrals are unlinked and closed.')) return;
       await del(`/api/clinics/${cid()}/patients/${id}`);

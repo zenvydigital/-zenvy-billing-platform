@@ -186,7 +186,11 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     });
     const placeholders = ids.map((_, i) => `$${i + 2}`).join(',');
     const { rows: claimRows } = await query(
-      `SELECT c.*, p.initials AS patient_initials, p.member_id, p.payer AS patient_payer
+      `SELECT c.*, p.initials AS patient_initials, p.member_id, p.payer AS patient_payer,
+              p.first_name AS patient_first_name, p.last_name AS patient_last_name,
+              p.date_of_birth AS patient_dob, p.gender AS patient_gender,
+              p.address_line1 AS patient_address_line1, p.city AS patient_city,
+              p.state AS patient_state, p.zip AS patient_zip
          FROM claims c JOIN patients p ON p.id = c.patient_id
         WHERE c.clinic_id = $1 AND c.id IN (${placeholders}) ORDER BY c.id`,
       [req.clinic.id, ...ids]

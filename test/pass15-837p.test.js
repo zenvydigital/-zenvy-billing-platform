@@ -67,12 +67,16 @@ async function main() {
     billed_amount: 240.00, notes: 'Modifier: HN, POS: 12',
     patient_initials: 'L.M.', member_id: 'M12345', payer: 'BCBS',
     authorization_id: 7, auth_number: 'AUTH-987',
+    patient_first_name: 'Liam', patient_last_name: 'Morgan', patient_dob: '2018-03-15', patient_gender: 'M',
+    patient_address_line1: '456 Oak St', patient_city: 'Fort Lauderdale', patient_state: 'FL', patient_zip: '33301',
   };
   const claimB = {
     id: 102, date_of_service: '2026-11-21', cpt_code: '97155', units: 2,
     billed_amount: 180.50, notes: null,
     patient_initials: 'A.K.', member_id: 'M67890', payer: 'Aetna',
     authorization_id: null, auth_number: null,
+    patient_first_name: 'Ava', patient_last_name: 'Khan', patient_dob: '2019-06-22', patient_gender: 'F',
+    patient_address_line1: '789 Pine Rd', patient_city: 'Fort Lauderdale', patient_state: 'FL', patient_zip: '33301',
   };
   const edi = build837P({ clinic: CLINIC, provider: PROVIDER, claims: [claimA, claimB] });
   const segs = segmentsOf(edi);
@@ -107,8 +111,10 @@ async function main() {
   check('2010AA carries the real NPI, PRV taxonomy and REF*EI tax ID',
     has('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890')
     && has('PRV*BI*PXC*103K00000X') && has('REF*EI*123456789'));
-  check('2010BA carries the real patient initials and member ID',
-    has('NM1*IL*1*L.M.*****MI*M12345') && has('NM1*IL*1*A.K.*****MI*M67890'));
+  check('2010BA carries the real patient name (last + first), DOB + gender, and address',
+    has('NM1*IL*1*MORGAN*LIAM****MI*M12345') && has('NM1*IL*1*KHAN*AVA****MI*M67890')
+    && has('DMG*D8*20180315*M') && has('DMG*D8*20190622*F')
+    && has('N3*456 OAK ST') && has('N3*789 PINE RD'));
   check('2010BB carries the real payer for each claim',
     has('NM1*PR*2*BCBS') && has('NM1*PR*2*AETNA'));
   check('2300 CLM carries the real billed amount and POS',
@@ -239,9 +245,13 @@ async function main() {
   const clinicB = r.json.clinic.id;
 
   const q = (text, params) => memPool.query(text, params);
-  const mkPatient = async (clinicId, initials, payer, memberId) => (await q(
-    'INSERT INTO patients (clinic_id, initials, payer, member_id) VALUES ($1, $2, $3, $4) RETURNING *',
-    [clinicId, initials, payer, memberId]
+  const mkPatient = async (clinicId, initials, payer, memberId, firstName = 'Liam', lastName = 'Morgan') => (await q(
+    `INSERT INTO patients (clinic_id, initials, payer, member_id,
+       first_name, last_name, date_of_birth, gender,
+       address_line1, city, state, zip)
+     VALUES ($1, $2, $3, $4, $5, $6, '2018-03-15', 'M',
+       '456 Oak St', 'Fort Lauderdale', 'FL', '33301') RETURNING *`,
+    [clinicId, initials, payer, memberId, firstName, lastName]
   )).rows[0];
   const mkAuth = async (clinicId, patientId, authNumber) => (await q(
     'INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer) VALUES ($1, $2, $3, $4) RETURNING *',
@@ -255,12 +265,12 @@ async function main() {
   )).rows[0];
 
   const pA = await mkPatient(clinicA, 'L.M.', 'BCBS', 'M12345');
-  const pA2 = await mkPatient(clinicA, 'A.K.', 'Aetna', 'M67890');
+  const pA2 = await mkPatient(clinicA, 'A.K.', 'Aetna', 'M67890', 'Ava', 'Khan');
   const authA = await mkAuth(clinicA, pA.id, 'AUTH-987');
   const ready1 = await mkClaim(clinicA, pA.id, authA.id, 'ready', '97153', 4, 240.00, '2026-11-20', 'Modifier: HN, POS: 12');
   const ready2 = await mkClaim(clinicA, pA2.id, null, 'ready', '97155', 2, 180.50, '2026-11-21', null);
   const draft = await mkClaim(clinicA, pA.id, null, 'draft', '97153', 1, 60.00, '2026-11-22', null);
-  const pB = await mkPatient(clinicB, 'J.D.', 'BCBS', 'M99999');
+  const pB = await mkPatient(clinicB, 'J.D.', 'BCBS', 'M99999', 'John', 'Doe');
   const otherClinicClaim = await mkClaim(clinicB, pB.id, null, 'ready', '97153', 1, 60.00, '2026-11-20', null);
 
   const provQs = 'npi=1234567890&taxId=123456789&taxonomy=103K00000X&diagnosis=F84.0';
@@ -276,8 +286,8 @@ async function main() {
   check('downloaded body is a valid 837P with both claims',
     dlSegs[0].startsWith('ISA*') && dlSegs.some((s) => s.startsWith(`CLM*${ready1.id}*240.00`))
     && dlSegs.some((s) => s.startsWith(`CLM*${ready2.id}*180.50`))
-    && dlSegs.some((s) => s.startsWith('NM1*IL*1*L.M.*****MI*M12345'))
-    && dlSegs.some((s) => s.startsWith('NM1*IL*1*A.K.*****MI*M67890'))
+    && dlSegs.some((s) => s.startsWith('NM1*IL*1*MORGAN*LIAM****MI*M12345'))
+    && dlSegs.some((s) => s.startsWith('NM1*IL*1*KHAN*AVA****MI*M67890'))
     && dlSegs.some((s) => s.startsWith('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890'))
     && dlSegs.some((s) => s.startsWith('REF*EI*123456789'))
     && dlSegs.some((s) => s.startsWith('REF*G1*AUTH-987'))

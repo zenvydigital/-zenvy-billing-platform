@@ -422,6 +422,8 @@ async function main() {
   const claims = [{
     id: 1, date_of_service: '2026-11-15', cpt_code: '97153', units: 4, billed_amount: 240,
     patient_initials: 'L.M.', member_id: 'M12345', payer: 'Cigna', payerId: '62308',
+    patient_first_name: 'Liam', patient_last_name: 'Morgan', patient_dob: '2018-03-15', patient_gender: 'M',
+    patient_address_line1: '456 Oak St', patient_city: 'Fort Lauderdale', patient_state: 'FL', patient_zip: '33301',
   }];
   const def = build837P({ clinic, provider: PROVIDER, claims: claims.map(({ payerId, ...c }) => c) });
   check('edi837p default (download) path is UNCHANGED: OFFICEALLY envelope, P usage, Office Ally 1000B, name-derived 2010BB',
@@ -472,6 +474,25 @@ async function main() {
     stediFile.includes('SV1*HC:97153*240.00*UN*4***1'));
   check('edi837p refuses to build without a billing address (plain message names Settings)',
     (() => { try { build837P({ clinic: { name: 'No Address Clinic' }, provider: PROVIDER, claims }); return false; } catch (e) { return /billing address/.test(e.message); } })());
+  // Pass 17 fix (5 Dec): subscriber demographics. The patient IS the
+  // subscriber (SBR02 = 18), so Loop 2010BA needs last + first name
+  // (NM1*IL), DOB + gender (DMG) and address (N3 + N4) — initials
+  // alone make Stedi reject the file. NM1 star counts: a PERSON
+  // (NM1*IL) has two name fields so FOUR stars before the ID
+  // qualifier; an ORGANIZATION (NM1*41/40/85/PR) has one name field
+  // so FIVE stars. Getting either wrong violates P0809.
+  check('edi837p Loop 2010BA carries subscriber name + DOB + gender + address',
+    stediFile.includes('NM1*IL*1*MORGAN*LIAM****MI*M12345')
+    && stediFile.includes('DMG*D8*20180315*M')
+    && stediFile.includes('N3*456 OAK ST')
+    && stediFile.includes('N4*FORT LAUDERDALE*FL*33301'));
+  check('edi837p NM1*IL (person) uses four stars before the ID qualifier (NM108 = MI)',
+    stediFile.includes('NM1*IL*1*MORGAN*LIAM****MI*M12345'));
+  check('edi837p organization NM1 segments use five stars before the ID qualifier',
+    stediFile.includes('NM1*41*2*SUNRISE ABA THERAPY*****46*ZENVY')
+    && stediFile.includes('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890'));
+  check('edi837p refuses to build without patient demographics (plain message names the patient + missing fields)',
+    (() => { try { build837P({ clinic, provider: PROVIDER, claims: [{ ...claims[0], patient_first_name: undefined, patient_dob: undefined }] }); return false; } catch (e) { return /L\.M\./.test(e.message) && /first name/.test(e.message) && /date of birth/.test(e.message); } })());
 
   // ------------------------------------------------- route tests (pg-mem)
   const db = newDb({ autoCreateForeignKeyIndices: true });
@@ -529,7 +550,11 @@ async function main() {
   await q(`UPDATE clinics SET subscription_status = 'trial', trial_ends_at = '2027-12-31', baa_signed = true WHERE id = $1`, [clinicId]);
 
   const mkPatient = async (initials, payer, memberId) => (await q(
-    'INSERT INTO patients (clinic_id, initials, payer, member_id) VALUES ($1, $2, $3, $4) RETURNING *',
+    `INSERT INTO patients (clinic_id, initials, payer, member_id,
+       first_name, last_name, date_of_birth, gender,
+       address_line1, city, state, zip)
+     VALUES ($1, $2, $3, $4, 'Liam', 'Morgan', '2018-03-15', 'M',
+       '456 Oak St', 'Fort Lauderdale', 'FL', '33301') RETURNING *`,
     [clinicId, initials, payer, memberId]
   )).rows[0];
   const mkVerification = async (patientId, status) => (await q(

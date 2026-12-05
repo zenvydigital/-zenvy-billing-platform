@@ -204,6 +204,12 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
   // Loop 1000A — submitter (the clinic). Stedi requires at least one
   // PER (submitter contact) segment here — without it the file is
   // refused ("Segment PER has fewer than the minimum of 1 items").
+  // NM1 ID qualifier (NM108) + ID (NM109): for an ORGANIZATION (entity
+  // type 2) the name is a single field (NM103), so FIVE stars separate
+  // it from the qualifier; for a PERSON (entity type 1, NM1*IL) there
+  // are two name fields (last NM103 + first NM104), so FOUR stars.
+  // Getting this wrong puts the qualifier in NM107 ("not used") and
+  // the ID in NM108 ("must equal 46") and Stedi rejects the file.
   body.push(`NM1*41*2*${clinicName}*****46*ZENVY`);
   const contactPhone = String(clinic.phone || '').replace(/\D/g, '').slice(0, 15);
   body.push(contactPhone ? `PER*IC*${clinicName}*TE*${contactPhone}` : `PER*IC*${clinicName}`);
@@ -227,6 +233,31 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
     const payerId = x12(claim.payerId || '', 80) || payer.replace(/\s+/g, '') || 'UNKNOWN';
     const initials = x12(claim.patient_initials || '', 35) || 'UNKNOWN';
     const memberId = x12(claim.member_id || '', 30) || 'UNKNOWN';
+    // Subscriber demographics (Loop 2000B): the patient IS the
+    // subscriber (SBR02 = 18), so the payer requires first + last name
+    // (NM1*IL), date of birth + gender (DMG) and address (N3 + N4).
+    // Without them Stedi rejects the file ("date of birth and gender
+    // are both missing", "Missing First Name", "Missing subscriber
+    // address and/or demographics") — fail here with a plain message
+    // naming the patient and the missing fields, never send a file
+    // Stedi will reject.
+    const firstName = x12(claim.patient_first_name || '', 35);
+    const lastName = x12(claim.patient_last_name || '', 35);
+    const dob = formatDate(claim.patient_dob || claim.patient_date_of_birth || '');
+    const gender = String(claim.patient_gender || '').trim().toUpperCase();
+    const patStreet = x12(claim.patient_address_line1 || '', 55);
+    const patCity = x12(claim.patient_city || '', 30);
+    const patState = x12(claim.patient_state || '', 2);
+    const patZip = String(claim.patient_zip || '').replace(/\D/g, '').slice(0, 9);
+    const missingDemo = [];
+    if (!firstName) missingDemo.push('first name');
+    if (!lastName) missingDemo.push('last name');
+    if (!dob) missingDemo.push('date of birth');
+    if (!['M', 'F', 'U'].includes(gender)) missingDemo.push('gender');
+    if (!patStreet || !patCity || !patState || patZip.length < 5) missingDemo.push('address (street, city, state, ZIP)');
+    if (missingDemo.length > 0) {
+      throw new Error(`Patient ${initials} is missing ${missingDemo.join(', ')} — add them on the patient record before building or submitting an 837P. The payer requires the subscriber's name, date of birth, gender and address.`);
+    }
 
     // Loop 2000A — billing provider. PRV*BI (specialty) sits right
     // after HL, BEFORE Loop 2010AA (NM1*85, N3, N4, REF*EI) — putting
@@ -240,11 +271,19 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
     body.push(`N3*${street}`);
     body.push(`N4*${city}*${state}*${zip}`);
     body.push(`REF*EI*${prov.taxId}`);
-    // Loop 2000B — subscriber (the patient, initials only).
+    // Loop 2000B — subscriber (the patient). NM1*IL carries last +
+    // first name (entity type 1 = person — a first name is required).
+    // ORDER in Loop 2010BA: NM1, N3, N4, THEN DMG — DMG before N3
+    // makes Stedi read Loop 2010BB as missing ("Loop 2010BB has fewer
+    // than the minimum of 1 items"). Initials are NOT enough — the
+    // payer needs the real identity to adjudicate the claim.
     hl += 1;
     body.push(`HL*${hl}*${hl - 1}*22*0`);
     body.push(`SBR*P*18**${payer}*****CI`);
-    body.push(`NM1*IL*1*${initials}*****MI*${memberId}`);
+    body.push(`NM1*IL*1*${lastName}*${firstName}****MI*${memberId}`);
+    body.push(`N3*${patStreet}`);
+    body.push(`N4*${patCity}*${patState}*${patZip}`);
+    body.push(`DMG*D8*${dob}*${gender}`);
     body.push(`NM1*PR*2*${payer}*****PI*${payerId}`);
     // Loop 2300 — claim. NO DTP here: DTP*472 (service date) is only
     // valid in Loop 2400 — in Loop 2300 Stedi rejects it ("Element
