@@ -43,9 +43,28 @@ function connStatusLabel(status) {
 /** Per-vendor card: status, sync mapping, credentials, test, sync scope. */
 function connCard(c) {
   const owner = isClinicOwner();
-  const fieldInputs = c.credentialFields.map((f) => `
-      <label>${esc(f.label)}<input name="${esc(f.key)}" type="password" autocomplete="off"
-        placeholder="${c.hasCredentials ? 'Saved — enter a new value to replace it' : `Enter your ${esc(f.label)}`}" required></label>`).join('');
+  // Pass 17 (Stedi): choice fields render as a <select> (environment:
+  // sandbox / production). Every other field is a TEXT input, not a
+  // password input — a password-type field gets auto-filled by the
+  // browser's saved site login (the app password), which overwrites the
+  // pasted API key and makes every test fail "Unauthorized". A text
+  // input is never auto-filled with a password, and the pasted key is
+  // visible so the owner can verify the full key is there before saving.
+  // autocomplete="new-password" is the extra guard: without it the
+  // browser autofills the saved EMAIL into a text field instead (that
+  // happened on 5 Dec ~02:00 PKT — the email got saved as the credential
+  // and the user had to remove it). "new-password" tells the browser
+  // this is a fresh credential, not an existing login, so it must not
+  // autofill anything.
+  const fieldInputs = c.credentialFields.map((f) => {
+    if (f.type === 'select' && Array.isArray(f.options)) {
+      return `
+      <label>${esc(f.label)}<select name="${esc(f.key)}" required>${f.options.map((o) => `<option value="${esc(o)}">${o === 'sandbox' ? 'Sandbox — test only, no real claims' : o === 'production' ? 'Production — real payer routing' : esc(o)}</option>`).join('')}</select></label>`;
+    }
+    return `
+      <label>${esc(f.label)}<input name="${esc(f.key)}" type="text" autocomplete="new-password" spellcheck="false" autocapitalize="off"
+        placeholder="${c.hasCredentials ? 'Saved — enter a new value to replace it' : `Enter your ${esc(f.label)}`}" required></label>`;
+  }).join('');
   const scopeBoxes = [
     ['sync_sessions', 'Sessions'],
     ['sync_authorizations', 'Authorizations'],
@@ -53,11 +72,17 @@ function connCard(c) {
     ['sync_era', 'ERA / payments'],
   ].map(([key, label]) => `
       <label class="check"><input type="checkbox" name="${key}" ${c[key] ? 'checked' : ''} ${!owner || !c.hasCredentials ? 'disabled' : ''}> ${label}</label>`).join('');
+  // Pass 17 (Stedi): the environment is visible as a badge — a sandbox
+  // key must never be mistaken for a live one.
+  const envBadge = c.vendor === 'stedi' && c.environment
+    ? (c.sandbox ? ' <span class="pill warn">Sandbox — test only</span>' : ' <span class="pill ok">Live</span>')
+    : '';
   return `
   <div class="card">
-    <h2>${esc(c.label)} ${connPill(c.status)} <span class="muted">${connStatusLabel(c.status)}</span></h2>
+    <h2>${esc(c.label)} ${connPill(c.status)} <span class="muted">${connStatusLabel(c.status)}</span>${envBadge}</h2>
     <p><strong>${esc(c.kind)}</strong> — ${esc(c.what)}</p>
     <p>${esc(c.statusReason)}</p>
+    ${c.vendor === 'stedi' ? `<p class="muted">Stedi is the one live clearinghouse: “Test connection” really asks Stedi to check this key (a Payer Network search — no claim is submitted, no data is synced). The other vendors’ tests only check that the saved credentials are shaped right.</p>` : ''}
     ${c.lastTestAt ? `<p class="muted">Last test: ${esc(String(c.lastTestAt).slice(0, 19).replace('T', ' '))} — ${esc(c.lastTestResult || '')}${c.lastTestError ? ` — ${esc(c.lastTestError)}` : ''}</p>` : ''}
     <p><strong>Syncs in:</strong> ${c.syncIn.map((s) => esc(s)).join(' · ')}</p>
     <p><strong>Syncs out:</strong> ${c.syncOut.map((s) => esc(s)).join(' · ')}</p>
@@ -65,7 +90,7 @@ function connCard(c) {
     ${owner ? `
     <form class="grid" data-form="conn-credentials" data-vendor="${esc(c.vendor)}">
       ${fieldInputs}
-      <button class="btn" type="submit">${c.hasCredentials ? 'Replace credentials' : 'Save credentials'}</button>
+      <button class="btn" type="submit">Save credentials</button>
     </form>
     <div class="btnrow">
       <button class="btn" data-action="conn-test" data-id="${esc(c.vendor)}" ${!c.hasCredentials ? 'disabled' : ''}>Test connection</button>

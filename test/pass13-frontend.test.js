@@ -67,7 +67,7 @@ async function main() {
   const tabsBlock = appJs.match(/const TABS = \[([\s\S]*?)\];/);
   check('TABS list is present in app.js', !!tabsBlock);
   const tabKeys = [...tabsBlock[1].matchAll(/\['([a-z0-9-]+)',/g)].map((m) => m[1]);
-  check('TABS list has the expected 33 entries (32 + Pass 15 Timesheet Converter)', tabKeys.length === 33);
+  check('TABS list has the expected 34 entries (33 + Pass 18 Test Passes)', tabKeys.length === 34);
   const iconsBlock = appJs.match(/const ICONS = \{([\s\S]*?)\n\};/);
   check('ICONS map is present in app.js', !!iconsBlock);
   const iconKeys = [...iconsBlock[1].matchAll(/^\s{2}([a-z0-9-]+|'[a-z0-9-]+'):/gm)].map((m) => m[1].replace(/'/g, ''));
