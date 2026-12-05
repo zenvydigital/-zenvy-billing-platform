@@ -15,7 +15,7 @@
  *   - the branding PATCH rejects 'purple' / 'zenvy' / 'custom' /
  *     'neon' (400) and accepts 'light' / 'dark' (200), and GET shows
  *     the saved mode with the matching resolved theme.
- *   - ALL 34 tabs render without errors in light AND in dark (every
+ *   - ALL 36 tabs render without errors in light AND in dark (every
  *     render function actually executed against real data shapes, in
  *     both modes; the paint stays on the picked mode after each
  *     render — no render silently flips the theme).
@@ -250,7 +250,7 @@ async function main() {
     const clinicObj = { id: clinic.id, name: clinic.name, city: clinic.city, state: clinic.state, baa_signed: true, subscription_status: 'active', is_demo: false };
     const tabsBlock = appJs.match(/const TABS = \[([\s\S]*?)\];/);
     const tabKeys = [...tabsBlock[1].matchAll(/\['([a-z0-9-]+)',/g)].map((m) => m[1]);
-    check('TABS list has 34 entries (33 + Pass 18 Test Passes)', tabKeys.length === 34);
+    check('TABS list has 36 entries (35 + Pass 24 Vault)', tabKeys.length === 36);
 
     // --- every tab renders in BOTH modes -------------------------------
     for (const mode of ['light', 'dark']) {
@@ -262,7 +262,7 @@ async function main() {
       currentCookie = clinicCookie;
       T.state.user = clinicUserObj; T.state.clinicId = clinicId; T.state.clinics = [clinicObj];
       for (const key of tabKeys) {
-        if (key === 'costs' || key === 'test-passes') continue; // platform-only; rendered below with the owner session
+        if (key === 'costs' || key === 'test-passes' || key === 'ai-support') continue; // platform-only; rendered below with the owner session
         T.state.tab = key; T.state.cache = {};
         let html;
         try {
@@ -276,7 +276,7 @@ async function main() {
       }
       currentCookie = ownerCookie;
       T.state.user = ownerUserObj; T.state.clinicId = null; T.state.clinics = [];
-      for (const key of ['costs', 'automation', 'test-passes']) {
+      for (const key of ['costs', 'automation', 'test-passes', 'ai-support']) {
         T.state.tab = key; T.state.cache = {};
         let html;
         try {

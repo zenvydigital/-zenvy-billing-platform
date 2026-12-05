@@ -15,9 +15,15 @@
  *     shows only clinic B's numbers; unauthenticated gets 401.
  *   - brief/watch use only the requesting clinic's rows (real
  *     denial/AR/auth numbers; money at stake never double-counts).
- *   - Q&A never invents numbers: an unanswerable question gets a
- *     plain "I can't answer that" / "I don't have that" answer, and
- *     an empty clinic gets the no-data answer.
+ *   - Q&A never invents numbers: an unanswerable question gets the
+ *     exact Pass 23 fallback phrase ("I don't have the exact answer
+ *     to that—let me connect you with our live support specialist."),
+ *     and an empty clinic gets the same phrase for an off-topic
+ *     question (the old "I can't answer that from your clinic" /
+ *     "I don't have that" wording was retired by Pass 23 — the
+ *     groundedAnswer FUNCTION still returns it, and
+ *     pass13-2-agent.test.js still pins it there; only the HTTP chat
+ *     path maps a no-match to the fallback phrase).
  *   - chat works with the LLM mocked (mode 'ai', canned answer, the
  *     prompt carries the clinic's real facts) AND with no key set
  *     (mode 'grounded', honest not-connected note).
@@ -58,6 +64,7 @@ delete process.env.GEMINI_API_KEY;
 
 const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
+const { FALLBACK_PHRASE } = require('../src/support-chat');
 const { newDb } = require('pg-mem');
 
 const realFetch = global.fetch;
@@ -362,11 +369,16 @@ async function main() {
   check('chat AR answer quotes the real $550.00 and the oldest claim',
     /550\.00/.test(r.json.answer) && r.json.answer.includes(`#${claim1.id}`));
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: 'What will our revenue be next year?' }, ownerCookie);
-  check('chat never invents numbers — unanswerable question gets a plain refusal',
-    r.status === 200 && /can.t answer that from your clinic/i.test(r.json.answer) && !/\$\d/.test(r.json.answer));
+  // Pass 23: outside the clinic data AND outside the knowledge base,
+  // the assistant answers with the exact fallback phrase — never an
+  // invented number, never the old "can't answer that" wording.
+  check('chat never invents numbers — unanswerable question gets the exact fallback phrase',
+    r.status === 200 && r.json.answer === FALLBACK_PHRASE && !/\$\d/.test(r.json.answer));
   r = await req('POST', `/api/clinics/${clinicC}/agent/chat`, { message: 'What is the weather today?' }, ownerCookie);
-  check('chat for an empty clinic says plainly it has no data',
-    r.status === 200 && /don.t have that in your clinic/i.test(r.json.answer));
+  // Pass 23: the same rule on an empty clinic — the weather is
+  // outside the knowledge base, so the exact fallback phrase.
+  check('chat for an empty clinic gives the exact fallback phrase for an off-topic question',
+    r.status === 200 && r.json.answer === FALLBACK_PHRASE);
   r = await req('POST', `/api/clinics/${clinicA}/agent/chat`, { message: '   ' }, ownerCookie);
   check('chat with an empty message is 400', r.status === 400);
 

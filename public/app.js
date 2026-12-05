@@ -2,7 +2,7 @@
 /* Zenvy Billing Platform — client app. Talks to the JSON API (cookie session). */
 
 const $ = (s) => document.querySelector(s);
-const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {} };
+const state = { user: null, clinics: [], clinicId: null, tab: 'dashboard', cache: {}, magicSignup: null };
 
 const TABS = [
   ['dashboard', 'Dashboard'], ['agent', 'Zenvy Agent'], ['patients', 'Patients'], ['referrals', 'Referrals'],
@@ -12,11 +12,11 @@ const TABS = [
   ['underpayments', 'Underpayments'], ['payer-rules', 'Payer Rules'], ['timely-filing', 'Timely Filing'],
   ['denials', 'Denials'],
   ['appeals', 'Appeals'], ['era', 'ERA / Payments'],
-  ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['ar-audit', 'AR Audit'], ['analytics', 'Analytics'],
+  ['vault', 'Compliance Vault'], ['era-auto', 'ERA Auto-Post'], ['ar', 'AR & Reports'], ['ar-audit', 'AR Audit'], ['analytics', 'Analytics'],
   ['copay', 'Copays'], ['locations', 'Locations'],
   ['import', 'Import / Export'], ['audit', 'Audit Log'], ['settings', 'Settings'],
   ['subscribe', 'Subscribe'], ['automation', 'Automation'], ['costs', 'Costs & Model'],
-  ['test-passes', 'Test Passes'],
+  ['test-passes', 'Test Passes'], ['ai-support', 'AI Support'],
   ['integrations', 'Integrations'], ['connections', 'My Connections'], ['portal', 'Clinic Portal'],
 ];
 
@@ -42,6 +42,7 @@ const ICONS = {
   denials: '<path d="M12 3l10 18H2z"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.5"/>',
   appeals: '<path d="M12 4v16M6 20h12"/><path d="M5 7h14"/><path d="M7 7l-2.5 6a3 3 0 005 0L7 7zM17 7l-2.5 6a3 3 0 005 0L17 7z"/>',
   era: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>',
+  vault: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13l2 2 4-4"/>',
   'era-auto': '<path d="M20 12a8 8 0 11-2.3-5.6"/><path d="M20 3v5h-5"/>',
   ar: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
   'ar-audit': '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/><path d="M8.5 11l1.8 1.8L14 9"/>',
@@ -55,6 +56,7 @@ const ICONS = {
   automation: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>',
   costs: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
   'test-passes': '<path d="M9 3h6"/><path d="M12 3v3"/><circle cx="12" cy="14" r="7"/><path d="M12 10v4l3 2"/>',
+  'ai-support': '<path d="M21 11.5a8.5 8.5 0 01-8.5 8.5c-1.5 0-3-.4-4.2-1.1L3 20l1.1-5.3A8.5 8.5 0 1121 11.5z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/>',
   integrations: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
   connections: '<path d="M10 14a5 5 0 007.1 0l2.4-2.4a5 5 0 00-7.1-7.1L11 5.9"/><path d="M14 10a5 5 0 00-7.1 0l-2.4 2.4a5 5 0 007.1 7.1L13 14.1"/>',
   portal: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/>',
@@ -64,7 +66,7 @@ function iconFor(key) {
   if (!inner) return '';
   return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
-const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform', 'test-passes': 'Platform' };
+const TAB_GROUPS = { dashboard: 'Workspace', import: 'Tools', subscribe: 'Platform', 'test-passes': 'Platform', 'ai-support': 'Platform' };
 
 /* ABA CPT codes (B1 fix, Pass 13.2): the Sessions, Claims, Fee
    Schedules and Payer Rules screens all build CPT dropdowns from
@@ -254,10 +256,11 @@ async function boot() {
       // { user: {...} } — accept either so a backend rollout never
       // signs a valid session out.
       state.user = me.user || me.me || null;
-      if (location.hash === '#subscribe' || location.hash === '#trial') history.replaceState(null, '', location.pathname);
+      if (location.hash === '#subscribe' || location.hash === '#trial' || location.hash === '#magic-signup') history.replaceState(null, '', location.pathname);
       return showApp();
     } catch { /* not signed in — fall through to the public views */ }
     if (location.hash === '#subscribe') return showSubscribe();
+    if (location.hash === '#magic-signup') return showMagicSignup();
     if (location.hash === '#trial') return showSubscribe('The free trial has ended — subscribe for $500/month to start.');
     const s = await get('/api/auth/status');
     if (!s.usersExist) return showSetup();
@@ -271,6 +274,7 @@ async function boot() {
 window.addEventListener('hashchange', () => {
   if (state.user) return; // signed in — the app owns the screen
   if (location.hash === '#subscribe') showSubscribe();
+  else if (location.hash === '#magic-signup') showMagicSignup();
   else if (location.hash === '#trial') showSubscribe('The free trial has ended — subscribe for $500/month to start.');
   else showLogin();
 });
@@ -369,6 +373,7 @@ function showSubscribe(notice) {
           <button class="btn" type="submit">Create my account</button>
         </form>
         <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a></p>
+        <p class="muted">Want a 1–3 day test pass first? <a href="#magic-signup">Start with your NPI — 15 seconds</a>, no card required.</p>
         <p class="muted">By subscribing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. See our <a href="/refund.html" target="_blank" rel="noopener">Refund Policy</a>.</p>
       </div>
     </div>`;
@@ -399,6 +404,125 @@ function showVerifyCode(email, opts) {
         </form>
         <p class="muted">Did not get a code? <a href="#" data-action="resend-code" data-email="${esc(email)}">Send a new code</a></p>
         <p class="muted">Wrong email? <a href="#subscribe">Start over</a> · Already verified? <a href="#" data-action="goto-login">Sign in</a></p>
+      </div>
+    </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, Step 1: Instant Clinic Lookup.
+ *  ONLY 4 fields (NPI, Work Email, Phone, Preferred Evaluation Pass
+ *  1 Day / 3 Days, 3 Days default). On submit the NPI is verified
+ *  live against the NPPES NPI Registry and the official clinic
+ *  details auto-fill below the form. An invalid NPI blocks signup
+ *  immediately — no account, no session. The hidden "website" field
+ *  is the Pass 21 honeypot (a bot that fills every field trips it). */
+function showMagicSignup(notice) {
+  hideBootSplash();
+  const m = state.magicSignup;
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">1-to-3 Day Test Pass</span>
+        <h2>Start with your NPI — 15 seconds.</h2>
+        <p>Enter your clinic's 10-digit US NPI and we look your clinic up in the official NPPES registry — name, address and specialty, filled in for you. No sales call, no waiting.</p>
+        <ul class="showcase-list">
+          <li><strong>1 day (24h) or 3 days (72h)</strong> — your choice, nothing more</li>
+          <li>Your demo clinic loads ready to use: 5 sample patients, 3 sample claims</li>
+          <li>Live Stedi stays locked until your NPI is verified, you pay, and you sign the BAA</li>
+          <li>Your data is kept when the pass ends — upgrade to $500/month to keep it</li>
+        </ul>
+        <p class="muted">Questions? billing@zenvydigitals.online</p>
+      </div>
+      <div class="card auth-form">
+        ${notice ? `<p class="err-text">${esc(notice)}</p>` : ''}
+        <h2>Find your clinic</h2>
+        <p>We verify your NPI against the official NPPES NPI Registry — only real US clinics get access.</p>
+        <form class="grid" data-form="magic-lookup">
+          <label>10-digit US NPI<input name="npi" inputmode="numeric" autocomplete="off" maxlength="10" pattern="[0-9]{10}" required placeholder="e.g. 1234567890"></label>
+          <label>Work email<input name="workEmail" type="email" required placeholder="you@yourclinic.com"></label>
+          <label>Phone<input name="phone" type="tel" required placeholder="(214) 555-0100"></label>
+          <label>Preferred Evaluation Pass
+            <span class="btnrow">
+              <label class="check"><input type="radio" name="preferredDurationHours" value="24"> 1 Day (24h)</label>
+              <label class="check"><input type="radio" name="preferredDurationHours" value="72" checked> 3 Days (72h)</label>
+            </span>
+          </label>
+          <span class="hp-field" aria-hidden="true"><label>Website<input name="website" type="text" tabindex="-1" autocomplete="off"></label></span>
+          <button class="btn" type="submit">Find my clinic</button>
+        </form>
+        ${m && m.clinic ? `<div id="magicClinicPanel">${magicClinicPanelHtml(m)}</div>` : ''}
+        <p class="muted">Already have an account? <a href="#" data-action="goto-login">Sign in</a> · Prefer to pay first? <a href="#subscribe">Subscribe — $500/month</a></p>
+        <p class="muted">By starting a test pass you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+      </div>
+    </div>`;
+}
+
+/** The auto-filled clinic panel (Step 1 result + Step 2 header). */
+function magicClinicPanelHtml(m) {
+  const c = m.clinic || {};
+  return `
+  <div class="card" style="margin-top:12px">
+    <h3>Your clinic — found in the NPPES registry</h3>
+    <p><strong>${esc(c.name || '—')}</strong>${c.taxonomy ? ` · ${esc(c.taxonomy)}` : ''}</p>
+    <p class="muted">${esc([c.address, c.city, c.state].filter(Boolean).join(', ') || 'Address not listed in the registry.')}</p>
+    ${m.needsSuperAdminVerification ? '<p><span class="pill warn">Pending Super Admin Verification</span> — a free personal email needs a manual check before live billing. Your test pass still starts now.</p>' : '<p><span class="pill ok">NPI verified</span></p>'}
+  </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, Step 2: the 6-digit OTP.
+ *  The code was emailed when Step 1 completed; it expires in 10
+ *  minutes. "Send a new code" issues a fresh one (max 5 per hour). */
+function showMagicOtp() {
+  hideBootSplash();
+  const m = state.magicSignup || {};
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Check your email</span>
+        <h2>Enter the 6-digit code.</h2>
+        <p>We sent a code to <strong>${esc(m.email || '')}</strong>. It expires in 10 minutes. Enter it below to activate your test pass.</p>
+        <p class="muted">No code yet? Check spam, then use "Send a new code" below. If email will not arrive at all, write to billing@zenvydigitals.online and the Zenvy team will help.</p>
+        ${magicClinicPanelHtml(m)}
+      </div>
+      <div class="card auth-form">
+        <h2>Verify your email</h2>
+        <form class="grid" data-form="magic-otp">
+          <input type="hidden" name="sessionId" value="${esc(String(m.sessionId || ''))}">
+          <label>6-digit code<input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456"></label>
+          <span class="hp-field" aria-hidden="true"><label>Website<input name="website" type="text" tabindex="-1" autocomplete="off"></label></span>
+          <button class="btn" type="submit">Activate my test pass</button>
+        </form>
+        <p class="muted">Did not get a code? <a href="#" data-action="magic-resend-otp">Send a new code</a></p>
+        <p class="muted">Wrong email? <a href="#magic-signup">Start over</a></p>
+      </div>
+    </div>`;
+}
+
+/** Pass 22 — Magic NPI signup, done: the pass is live, the demo
+ *  clinic is loaded. The next step is the account (the paid signup
+ *  reuses this clinic by email — no second clinic, no second pass). */
+function showMagicDone(r) {
+  hideBootSplash();
+  const d = r.demo || {};
+  const expires = r.passExpiresAt ? new Date(r.passExpiresAt) : null;
+  const expText = expires ? `${String(expires.getUTCMonth() + 1).padStart(2, '0')}/${String(expires.getUTCDate()).padStart(2, '0')}/${expires.getUTCFullYear()}` : '—';
+  $('#authView').innerHTML = `
+    <div class="auth-split">
+      <div class="card showcase">
+        <span class="pill ok">Test pass active</span>
+        <h2>Your ${r.durationHours === 24 ? '1-day' : '3-day'} test pass is live.</h2>
+        <p><strong>${esc((r.clinic && r.clinic.name) || '')}</strong> — active until <strong>${expText}</strong>. Your demo clinic is loaded and ready to explore.</p>
+        <ul class="showcase-list">
+          <li><strong>${d.patients || 0} sample patients</strong>, authorizations for CPT 97153 + 97155</li>
+          <li><strong>${d.claims || 0} sample claims</strong> — two clean, one draft to scrub and submit yourself</li>
+          <li>Demo data is clearly marked and removes in one click</li>
+          <li>Live Stedi stays locked until you go live (BAA + plan + wallet top-up)</li>
+        </ul>
+      </div>
+      <div class="card auth-form">
+        <h2>Create your account to sign in</h2>
+        <p>Your clinic and test pass are ready. Create your account with the same work email (<strong>${esc(state.magicSignup && state.magicSignup.email ? state.magicSignup.email : '')}</strong>) — we reuse this clinic, so nothing is created twice.</p>
+        <div class="btnrow"><a class="btn" href="#subscribe">Create my account</a></div>
+        <p class="muted">Your pass keeps counting down while you sign up — it ends ${expText}.</p>
       </div>
     </div>`;
 }
@@ -620,6 +744,11 @@ async function showApp() {
   await applyBranding();
   renderTabs();
   renderTab();
+  // Pass 24 — wire the Workspace shell once (hamburger, search, bell,
+  // launcher, dock, "+ New Claim") and paint the header pills from
+  // the real wallet / Stedi / alerts reads.
+  gwInitShell();
+  refreshGwHeader();
   // Pass 18 — Test Pass countdown ticker: once per minute, so the
   // banner's remaining time stays live without a page reload. Started
   // once per sign-in (showApp runs once); renderTab() also refreshes
@@ -790,6 +919,10 @@ function visibleTabs() {
     // requests, grants passes and activates paid access. Clinic users
     // never see it (their own pass state shows in the top banner).
     if (k === 'test-passes') return isZenvyOwner();
+    // AI Support is Super Admin only (Pass 23): the AI Knowledge &
+    // Chat Logs panel — the assistant's brain, the kill switch, past
+    // conversations and escalation tickets. Clinic users never see it.
+    if (k === 'ai-support') return isZenvyOwner();
     return true;
   });
 }
@@ -819,12 +952,17 @@ async function renderTab() {
   // dashboard. It reads the current clinic; with no clinic selected
   // (or a paid clinic) it clears itself.
   refreshTestPassBanner();
+  // Pass 24 — the Workspace header (status pill, wallet chip, bell
+  // count) refreshes the same way, from its 60s cache — never a fetch
+  // storm, never a fake value.
+  refreshGwHeader();
   const el = $('#tabContent');
   if (!state.clinicId) {
-    // Automation, Costs & Model and Test Passes are platform-level
-    // (Zenvy owner) and need no clinic selected. Settings still works
-    // so the first clinic can be created or the demo data loaded.
-    if (['automation', 'costs', 'test-passes'].includes(state.tab) && isZenvyOwner()) {
+    // Automation, Costs & Model, Test Passes and AI Support are
+    // platform-level (Zenvy owner) and need no clinic selected.
+    // Settings still works so the first clinic can be created or the
+    // demo data loaded.
+    if (['automation', 'costs', 'test-passes', 'ai-support'].includes(state.tab) && isZenvyOwner()) {
       el.innerHTML = skeletonHtml();
       try {
         const fn = TAB_RENDER[state.tab];
@@ -850,6 +988,15 @@ async function renderTab() {
     const html = await fn();
     if (seq !== renderSeq) return; // a newer tab click started — stale, do not write
     el.innerHTML = html;
+    // Pass 24 — "+ New Claim" opened the Claims tab: focus the
+    // existing claim-creation form so the biller can type at once.
+    if (state.gwFocusNewClaim && state.tab === 'claims') {
+      state.gwFocusNewClaim = false;
+      try {
+        const f = el.querySelector('form[data-form="add-claim"] select[name="patient_id"]');
+        if (f) { f.focus(); f.scrollIntoView({ block: 'center' }); }
+      } catch { /* vm harness has no real focus — the tab still opened */ }
+    }
     // Design 4 order (Pass 13.2): on the dashboard the header bar sits
     // at the very top and the honest Simulation banner directly below
     // it. The banner is a single shared element in the shell (above
@@ -912,7 +1059,19 @@ function cid() { return state.clinicId; }
 function testPassBannerHtml(c, nowMs) {
   if (!c) return null;
   const now = nowMs || Date.now();
-  if (c.subscription_status === 'active' || c.access_status === 'paid') return null;
+  // Pass 22 — a paid clinic whose live Stedi is unlocked sees the
+  // "Live" banner (the Go-Live checklist flipped it): real claim
+  // submissions are open. A paid clinic that is NOT unlocked yet gets
+  // no banner (as before) — the Subscribe tab carries the checklist.
+  if (c.subscription_status === 'active' || c.access_status === 'paid') {
+    if (c.live_stedi_unlocked) {
+      return {
+        html: `<span class="pill ok">Live</span><span><strong>Live — real claim submissions unlocked.</strong> Submit claims to Stedi for real.</span>`,
+        urgent: false,
+      };
+    }
+    return null;
+  }
   const expires = c.test_pass_expires_at ? new Date(c.test_pass_expires_at).getTime() : NaN;
   if (c.access_status === 'test_pass' && Number.isFinite(expires) && expires > now) {
     const totalMinutes = Math.max(0, Math.floor((expires - now) / 60000));
@@ -925,7 +1084,9 @@ function testPassBannerHtml(c, nowMs) {
         : `${h} Hour${h === 1 ? '' : 's'} ${m} Minute${m === 1 ? '' : 's'} Remaining`;
     const urgent = (expires - now) < 6 * 3600000;
     return {
-      html: `<span class="pill ${urgent ? 'bad' : 'ok'}">Test Pass</span><span>Test Access Active: <strong>${remaining}</strong> — upgrade to the $500/month plan before it runs out to keep using your data.</span>`,
+      // Pass 22 — the 1-click "Go Live" upgrade opens the 3-part
+      // checklist modal (BAA + plan/card + wallet top-up).
+      html: `<span class="pill ${urgent ? 'bad' : 'ok'}">Test Pass</span><span>Test Access Active: <strong>${remaining}</strong> — upgrade to the $500/month plan before it runs out to keep using your data.</span> <button class="btn small" type="button" data-action="go-live">Go Live &amp; Submit Real Claims</button>`,
       urgent,
     };
   }
@@ -953,6 +1114,591 @@ function refreshTestPassBanner() {
   el.innerHTML = out.html;
   el.classList.add('show');
   el.classList.toggle('urgent', !!out.urgent);
+}
+
+/* ==================================================================
+   PASS 24 — GOOGLE WORKSPACE SHELL (header / search / dock / vault)
+   Pure helpers first (tested in test/pass24-google-workspace-ui.js),
+   then the header refresh, search, bell, dock panels and the vault.
+   Every number comes from a real API read; where a record does not
+   exist the UI says so honestly — nothing is invented, and no new
+   backend endpoint is called (GET /wallet, /stedi/status, /alerts,
+   /reference/cpt, /baa, /era, /appeals, /subscription all exist).
+   The AI dock tool reuses the existing Zenvy Agent float panel
+   (Pass 23 read-only) — it builds no second agent.
+   ================================================================== */
+
+/** Pure: 15-minute units for a start/end time — the same conservative
+ *  rule as src/timesheet.js unitsForMinutes (1 unit = 15 minutes,
+ *  floor, minimum 1 unit when minutes > 0, leftover measured against
+ *  the floored blocks, never rounded up). Returns { error } on bad input. */
+function gwCalcUnits(start, end) {
+  const toMin = (v) => {
+    if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim())) return null;
+    const [h, m] = v.trim().split(':').map(Number);
+    return h * 60 + m;
+  };
+  const s = toMin(start);
+  const e = toMin(end);
+  if (s === null || e === null) return { error: 'Enter both times as HH:MM (24-hour).' };
+  if (e <= s) return { error: 'End time must be after start time.' };
+  const minutes = e - s;
+  const floored = Math.floor(minutes / 15);
+  return { minutes, units: Math.max(1, floored), leftoverMinutes: minutes - floored * 15 };
+}
+
+/** Pure: which Gmail-style claims category a claim belongs to.
+ *  Paid (ERA) covers both paid and partial (money posted via ERA). */
+const GW_CLAIM_CATEGORIES = [
+  ['all', 'All Claims'],
+  ['draft', 'Drafts & Scrubbing'],
+  ['ready', 'Ready for Stedi'],
+  ['submitted', 'Submitted'],
+  ['paid', 'Paid (ERA)'],
+  ['denied', 'Denied (Action Needed)'],
+];
+function gwClaimCategory(c) {
+  if (!c) return 'all';
+  if (c.status === 'paid' || c.status === 'partial') return 'paid';
+  if (c.status === 'draft') return 'draft';
+  if (c.status === 'ready') return 'ready';
+  if (c.status === 'submitted') return 'submitted';
+  if (c.status === 'denied') return 'denied';
+  return 'all';
+}
+/** Pure: live counters for the six category tabs, from the real list. */
+function gwClaimCounts(claims) {
+  const counts = { all: 0, draft: 0, ready: 0, submitted: 0, paid: 0, denied: 0 };
+  for (const c of (claims || [])) {
+    counts.all += 1;
+    const k = gwClaimCategory(c);
+    if (counts[k] !== undefined) counts[k] += 1;
+  }
+  return counts;
+}
+
+/** Pure: the header status pill for a clinic row (+ live Stedi status
+ *  when the clinic has no pass state to show). Returns null when
+ *  there is nothing honest to show. */
+function gwStatusPillForClinic(c, stedi, nowMs) {
+  const now = nowMs || Date.now();
+  if (c) {
+    if ((c.subscription_status === 'active' || c.access_status === 'paid') && c.live_stedi_unlocked) {
+      return { text: 'Live — Stedi unlocked', cls: 'ok' };
+    }
+    const expires = c.test_pass_expires_at ? new Date(c.test_pass_expires_at).getTime() : NaN;
+    if (c.access_status === 'test_pass' && Number.isFinite(expires) && expires > now) {
+      const totalMinutes = Math.max(0, Math.floor((expires - now) / 60000));
+      const h = Math.floor(totalMinutes / 60);
+      const m = totalMinutes % 60;
+      const remaining = h > 0 ? `${h}h ${m}m left` : `${m}m left`;
+      return { text: `Test Pass: ${remaining}`, cls: (expires - now) < 6 * 3600000 ? 'bad' : 'ok' };
+    }
+    if (Number.isFinite(expires) && ['expired', 'locked', 'test_pass'].includes(c.access_status)) {
+      return { text: 'Test Pass Expired', cls: 'bad' };
+    }
+  }
+  if (stedi && typeof stedi.connected === 'boolean') {
+    return stedi.connected
+      ? { text: `Stedi: Connected (${stedi.sandbox ? 'Sandbox' : 'Live'})`, cls: 'ok' }
+      : { text: 'Stedi: Not connected', cls: '' };
+  }
+  return null;
+}
+
+/** Header data (wallet + Stedi + alerts), cached 60s so a tab switch
+ *  never re-fetches it. Every value is painted from the last good
+ *  read; a failed read leaves the previous value, never a fake one. */
+function gwHeaderState() {
+  state.gwHeader = state.gwHeader || { fetchedAt: 0, wallet: null, stedi: null, alerts: null };
+  return state.gwHeader;
+}
+function gwPaintHeader() {
+  const h = gwHeaderState();
+  const pill = document.getElementById('gwStatusPill');
+  if (pill) {
+    const p = gwStatusPillForClinic(clinic(), h.stedi);
+    if (!p) { pill.hidden = true; pill.textContent = ''; pill.className = 'pill'; }
+    else { pill.hidden = false; pill.textContent = p.text; pill.className = `pill ${p.cls}`; }
+  }
+  const chip = document.getElementById('gwWalletChip');
+  if (chip) {
+    const w = h.wallet;
+    chip.textContent = (w && typeof w.balanceCents === 'number')
+      ? `Wallet: $${(w.balanceCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : 'Wallet: —';
+  }
+  const badge = document.getElementById('gwBellCount');
+  if (badge) {
+    const items = gwBellItems();
+    if (!items || items.length === 0) { badge.classList.add('hidden'); badge.textContent = '0'; }
+    else { badge.classList.remove('hidden'); badge.textContent = String(items.length); }
+  }
+}
+async function refreshGwHeader(force) {
+  gwPaintHeader();
+  const h = gwHeaderState();
+  if (!force && Date.now() - (h.fetchedAt || 0) < 60000) return;
+  try {
+    const [w, s, a] = await Promise.all([
+      get(`/api/clinics/${cid()}/wallet`).catch(() => null),
+      get(`/api/clinics/${cid()}/stedi/status`).catch(() => null),
+      get(`/api/clinics/${cid()}/alerts`).catch(() => null),
+    ]);
+    h.wallet = w && w.wallet ? w.wallet : null;
+    h.stedi = s && typeof s.connected === 'boolean' ? s : null;
+    h.alerts = a && a.alerts ? a.alerts : null;
+    h.fetchedAt = Date.now();
+  } catch { /* header keeps its last good values */ }
+  gwPaintHeader();
+}
+
+/** Bell feed — the SAME items as the dashboard "Needs attention"
+ *  feed (auth expiries + 80%/90% usage + appeal deadlines). No
+ *  invented notifications: an empty feed says so honestly. */
+function gwBellItems() {
+  const a = gwHeaderState().alerts;
+  if (!a) return null;
+  const items = [];
+  for (const x of (a.authExpiries || [])) {
+    items.push({ level: 'warn', text: `Authorization ${x.auth_number} (${x.patient_initials}) ends in ${x.days_left} days — ${x.units_remaining} units left.`, sub: 'Authorizations', tab: 'authorizations' });
+  }
+  for (const u of (a.authUsage || [])) {
+    items.push({ level: u.level === 'urgent' ? 'bad' : 'warn', text: u.message, sub: 'Authorization usage', tab: 'authorizations' });
+  }
+  for (const d of (a.appealDeadlines || [])) {
+    items.push({ level: 'warn', text: `Denial on claim #${d.claim_id} — appeal deadline in ${d.days_left} days.`, sub: 'Denials', tab: 'denials' });
+  }
+  return items;
+}
+async function gwToggleBell() {
+  const panel = document.getElementById('gwBellPanel');
+  if (!panel) return;
+  const open = panel.classList.contains('hidden');
+  gwClosePops();
+  if (!open) return;
+  await refreshGwHeader(true);
+  const items = gwBellItems();
+  panel.innerHTML = items === null
+    ? '<div class="gw-pop-empty">Alerts are unavailable right now — try the Dashboard instead.</div>'
+    : items.length === 0
+      ? '<div class="gw-pop-head">Needs attention</div><div class="gw-pop-empty">Nothing needs attention right now. Authorizations ending within 30 days, appeal deadlines within 14 days, and 80%/90% authorization usage appear here.</div>'
+      : `<div class="gw-pop-head">Needs attention (${items.length})</div>` + items.map((it) => `<button type="button" class="gw-alert ${it.level}" data-action="goto-tab" data-tab="${it.tab}"><span class="gw-alert-dot" aria-hidden="true"></span><span>${esc(it.text)}<small>${esc(it.sub)} — open ${esc(it.tab)}</small></span></button>`).join('');
+  panel.classList.remove('hidden');
+}
+function gwToggleLauncher() {
+  const panel = document.getElementById('gwLauncherPanel');
+  if (!panel) return;
+  const open = panel.classList.contains('hidden');
+  gwClosePops();
+  if (open) panel.classList.remove('hidden');
+}
+function gwClosePops() {
+  for (const id of ['gwBellPanel', 'gwLauncherPanel']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.add('hidden');
+  }
+}
+
+/* ---------- Global search (client-side index over already-real data) ---------- */
+/** Lazily built on first focus: patients + claims + the CPT reference.
+ *  The index is per clinic (rebuilt when the clinic changes — a tab
+ *  switch clears it, like the rest of the cache). */
+async function buildGwSearchIndex() {
+  if (state.gwSearchIndex) return state.gwSearchIndex;
+  if (state.gwSearchBuilding) return state.gwSearchBuilding;
+  state.gwSearchBuilding = (async () => {
+    const [p, c, ref] = await Promise.all([
+      get(`/api/clinics/${cid()}/patients`).catch(() => null),
+      get(`/api/clinics/${cid()}/claims`).catch(() => null),
+      get('/api/reference/cpt').catch(() => null),
+    ]);
+    state.gwSearchIndex = {
+      patients: (p && Array.isArray(p.patients)) ? p.patients : [],
+      claims: (c && Array.isArray(c.claims)) ? c.claims : [],
+      codes: (ref && Array.isArray(ref.codes)) ? ref.codes : [],
+      failed: !p && !c && !ref,
+    };
+    state.gwSearchBuilding = null;
+    return state.gwSearchIndex;
+  })();
+  return state.gwSearchBuilding;
+}
+function gwRunSearch(q) {
+  const box = document.getElementById('gwSearchResults');
+  if (!box) return;
+  const input = document.getElementById('gwSearch');
+  const query = String(q === undefined ? (input && typeof input.value === 'string' ? input.value : '') : q).trim().toLowerCase();
+  const filter = state.gwSearchFilter || 'all';
+  const idx = state.gwSearchIndex;
+  if (!idx) {
+    if (query || filter !== 'all') {
+      box.innerHTML = '<div class="gw-res-empty">Loading search…</div>';
+      box.classList.remove('hidden');
+      buildGwSearchIndex().then(() => gwRunSearch(query)).catch(() => {});
+    } else { box.classList.add('hidden'); box.innerHTML = ''; }
+    return;
+  }
+  if (idx.failed) {
+    box.innerHTML = '<div class="gw-res-empty">Search is unavailable right now — check your connection and try again.</div>';
+    box.classList.remove('hidden');
+    return;
+  }
+  const out = [];
+  const push = (r) => { if (out.length < 8) out.push(r); };
+  if (filter === 'all' || filter === 'patients') {
+    for (const p of idx.patients) {
+      const hay = `${p.initials || ''} ${p.payer || ''} ${p.id}`.toLowerCase();
+      if (!query || hay.includes(query)) push({ kind: 'patient', title: `Patient ${p.initials || `#${p.id}`}`, sub: [p.payer ? `Payer: ${p.payer}` : '', `Patient #${p.id}`].filter(Boolean).join(' · '), id: p.id });
+      if (out.length >= 8) break;
+    }
+  }
+  if ((filter === 'all' || filter === 'denied') && out.length < 8) {
+    for (const cl of idx.claims) {
+      if (filter === 'denied' && cl.status !== 'denied') continue;
+      const hay = `#${cl.id} ${cl.cpt_code || ''} ${cl.patient_initials || ''} ${cl.status || ''}`.toLowerCase();
+      if (!query || hay.includes(query)) push({ kind: 'claim', title: `Claim #${cl.id} — ${cl.cpt_code || ''}`, sub: `${cl.patient_initials || ''} · ${cl.date_of_service || ''} · ${cl.status || ''}`, id: cl.id, status: cl.status });
+      if (out.length >= 8) break;
+    }
+  }
+  if ((filter === 'all' || filter === 'cpt') && out.length < 8) {
+    for (const code of idx.codes) {
+      const hay = `${code.code || ''} ${code.description || ''} ${code.category || ''}`.toLowerCase();
+      if (!query || hay.includes(query)) push({ kind: 'cpt', title: `CPT ${code.code} — ${code.description || ''}`, sub: `${code.billable_by ? `Bills: ${code.billable_by}` : ''}${code.requires_supervision ? ' · BCBA supervision' : ''}`, id: code.code });
+      if (out.length >= 8) break;
+    }
+  }
+  state.gwSearchResults = out;
+  if (!out.length) {
+    box.innerHTML = `<div class="gw-res-empty">No matches for “${esc(query || filter)}” — try a patient’s initials, a claim number, or a CPT code.</div>`;
+  } else {
+    box.innerHTML = out.map((r, i) => `<button type="button" role="option" data-gw-res="${i}"><span>${esc(r.title)}</span><span class="gw-res-sub">${esc(r.sub)}</span></button>`).join('');
+  }
+  box.classList.remove('hidden');
+}
+function gwSearchPick(i) {
+  const r = (state.gwSearchResults || [])[i];
+  const box = document.getElementById('gwSearchResults');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  if (!r) return;
+  if (r.kind === 'patient') {
+    state.tab = 'patients'; state.cache = {}; renderTab();
+  } else if (r.kind === 'claim') {
+    state.claimsCategory = gwClaimCategory({ status: r.status });
+    state.tab = 'claims'; state.cache = {}; renderTab();
+  } else if (r.kind === 'cpt') {
+    gwOpenPanel('cpt', r.id);
+  }
+}
+
+/* ---------- Right-side quick-tool dock + slide-over panels ---------- */
+function gwOpenPanel(tool, arg) {
+  // The AI tool reuses the existing agent float panel — it must never
+  // build a second agent or a second chat path (Pass 23 guardrail).
+  if (tool === 'ai') { gwOpenAgentPanel(); return; }
+  const over = document.getElementById('gwSlideOver');
+  const title = document.getElementById('gwSlideTitle');
+  const body = document.getElementById('gwSlideBody');
+  if (!over || !title || !body) return;
+  const dockBtns = document.querySelectorAll ? document.querySelectorAll('#gwDock button') : [];
+  dockBtns.forEach((b) => b.classList.toggle('active', b.dataset && b.dataset.gwTool === tool));
+  if (tool === 'calculator') {
+    title.textContent = '15-Minute Unit Calculator';
+    body.innerHTML = gwCalculatorHtml();
+  } else if (tool === 'cpt') {
+    title.textContent = 'ABA CPT & Modifier Cheat Sheet';
+    body.innerHTML = '<p>Loading the CPT reference…</p>';
+    gwLoadCptSheet(arg);
+  } else if (tool === 'support') {
+    title.textContent = 'Human Support — Request a Callback';
+    body.innerHTML = gwSupportFormHtml();
+  } else {
+    return;
+  }
+  over.classList.remove('hidden');
+}
+function gwClosePanel() {
+  const over = document.getElementById('gwSlideOver');
+  if (over) over.classList.add('hidden');
+  const dockBtns = document.querySelectorAll ? document.querySelectorAll('#gwDock button') : [];
+  dockBtns.forEach((b) => b.classList.remove('active'));
+}
+function gwOpenAgentPanel() {
+  const panel = document.getElementById('agentFloat');
+  const fab = document.getElementById('agentFab');
+  if (!panel || !fab) return;
+  gwClosePanel();
+  // The float panel only opens on a real click (Pass 23: never
+  // auto-opens). If it is already open, leave it exactly as it is.
+  if (panel.classList.contains('hidden')) fab.click();
+}
+function gwCalculatorHtml() {
+  return `<p>Start and end time in — billable 15-minute units out. The same conservative rule as the Timesheet Converter: 1 unit = 15 minutes, and a partial block is never rounded up.</p>
+  <label>Start time<input id="gwCalcStart" type="time" value="09:00"></label>
+  <label>End time<input id="gwCalcEnd" type="time" value="10:00"></label>
+  <label>CPT code<select id="gwCalcCpt">${CPTS.map((c) => `<option ${c === '97153' ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+  <div class="btnrow"><button class="btn" type="button" data-action="gw-calc">Calculate units</button></div>
+  <div id="gwCalcResult"></div>
+  <p class="muted">This calculator only does the maths. To turn a real session into a claim, use the Timesheet Converter tab.</p>
+  <div class="btnrow"><button class="btn ghost small" type="button" data-action="goto-tab" data-tab="timesheet">Open Timesheet Converter</button></div>`;
+}
+async function gwLoadCptSheet(highlight) {
+  const body = document.getElementById('gwSlideBody');
+  try {
+    const r = await get('/api/reference/cpt');
+    const codes = Array.isArray(r.codes) ? r.codes : [];
+    const mods = Array.isArray(r.modifiers) ? r.modifiers : [];
+    if (!body) return;
+    if (!codes.length) {
+      body.innerHTML = '<p>The CPT reference is unavailable right now — try the Sessions tab instead.</p>';
+      return;
+    }
+    body.innerHTML = `<p>Live from the clinic's CPT reference — the same rules the scrubber enforces.${highlight ? ` Showing <strong>${esc(highlight)}</strong>.` : ''}</p>
+    <table><thead><tr><th>Code</th><th>What it is</th><th>Who can bill</th><th>Supervision</th></tr></thead><tbody>
+    ${codes.map((c) => `<tr ${highlight === c.code ? 'style="background:var(--primary-50)"' : ''}><td><strong>${esc(c.code)}</strong></td><td>${esc(c.description || '')}</td><td>${esc(c.billable_by || '')}</td><td>${c.requires_supervision ? `BCBA supervision${c.supervision_note ? ` — ${esc(c.supervision_note)}` : ''}` : '—'}</td></tr>`).join('')}</tbody></table>
+    ${mods.length ? `<h3 style="margin-top:16px">Modifiers</h3><table><thead><tr><th>Modifier</th><th>Meaning</th></tr></thead><tbody>${mods.map((m) => `<tr><td><strong>${esc(m.code)}</strong></td><td>${esc(m.description || '')}</td></tr>`).join('')}</tbody></table>` : ''}
+    <p class="muted">97155 and 97158 are BCBA-only; 97153/97154 need BCBA supervision (5% standard). RBT → HN, BCBA → HO, Medicaid → U7.</p>`;
+  } catch (err) {
+    if (body) body.innerHTML = `<p>Could not load the CPT reference — ${esc(err.message)}</p>`;
+  }
+}
+function gwSupportFormHtml() {
+  return `<p>Talk to a human — this opens a priority support ticket with the Zenvy team. A real person replies; the AI assistant never handles tickets.</p>
+  <p class="muted" style="background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:8px 10px">Never share patient names, Social Security numbers, or dates of birth here.</p>
+  <form data-form="gw-support">
+    <label>Your name<input name="name" required autocomplete="name"></label>
+    <label>Contact email<input name="email" type="email" required autocomplete="email"></label>
+    <label>What do you need?<textarea name="summary" rows="4" required placeholder="e.g. I need a callback about a denied claim — no patient details, please."></textarea></label>
+    <div class="btnrow"><button class="btn" type="submit">Send ticket</button></div>
+  </form>
+  <div id="gwSupportResult"></div>`;
+}
+
+/** Gmail-style "+ New Claim": opens the EXISTING claim-creation form
+ *  on the Claims tab — no new flow, no new endpoint. */
+function gwOpenNewClaim() {
+  state.gwFocusNewClaim = true;
+  state.tab = 'claims';
+  state.cache = {};
+  renderTab();
+}
+
+/* ---------- Compliance & ERA Vault (Drive-style folders) ---------- */
+/** One folder card: real items with 1-click actions, or an honest
+ *  empty state. `items` is null when its read failed. */
+function gwVaultFolderHtml(folder, items, emptyHtml) {
+  const count = items === null ? '?' : String(items.length);
+  return `<div class="vault-folder">
+    <div class="vault-folder-head">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <h3>${esc(folder.name)}</h3><span class="count">${count}</span>
+    </div>
+    <p>${esc(folder.blurb)}</p>
+    ${items === null
+      ? `<div class="vault-empty">Could not load this folder right now — try again in a moment.</div>`
+      : items.length === 0
+        ? `<div class="vault-empty">${emptyHtml}</div>`
+        : items.map((it) => `<div class="vault-item"><div class="vi-main">${it.main}<span class="vi-sub">${it.sub}</span></div>${it.action || ''}</div>`).join('')}
+  </div>`;
+}
+async function renderVault() {
+  const [baa, eraR, appealsR, subR] = await Promise.all([
+    get(`/api/clinics/${cid()}/baa`).catch(() => null),
+    get(`/api/clinics/${cid()}/era`).catch(() => null),
+    get(`/api/clinics/${cid()}/appeals`).catch(() => null),
+    get(`/api/clinics/${cid()}/subscription`).catch(() => null),
+  ]);
+  const baaItems = baa === null ? null
+    : (baa.signed && baa.signature
+      ? [{
+        main: `<strong>HIPAA BAA &amp; Terms — signed</strong>`,
+        sub: `Signed by ${esc(baa.signature.signedByName || '—')}${baa.signature.signedByTitle ? ` (${esc(baa.signature.signedByTitle)})` : ''} · ${baa.signature.signedAt ? String(baa.signature.signedAt).slice(0, 10) : ''} · Terms ${esc(baa.termsVersion || 'v1')}`,
+        action: baa.pdfUrl ? `<a class="btn small" href="${esc(baa.pdfUrl)}" target="_blank" rel="noopener">Download BAA PDF</a>` : '',
+      }]
+      : []);
+  const era = eraR && Array.isArray(eraR.era) ? eraR.era : null;
+  const eraItems = era === null ? null : era.slice(0, 10).map((e) => ({
+    main: `<strong>${esc(e.payer_claim_number || 'ERA line')}</strong> · ${esc(e.patient_initials || '')} · ${esc(e.date_of_service || '')}`,
+    sub: `${e.status ? `${esc(e.status)} · ` : ''}Paid ${money(e.paid_amount || 0)}`,
+    action: `<button class="btn ghost small" type="button" data-action="goto-tab" data-tab="era">View in ERA</button>`,
+  }));
+  const drafts = appealsR && Array.isArray(appealsR.drafts) ? appealsR.drafts : null;
+  const draftItems = drafts === null ? null : drafts.slice(0, 10).map((d) => ({
+    main: `<strong>Appeal draft #${d.id}</strong> · Claim #${d.claim_id} · ${esc(d.template || '')}`,
+    sub: `${esc(d.status || 'draft')} · ${d.created_at ? String(d.created_at).slice(0, 10) : ''}`,
+    action: `<a class="btn ghost small" href="/api/clinics/${cid()}/appeal-drafts/${d.id}/download">Download</a>`,
+  }));
+  const sub = subR || null;
+  // A payload with none of the real subscription fields (e.g. a bare
+  // {ok:true} from a test stub, or status 'none' for a clinic that
+  // never subscribed) is not a subscription — show the honest empty
+  // state, never a "$0.00" line.
+  const subHasData = !!(sub && (sub.planName || sub.priceMonthly || (sub.status && sub.status !== 'none')));
+  const subItems = sub === null ? null : !subHasData ? [] : [{
+    main: `<strong>${esc(sub.planName || 'Subscription')}</strong> — ${money(sub.priceMonthly || 0)}/month`,
+    sub: `${sub.status ? `Status: ${esc(sub.status)} · ` : ''}${sub.nextBillingDate ? `Next billing date: ${esc(sub.nextBillingDate)}` : 'No next billing date yet'}${sub.paymentMethodLast4 ? ` · Card ending ${esc(sub.paymentMethodLast4)}` : ' · No card on file'}`,
+    action: (sub.manageBilling && sub.manageBilling.configured) ? `<button class="btn small" type="button" data-action="manage-billing">Manage billing</button>` : '',
+  }];
+  const eraMore = era && era.length > 10 ? `<p class="muted">Showing 10 of ${era.length} ERA lines — see the ERA tab for the rest.</p>` : '';
+  const draftMore = drafts && drafts.length > 10 ? `<p class="muted">Showing 10 of ${drafts.length} appeal drafts — see the Appeals tab for the rest.</p>` : '';
+  return `
+  <div class="card">
+    <h2>Compliance &amp; ERA Vault</h2>
+    <p>Your clinic's signed agreements, ERA remittances, appeal letters and billing — in one place, like Drive folders. Every item here is a real record; where nothing exists yet, the folder says so instead of showing a made-up document.</p>
+    <div class="vault-grid">
+      ${gwVaultFolderHtml(
+        { name: 'Signed HIPAA BAA', blurb: 'The signed Business Associate Agreement for this clinic. Real patient data stays blocked until it is signed.' },
+        baaItems,
+        `No signed BAA yet — sign it from the Subscribe tab. <button class="btn ghost small" type="button" data-action="goto-tab" data-tab="subscribe">Go to Subscribe</button>`)}
+      ${gwVaultFolderHtml(
+        { name: 'Stedi ERA Remittances', blurb: 'Posted ERA payment lines. ERA lines are records, not files — open them in the ERA tab; there is no PDF to download.' },
+        eraItems,
+        `No ERA remittances posted yet — import an ERA file from the ERA tab. <button class="btn ghost small" type="button" data-action="goto-tab" data-tab="era">Go to ERA</button>`)}
+      ${gwVaultFolderHtml(
+        { name: 'Denial Appeal Letters', blurb: 'Appeal letters generated from denials. Each draft downloads as the real letter text.' },
+        draftItems,
+        `No appeal letters yet — a denied claim gets a 1-click appeal PDF from the Claims tab. <button class="btn ghost small" type="button" data-action="goto-tab" data-tab="claims">Go to Claims</button>`)}
+      ${gwVaultFolderHtml(
+        { name: 'Monthly Invoices', blurb: 'Your subscription and billing. Invoices themselves live in the billing portal — open Manage billing to see them. No invoice is shown here until one is reported.' },
+        subItems,
+        `No active subscription yet — invoices will appear here once billing starts. <button class="btn ghost small" type="button" data-action="goto-tab" data-tab="subscribe">Go to Subscribe</button>`)}
+    </div>
+    ${eraMore}${draftMore}
+  </div>`;
+}
+
+/** Wire the shell once per sign-in (showApp runs once): hamburger,
+ *  wallet chip, bell, launcher, "+ New Claim", dock, slide-over
+ *  close, search input + chips + results, outside-click + Escape. */
+let gwShellWired = false;
+function gwInitShell() {
+  if (gwShellWired) return;
+  gwShellWired = true;
+  const ham = document.getElementById('gwHamburger');
+  if (ham) ham.addEventListener('click', () => document.getElementById('appView').classList.toggle('gw-rail-hidden'));
+  const wallet = document.getElementById('gwWalletChip');
+  if (wallet) wallet.addEventListener('click', () => { state.tab = 'subscribe'; state.cache = {}; renderTab(); });
+  const bell = document.getElementById('gwBell');
+  if (bell) bell.addEventListener('click', () => { gwToggleBell(); });
+  const launcher = document.getElementById('gwLauncher');
+  if (launcher) launcher.addEventListener('click', () => { gwToggleLauncher(); });
+  const newClaim = document.getElementById('gwNewClaim');
+  if (newClaim) newClaim.addEventListener('click', gwOpenNewClaim);
+  const dock = document.getElementById('gwDock');
+  if (dock) dock.addEventListener('click', (e) => {
+    const b = e.target.closest ? e.target.closest('[data-gw-tool]') : null;
+    if (b) gwOpenPanel(b.dataset.gwTool);
+  });
+  const close = document.getElementById('gwSlideClose');
+  if (close) close.addEventListener('click', gwClosePanel);
+  const search = document.getElementById('gwSearch');
+  if (search) {
+    search.addEventListener('focus', () => { buildGwSearchIndex().then(() => gwRunSearch(search.value)).catch(() => {}); gwRunSearch(search.value); });
+    search.addEventListener('input', () => gwRunSearch(search.value));
+    search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; gwRunSearch(''); search.blur(); } });
+  }
+  const chips = document.querySelectorAll ? document.querySelectorAll('.gw-search-chips [data-gw-filter]') : [];
+  chips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      chips.forEach((c) => c.classList.toggle('active', c === chip));
+      const f = chip.dataset.gwFilter;
+      state.gwSearchFilter = f;
+      const s = document.getElementById('gwSearch');
+      if (f === 'cpt' && s) s.value = '97153';
+      if (s) gwRunSearch(s.value);
+    });
+  });
+  const results = document.getElementById('gwSearchResults');
+  if (results) results.addEventListener('click', (e) => {
+    const b = e.target.closest ? e.target.closest('[data-gw-res]') : null;
+    if (b) gwSearchPick(Number(b.dataset.gwRes));
+  });
+  // Outside click closes the header pops + search results (but never
+  // the pop that was just clicked — its own toggle owns that click).
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest) return;
+    if (e.target.closest('.gw-pop-wrap') || e.target.closest('.gw-search-wrap') || e.target.closest('#gwSlideOver') || e.target.closest('#gwDock')) return;
+    gwClosePops();
+    const box = document.getElementById('gwSearchResults');
+    if (box) box.classList.add('hidden');
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { gwClosePanel(); gwClosePops(); } });
+}
+
+/* Pass 22 — Go-Live checklist modal (opened from the Test Pass
+ * banner). A plain fixed overlay + centred card; the overlay click
+ * closes it only when the dimmed area itself is clicked (the card
+ * stops it), and the ✕ button closes it. The checklist state comes
+ * from POST /go-live-check; each item is an EXISTING flow, only
+ * surfaced here — the BAA signs inline (the existing /baa-sign
+ * endpoint), the plan/card lives on the Subscribe tab, the wallet
+ * top-up calls the existing /wallet/topup endpoint. */
+function openModal(html) {
+  const root = document.getElementById('modalRoot');
+  if (!root) return;
+  root.innerHTML = `<div class="modal-overlay" id="modalOverlay"><div class="modal-card">${html}</div></div>`;
+  const overlay = document.getElementById('modalOverlay');
+  if (overlay) overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+}
+function closeModal() {
+  const root = document.getElementById('modalRoot');
+  if (root) root.innerHTML = '';
+}
+/** Pure: the checklist modal body for a go-live-check response. */
+function goLiveChecklistHtml(v) {
+  const c = (v && v.checklist) || {};
+  const baa = c.baa || {};
+  const plan = c.plan || {};
+  const wallet = c.wallet || {};
+  if (v && v.liveStediUnlocked) {
+    return `
+    <button class="btn ghost small modal-close" type="button" data-action="modal-close" aria-label="Close">✕</button>
+    <h2>Go Live &amp; Submit Real Claims</h2>
+    <p><span class="pill ok">Live</span> <strong>Live — real claim submissions unlocked.</strong></p>
+    <p>Your NPI is verified, your subscription is paid, your wallet is topped up, and your BAA is signed. Submit claims to Stedi for real — the sandbox stays available for practice.</p>
+    <div class="btnrow"><button class="btn" type="button" data-action="modal-close">Done</button></div>`;
+  }
+  return `
+  <button class="btn ghost small modal-close" type="button" data-action="modal-close" aria-label="Close">✕</button>
+  <h2>Go Live &amp; Submit Real Claims</h2>
+  <p>Three steps, then live Stedi billing unlocks — real claims to real payers. Your test pass keeps running until then.</p>
+  <div class="card">
+    <h3>1. Digital HIPAA BAA &amp; Terms Acceptance ${baa.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(baa.detail || '')}</p>
+    ${baa.done ? '' : `
+    <p class="muted">The clinic is solely legally responsible for the accuracy of its medical claims; consumed claim credits are non-refundable.</p>
+    <div class="btnrow">
+      <label>Your name <input id="goLiveBaaName" type="text" autocomplete="name" placeholder="Full name"></label>
+      <label>Title <input id="goLiveBaaTitle" type="text" placeholder="Owner / Administrator"></label>
+    </div>
+    <div class="btnrow">
+      <label>Your email <input id="goLiveBaaEmail" type="email" autocomplete="email" placeholder="you@yourclinic.com"></label>
+      <label>Type your name as your signature <input id="goLiveBaaSignature" type="text" placeholder="Type your full name"></label>
+    </div>
+    <div class="btnrow"><button class="btn" type="button" data-action="go-live-baa-sign">Sign HIPAA BAA &amp; Terms</button></div>`}
+  </div>
+  <div class="card">
+    <h3>2. Monthly Plan + Clinic Credit Card Attachment ${plan.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(plan.detail || '')}</p>
+    ${plan.done ? '' : `<div class="btnrow"><button class="btn" type="button" data-action="go-live-plan">Choose plan &amp; attach card</button></div>`}
+  </div>
+  <div class="card">
+    <h3>3. Prepaid Claim Wallet Initial Top-Up ${wallet.done ? '<span class="pill ok">Done</span>' : '<span class="pill warn">Pending</span>'}</h3>
+    <p class="muted">${esc(wallet.detail || '')}</p>
+    ${wallet.done ? '' : `
+    <p class="muted">ACH Bank Transfer has no extra fee (recommended). A card adds a 6.2% convenience fee.</p>
+    <div class="btnrow">
+      <button class="btn" type="button" data-action="go-live-topup" data-amount="5000">Top Up $50</button>
+      <button class="btn" type="button" data-action="go-live-topup" data-amount="10000">Top Up $100</button>
+    </div>`}
+  </div>
+  <p class="muted">Live Stedi unlocks the moment all three are done — this checklist re-checks automatically after each step.</p>`;
+}
+/** Re-fetch the checklist and re-open the modal with fresh state. */
+async function refreshGoLiveModal() {
+  const r = await post(`/api/clinics/${cid()}/go-live-check`, {});
+  openModal(goLiveChecklistHtml(r));
+  refreshTestPassBanner();
 }
 
 /* Pass 13.3: load only the cache lists a tab actually needs.
@@ -1417,8 +2163,13 @@ async function renderSessions() {
 
 async function renderClaims() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
-  const filter = state.claimFilter || '';
-  const { claims } = await get(`/api/clinics/${cid()}/claims${filter ? '?status=' + filter : ''}`);
+  // Pass 24 — Gmail-style category tabs with LIVE counters: fetch the
+  // whole list once and filter client-side, so every tab's count is
+  // real. The old single-status dropdown is replaced by the tabs.
+  const { claims } = await get(`/api/clinics/${cid()}/claims`);
+  const counts = gwClaimCounts(claims);
+  const category = state.claimsCategory || 'all';
+  const visibleClaims = category === 'all' ? claims : claims.filter((c) => gwClaimCategory(c) === category);
   // Pass 17 (Stedi): connection status for the live-clearinghouse panel.
   // A failure here must never break the claims tab — default to "not connected".
   let stediStatus = { connected: false, environment: null, sandbox: false };
@@ -1430,8 +2181,8 @@ async function renderClaims() {
   <div class="card">
     <h2>Claims <span class="pill sim">Simulation mode — submit goes to the built-in simulator, not a real clearinghouse</span></h2>
     <p>Every claim is scrubbed automatically before it can be submitted. A failed scrub blocks submission until it is fixed.</p>
-    <div class="btnrow">
-      <label>Filter <select id="claimFilter"><option value="">All statuses</option>${['draft', 'ready', 'submitted', 'partial', 'paid', 'denied'].map((s) => `<option ${filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+    <div class="gw-claim-tabs" role="tablist" aria-label="Claim categories">
+      ${GW_CLAIM_CATEGORIES.map(([k, label]) => `<button type="button" role="tab" aria-selected="${category === k}" class="gw-claim-tab ${category === k ? 'active' : ''} ${k === 'denied' ? 'denied-tab' : ''}" data-action="claims-category" data-cat="${k}">${esc(label)}<span class="count">${counts[k]}</span></button>`).join('')}
     </div>
     ${canWrite() ? `
     <form class="grid" data-form="add-claim">
@@ -1494,7 +2245,7 @@ async function renderClaims() {
       <div id="stediStatusResult"></div>` : ''}
     </div>` : ''}
     <table><thead><tr><th>837P</th><th>#</th><th>Patient</th><th>DOS</th><th>CPT</th><th>Units</th><th>Billed</th><th>Paid</th><th>Status</th><th>Scrub</th><th>Risk</th><th></th></tr></thead>
-    <tbody>${claims.map((c) => `<tr>
+    <tbody>${visibleClaims.map((c) => `<tr>
       <td>${canWrite() ? (c.status === 'ready' ? `<input type="checkbox" class="claim837" value="${c.id}" aria-label="Include claim #${c.id} in the 837P file">` : `<input type="checkbox" class="claim837-off" value="${c.id}" disabled title="Scrub this claim first to make it ready for 837P download" aria-label="Claim #${c.id} is not ready for 837P download yet">`) : ''}</td>
       <td><strong>#${c.id}</strong>${c.payer_claim_number ? `<br><span class="muted">${esc(c.payer_claim_number)}</span>` : ''}${c.stedi_submission_id ? `<br><span class="pill">Stedi ${c.stedi_environment === 'production' ? 'Live' : 'Sandbox'} · ${esc(c.stedi_submission_id)}</span>${c.stedi_status ? ` <span class="muted">${esc(c.stedi_status)}</span>` : ''}` : ''}</td>
       <td>${esc(c.patient_initials)}</td><td>${esc(c.date_of_service)}</td><td>${esc(c.cpt_code)}</td>
@@ -1514,18 +2265,25 @@ async function renderClaims() {
       <td>${c.risk_score !== null && c.risk_score !== undefined
         ? `<strong>${c.risk_score}</strong> ${pillFor(c.risk_score >= 50 ? 'failed' : c.risk_score >= 25 ? 'pending' : 'passed')}${c.risk_factors && c.risk_factors.length ? `<details><summary>${c.risk_factors.length} factor(s)</summary><ul class="errlist">${c.risk_factors.map((f) => `<li><strong>+${f.points}:</strong> ${esc(f.message)}</li>`).join('')}</ul></details>` : ''}`
         : '<span class="muted">not scored</span>'}</td>
-      <td>${canWrite() ? `
+      <td class="claim-actions">${canWrite() ? `
+        <span class="claim-quick">
+          <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}" title="Run the pre-submission scrub check">Scrub Check</button>
+          ${c.status === 'ready'
+            ? `<button class="btn small" data-action="submit-stedi" data-id="${c.id}" title="Submit this claim to Stedi">Submit via Stedi</button>`
+            : `<button class="btn small" disabled title="Scrub this claim first — only ready claims can go to Stedi">Submit via Stedi</button>`}
+          ${c.status === 'denied'
+            ? `<button class="btn small" data-action="appeal-pdf" data-id="${c.id}" title="Download the appeal letter PDF">Download appeal PDF</button>`
+            : `<button class="btn small" disabled title="Appeal letters are for denied claims only">Download appeal PDF</button>`}
+          <button class="btn ghost small" disabled title="CMS-1500 PDF is not in this build yet — it arrives with the next platform update">Download CMS-1500</button>
+        </span>
         <button class="btn ghost small" data-action="score-claim" data-id="${c.id}">Score risk</button>
-        <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}">Scrub</button>
         ${['draft', 'ready'].includes(c.status) ? `<button class="btn small" data-action="submit-claim" data-id="${c.id}">Submit</button>` : ''}
-        ${c.status === 'ready' ? `<button class="btn small" data-action="submit-stedi" data-id="${c.id}">Submit via Stedi</button>` : ''}
-        ${c.status === 'denied' ? `<button class="btn small" data-action="appeal-pdf" data-id="${c.id}">Download appeal PDF</button>` : ''}
         <button class="btn ghost small" data-action="duplicate-claim" data-id="${c.id}">Duplicate</button>
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
         ${c.stedi_submission_id && ['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="stedi-status-check" data-id="${c.id}">Stedi status</button>` : ''}
         <button class="btn danger small" data-action="delete-claim" data-id="${c.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="12">No claims yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || `<tr class="empty-row"><td colspan="12">${claims.length ? 'No claims in this category.' : 'No claims yet.'}</td></tr>`}</tbody></table>
   </div>`;
 }
 
@@ -2025,12 +2783,12 @@ function walletSectionHtml(w) {
     <div class="task-progress"><i style="width:${pct}%"></i></div>
     ${w.pendingPlan ? `<p class="muted">Plan change pending: <strong>${esc(w.pendingPlan)}</strong> (${esc(w.pendingBillingPeriod || '')}) takes effect from ${esc(w.pendingPlanMonth || '')} — the current month keeps its allowance and the counter is not reset.</p>` : ''}
     <h3>Top up the wallet</h3>
-    <p class="muted">Top-ups are $50 or $100 only, so the gateway fee is paid once per top-up — never on a single claim. ACH Bank Transfer has no extra fee (recommended); a Credit/Debit Card adds a 4.5% convenience fee ($2.25 on $50, $4.50 on $100).</p>
+    <p class="muted">Top-ups are $50 or $100 only, so the gateway fee is paid once per top-up — never on a single claim. ACH Bank Transfer has no extra fee (recommended); a Credit/Debit Card adds a 6.2% convenience fee ($3.10 on $50, $6.20 on $100).</p>
     <div class="btnrow">
       <label>Payment method
         <select id="walletPayMethod">
           <option value="ach" selected>ACH Bank Transfer — 0% fee</option>
-          <option value="card">Credit/Debit Card — 4.5% fee</option>
+          <option value="card">Credit/Debit Card — 6.2% fee</option>
         </select>
       </label>
       <button class="btn" data-action="wallet-topup" data-amount="5000">Top Up $50</button>
@@ -2341,10 +3099,29 @@ function testPassRemainingText(c) {
   return mm === 0 ? `${hh}h` : `${hh}h ${mm}m`;
 }
 
+/** Pass 22 — "3 hours ago" for the Abandonment Recovery list. */
+function timeAgoText(iso) {
+  if (!iso) return '—';
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const h = Math.floor(mins / 60);
+  if (h < 24) {
+    const mm = mins % 60;
+    return mm === 0 ? `${h}h ago` : `${h}h ${mm}m ago`;
+  }
+  const d = Math.floor(h / 24);
+  return `${d}d ${h % 24}h ago`;
+}
+
 async function renderTestPasses() {
-  const [reqs, over] = await Promise.all([
+  const [reqs, over, magic] = await Promise.all([
     get('/api/admin/test-pass-requests'),
     get('/api/admin/clinics/overview'),
+    // Pass 22 — the Signup & Risk Queue + Abandonment Recovery. It is
+    // allowed to fail (migration 034 not run yet on this deployment):
+    // the Test Passes tab still renders without the wizard sections.
+    get('/api/admin/signup-sessions').catch(() => null),
   ]);
   const pending = (reqs.requests || []).filter((r) => r.status === 'pending');
   const decided = (reqs.requests || []).filter((r) => r.status !== 'pending');
@@ -2394,6 +3171,159 @@ async function renderTestPasses() {
       <td><div class="btnrow"><button class="btn small" type="button" data-action="tp-activate-paid" data-id="${c.id}">Activate paid</button></div></td></tr>`).join('')}</tbody></table>`}
     <h3>Paid clinics</h3>
     ${over.paid.length === 0 ? '<p class="muted">No paid clinics yet.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th><th>Live Stedi</th><th>Actions</th></tr></thead><tbody>${over.paid.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${c.live_stedi_unlocked ? '<span class="pill ok">Unlocked</span>' : '<span class="pill warn">Locked</span>'}</td><td><div class="btnrow">${c.live_stedi_unlocked ? '' : `<button class="btn small" type="button" data-action="tp-unlock-live" data-id="${c.id}">Unlock live Stedi</button>`}</div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+  ${magicQueueHtml(magic)}`;
+}
+
+// Pass 23 — Super Admin "AI Knowledge & Chat Logs" panel (platform
+// owner only). The assistant answers ONLY from active ai_knowledge
+// rows, so this panel IS the assistant's brain: edit the allowed
+// Q&A text anytime, turn the widget on/off with one switch, review
+// past conversations + most-asked questions, and work the
+// human-escalation tickets. The widget never auto-opens and never
+// pops up; Super Admin is notified ONLY for escalations (tickets).
+async function renderAiSupport() {
+  const [kb, settings, mostAsked, tickets, logs] = await Promise.all([
+    get('/api/admin/ai/knowledge'),
+    get('/api/admin/ai/settings'),
+    get('/api/admin/ai/most-asked'),
+    get('/api/admin/ai/tickets?limit=20'),
+    get('/api/admin/ai/chat-logs?limit=20'),
+  ]);
+  const entries = kb.knowledge || [];
+  const asked = mostAsked.mostAsked || [];
+  const ticketRows = tickets.tickets || [];
+  const logRows = logs.logs || [];
+  const enabled = settings.widgetEnabled !== false;
+  const fmtDate = (v) => (v ? friendlyDate(v) : '—');
+  const msgCount = (log) => {
+    try {
+      const m = typeof log.messages === 'string' ? JSON.parse(log.messages) : log.messages;
+      return Array.isArray(m) ? m.length : 0;
+    } catch { return 0; }
+  };
+  const firstSource = (log) => {
+    try {
+      const m = typeof log.messages === 'string' ? JSON.parse(log.messages) : log.messages;
+      return Array.isArray(m) && m[0] && m[0].source ? m[0].source : 'clinic';
+    } catch { return 'clinic'; }
+  };
+  return `
+  <div class="card">
+    <h2>AI Knowledge &amp; Chat Logs <span class="pill">Zenvy owner only — clinics never see this page</span></h2>
+    <p>The support assistant answers <strong>only</strong> from the knowledge entries below (plus the clinic's own real data for denials, AR and authorizations). It can never submit a claim, change a wallet, extend a test pass or touch patient data. Outside the knowledge base it says exactly: “I don't have the exact answer to that—let me connect you with our live support specialist.”</p>
+    <p>The widget never auto-opens and never pops up — a clinic opens it only when they want help. You are notified only for escalations (tickets), never for every chat.</p>
+    <div class="btnrow" style="align-items:center">
+      <strong>Support widget: ${enabled ? '<span class="pill ok">ON</span>' : '<span class="pill bad">OFF</span>'}</strong>
+      <button class="btn small" type="button" data-action="ai-widget-toggle" data-enabled="${enabled ? 'true' : 'false'}">${enabled ? 'Turn widget OFF' : 'Turn widget ON'}</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Knowledge base — what the assistant is allowed to say</h3>
+    <p class="muted">Edit an entry and the assistant's answers change immediately — no code change, no redeploy. Turn an entry off to stop the assistant using it (it stays saved). Categories: howto, cpt, stedi, pricing, policy.</p>
+    <input id="aiKbEditId" type="hidden" value="">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <input id="aiKbTitle" type="text" placeholder="Title — e.g. How to submit a claim" autocomplete="off"
+        style="flex:2;min-width:220px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:15px">
+      <select id="aiKbCategory" style="flex:1;min-width:140px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:15px">
+        <option value="howto">howto</option><option value="cpt">cpt</option><option value="stedi">stedi</option>
+        <option value="pricing">pricing</option><option value="policy">policy</option>
+      </select>
+    </div>
+    <textarea id="aiKbContent" placeholder="The answer text — only verified facts. Never invent a price, code, rate or policy." rows="4"
+      style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:15px;box-sizing:border-box"></textarea>
+    <div class="btnrow" style="margin-top:8px">
+      <button class="btn small" type="button" data-action="ai-kb-save">Save knowledge entry</button>
+      <button class="btn ghost small hidden" type="button" id="aiKbCancel" data-action="ai-kb-cancel">Cancel edit</button>
+    </div>
+    ${entries.length === 0 ? '<p class="muted">No knowledge entries yet.</p>' : `<table><thead><tr><th>Title</th><th>Category</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${entries.map((e) => `<tr>
+      <td><strong>${esc(e.title)}</strong><br><span class="muted">${esc((e.content || '').slice(0, 120))}${(e.content || '').length > 120 ? '…' : ''}</span></td>
+      <td><span class="pill">${esc(e.category)}</span></td>
+      <td>${e.is_active ? '<span class="pill ok">Active</span>' : '<span class="pill warn">Off</span>'}</td>
+      <td>${fmtDate(e.updated_at)}</td>
+      <td><div class="btnrow">
+        <button class="btn small" type="button" data-action="ai-kb-edit" data-id="${e.id}">Edit</button>
+        <button class="btn ghost small" type="button" data-action="ai-kb-toggle" data-id="${e.id}" data-active="${e.is_active ? 'true' : 'false'}">${e.is_active ? 'Turn off' : 'Turn on'}</button>
+        <button class="btn ghost small" type="button" data-action="ai-kb-delete" data-id="${e.id}">Delete</button>
+      </div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+
+  <div class="card">
+    <h3>Most-asked questions</h3>
+    ${asked.length === 0 ? '<p class="muted">No chats yet.</p>' : `<ol>${asked.map((a) => `<li><strong>${esc(a.question)}</strong> <span class="muted">— asked ${a.count} time${a.count === 1 ? '' : 's'}</span></li>`).join('')}</ol>`}
+  </div>
+
+  <div class="card">
+    <h3>Support tickets — human escalations</h3>
+    ${ticketRows.length === 0 ? '<p class="muted">No tickets yet. A ticket appears here when a clinic presses “Talk to Human Support”.</p>' : `<table><thead><tr><th>ID</th><th>Summary</th><th>Status</th><th>Priority</th><th>Created</th><th>Actions</th></tr></thead><tbody>${ticketRows.map((t) => `<tr>
+      <td><strong>#${t.id}</strong></td>
+      <td>${esc((t.summary || '').slice(0, 200))}${(t.summary || '').length > 200 ? '…' : ''}</td>
+      <td><span class="pill ${t.status === 'resolved' ? 'ok' : t.status === 'in_progress' ? 'warn' : 'bad'}">${esc(t.status)}</span></td>
+      <td><span class="pill ${t.priority === 'high' ? 'bad' : ''}">${esc(t.priority)}</span></td>
+      <td>${fmtDate(t.created_at)}</td>
+      <td><div class="btnrow">
+        ${t.status === 'open' ? `<button class="btn small" type="button" data-action="ai-ticket-status" data-id="${t.id}" data-status="in_progress">Start working</button>` : ''}
+        ${t.status !== 'resolved' ? `<button class="btn small" type="button" data-action="ai-ticket-status" data-id="${t.id}" data-status="resolved">Resolve</button>` : ''}
+      </div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+
+  <div class="card">
+    <h3>Past AI conversations</h3>
+    ${logRows.length === 0 ? '<p class="muted">No chats yet.</p>' : `<table><thead><tr><th>Started</th><th>Source</th><th>Clinic</th><th>Messages</th><th>Escalated</th><th>Actions</th></tr></thead><tbody>${logRows.map((l) => `<tr>
+      <td>${fmtDate(l.started_at)}</td>
+      <td><span class="pill">${esc(firstSource(l))}</span></td>
+      <td>${l.clinic_id ? `#${l.clinic_id}` : 'Website visitor'}</td>
+      <td>${msgCount(l)}</td>
+      <td>${l.escalated ? '<span class="pill bad">Yes</span>' : '—'}</td>
+      <td><button class="btn small" type="button" data-action="ai-log-view" data-id="${l.id}">View</button></td></tr>`).join('')}</tbody></table>`}
+    <div id="aiLogDetail" style="margin-top:12px"></div>
+  </div>`;
+}
+
+// Pass 22 — Signup & Risk Queue + Abandonment Recovery (rendered inside
+// the Test Passes tab, below the pass tables). `m` is the GET
+// /api/admin/signup-sessions view (null when migration 034 is not run
+// yet — then the sections are skipped, not crashed).
+function magicQueueHtml(m) {
+  if (!m) return '';
+  const sessions = m.sessions || [];
+  const abandoned = m.abandoned || [];
+  const counts = m.counts || {};
+  const passText = (s) => (s.preferredDurationHours === 24 ? '1 day (24h)' : '3 days (72h)');
+  const remainText = (s) => {
+    if (s.timeRemainingHours === null || s.timeRemainingHours === undefined) return '—';
+    const totalMinutes = Math.max(0, Math.floor(Number(s.timeRemainingHours) * 60));
+    const hh = Math.floor(totalMinutes / 60);
+    const mm = totalMinutes % 60;
+    if (hh <= 0) return `${mm}m`;
+    return mm === 0 ? `${hh}h` : `${hh}h ${mm}m`;
+  };
+  const stepText = (s) => ({ step1: 'Step 1 — lookup', otp_pending: 'Step 2 — OTP', verified: 'Verified', active: 'Active', abandoned: 'Abandoned', live: 'Live', frozen: 'Frozen' }[s.status] || s.status);
+  return `
+  <div class="card">
+    <h3>Signup &amp; Risk Queue <span class="pill">Magic NPI wizard</span></h3>
+    <p>Every clinic that started the 3-step signup: verified NPI, email type, pass chosen, time left. A free personal email is flagged for manual review — it never blocks the test pass itself. <strong>${counts.total ?? sessions.length}</strong> signup(s) · <strong>${counts.abandoned ?? abandoned.length}</strong> abandoned.</p>
+    ${sessions.length === 0 ? '<p class="muted">No wizard signups yet.</p>' : `<table><thead><tr><th>Clinic</th><th>NPI</th><th>Email</th><th>Pass</th><th>Time remaining</th><th>Step</th><th>Actions</th></tr></thead><tbody>${sessions.map((s) => `<tr>
+      <td><strong>${esc(s.clinic_name || '—')}</strong>${s.emailType === 'free' ? '<br><span class="pill warn">Free email — manual review</span>' : ''}</td>
+      <td>${esc(s.npi || '—')}<br>${s.npiStatus === 'verified' ? '<span class="pill ok">NPI verified</span>' : '<span class="pill bad">NPI failed</span>'}</td>
+      <td>${esc(s.work_email || '')}<br><span class="muted">${s.emailType === 'free' ? 'Free email' : 'Work email'}</span></td>
+      <td>${passText(s)}</td>
+      <td><strong>${remainText(s)}</strong></td>
+      <td>${stepText(s)}</td>
+      <td><div class="btnrow">
+        ${s.testPassState === 'test_pass' ? `<button class="btn small" type="button" data-action="ms-extend" data-id="${s.id}" data-duration="24">Extend 24h</button><button class="btn small" type="button" data-action="ms-extend" data-id="${s.id}" data-duration="72">Extend 72h</button>` : ''}
+        ${s.status !== 'frozen' ? `<button class="btn ghost small" type="button" data-action="ms-freeze" data-id="${s.id}">Freeze / Ban</button>` : '<span class="pill bad">Frozen</span>'}
+        ${s.clinicId && !s.liveStediUnlocked ? `<button class="btn small" type="button" data-action="ms-approve-live" data-id="${s.id}">Approve for Live Stedi</button>` : ''}
+      </div></td></tr>`).join('')}</tbody></table>`}
+  </div>
+
+  <div class="card">
+    <h3>Abandonment Recovery</h3>
+    <p>Clinics that entered their NPI in Step 1 and never finished Step 2 (no OTP for over an hour). Follow up by email or phone — the NPI is already verified, so one nudge can finish the signup.</p>
+    ${abandoned.length === 0 ? '<p class="muted">No abandoned signups.</p>' : `<table><thead><tr><th>Clinic</th><th>NPI</th><th>Email</th><th>Phone</th><th>Last step</th><th>Since</th></tr></thead><tbody>${abandoned.map((s) => `<tr>
+      <td><strong>${esc(s.clinic_name || '—')}</strong></td><td>${esc(s.npi || '—')}</td><td>${esc(s.work_email || '')}</td><td>${esc(s.phone || '—')}</td>
+      <td>${stepText(s)}</td><td>${timeAgoText(s.last_step_at)}</td></tr>`).join('')}</tbody></table>`}
   </div>`;
 }
 
@@ -2507,14 +3437,14 @@ const TAB_RENDER = {
   'payer-rules': renderPayerRules, 'timely-filing': renderTimelyFiling,
   denials: renderDenials,
   appeals: renderAppeals,
-  era: renderEra, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
+  era: renderEra, vault: renderVault, 'era-auto': (...a) => renderEraAuto(...a), ar: renderAr,
   'ar-audit': renderArAudit,
   analytics: (...a) => renderAnalytics(...a),
   copay: (...a) => renderCopay(...a), locations: (...a) => renderLocations(...a),
   import: renderImport,
   audit: renderAudit, settings: renderSettings,
   subscribe: renderSubscribe, automation: renderAutomation, costs: renderCosts,
-  'test-passes': renderTestPasses,
+  'test-passes': renderTestPasses, 'ai-support': renderAiSupport,
   integrations: renderIntegrations, connections: (...a) => renderClinicConnections(...a), portal: renderPortal,
 };
 
@@ -2975,6 +3905,35 @@ document.addEventListener('submit', async (e) => {
       toast('Email verified — welcome to Zenvy. Complete your $500/month subscription on the Subscribe page to start.');
       return showApp();
     }
+    if (kind === 'magic-lookup') {
+      // Pass 22, Step 1 — Instant Clinic Lookup. The server verifies
+      // the NPI live (NPPES) and emails the 6-digit code; a bad NPI
+      // is a plain error and no session is created.
+      const r = await post('/api/public/signup/lookup', {
+        npi: data.npi,
+        workEmail: data.workEmail,
+        phone: data.phone,
+        preferredDurationHours: Number(data.preferredDurationHours),
+        website: data.website || '',
+      });
+      state.magicSignup = {
+        sessionId: r.sessionId,
+        email: data.workEmail,
+        clinic: r.clinic,
+        emailType: r.emailType,
+        needsSuperAdminVerification: r.needsSuperAdminVerification,
+      };
+      toast(r.codeEmailSent ? 'Clinic found — check your email for the 6-digit code.' : (r.emailError || 'Clinic found — but we could not send the code. Use "Send a new code" on the next screen.'), !r.codeEmailSent);
+      return showMagicOtp();
+    }
+    if (kind === 'magic-otp') {
+      // Pass 22, Step 2 — the code activates the pass immediately and
+      // seeds the demo clinic. A wrong/expired code is a plain error
+      // and the pass is NOT activated.
+      const r = await post('/api/public/signup/verify-otp', { sessionId: Number(data.sessionId), otp: data.otp, website: data.website || '' });
+      toast(r.note || 'Test pass activated.');
+      return showMagicDone(r);
+    }
     if (kind === 'forgot-password') {
       const r = await post('/api/public/forgot-password', { email: data.email });
       toast(r.message || 'If an account exists for that email, a reset code is on its way.');
@@ -3019,6 +3978,21 @@ document.addEventListener('submit', async (e) => {
       // the signature — the form stays open so it can be signed again.
       await post(`/api/clinics/${cid()}/sessions/${data.session_id}/note`, { note_text: data.note_text });
       toast('Note saved — sign it to unblock billing for this session.');
+    } else if (kind === 'gw-support') {
+      // Pass 24 — dock Human Support form: a real priority ticket via
+      // the existing escalate endpoint (sessionId is a fresh support
+      // session — no chat log exists for it, so the summary is stored
+      // verbatim). Never touches patients, claims or the wallet.
+      const sessionId = `gw-support-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      const r = await post(`/api/clinics/${cid()}/agent/escalate`, {
+        sessionId,
+        summary: `${data.name} (${data.email}) — ${data.summary}`,
+        name: data.name,
+        email: data.email,
+      });
+      const out = document.getElementById('gwSupportResult');
+      if (out) out.innerHTML = `<p><span class="pill ok">Ticket #${r.ticketId} created</span></p><p>Thanks — a human from the Zenvy team will reply to ${esc(data.email)}. Your ticket is open with high priority.</p>`;
+      toast('Support ticket created.');
     } else if (kind === 'add-claim') {
       await post(`/api/clinics/${cid()}/claims`, {
         ...data, patient_id: Number(data.patient_id),
@@ -3337,9 +4311,29 @@ document.addEventListener('click', async (e) => {
   const id = btn.dataset.id;
   try {
     if (action === 'goto-tab') {
+      gwClosePops();
       state.tab = btn.dataset.tab;
       state.cache = {};
       renderTab();
+      return;
+    } else if (action === 'claims-category') {
+      // Pass 24 — Gmail-style claims category tab: filter the table
+      // to that category (counts are live, computed from the list).
+      state.claimsCategory = btn.dataset.cat || 'all';
+      state.cache = {};
+      renderTab();
+      return;
+    } else if (action === 'gw-calc') {
+      // Pass 24 — dock unit calculator: same 15-minute rule as the
+      // Timesheet Converter, computed in the browser, never submitted.
+      const start = document.getElementById('gwCalcStart');
+      const end = document.getElementById('gwCalcEnd');
+      const cpt = document.getElementById('gwCalcCpt');
+      const out = document.getElementById('gwCalcResult');
+      if (!out) return;
+      const r = gwCalcUnits(start ? start.value : '', end ? end.value : '');
+      if (r.error) { out.innerHTML = `<p><strong>${esc(r.error)}</strong></p>`; return; }
+      out.innerHTML = `<div class="gw-result"><div class="n">${r.units} unit${r.units === 1 ? '' : 's'}</div><div>${r.minutes} minutes · CPT ${esc(cpt ? cpt.value : '97153')} · ${r.leftoverMinutes ? `${r.leftoverMinutes} min unbilled (partial block, never rounded up)` : 'no leftover minutes'}</div></div>`;
       return;
     } else if (action === 'set-primary-location') {
       await patch(`/api/clinics/${cid()}/locations/${id}`, { is_primary: true });
@@ -3789,7 +4783,7 @@ document.addEventListener('click', async (e) => {
       toast(r.note || 'Subscription cancelled.');
     } else if (action === 'wallet-topup') {
       // Pass 19 — Prepaid Claim Wallet top-up ($50 or $100 only).
-      // ACH is the default (0% fee); a card pays a 4.5% convenience
+      // ACH is the default (0% fee); a card pays a 6.2% convenience
       // fee. The server charges the saved payment method once via
       // Paddle (POST /transactions) and credits the wallet the
       // top-up amount only — the fee is Paddle's cut. A declined
@@ -3797,7 +4791,7 @@ document.addEventListener('click', async (e) => {
       // the friendly message; nothing is credited on failure.
       const payMethod = ($('#walletPayMethod') && $('#walletPayMethod').value) || 'ach';
       const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: payMethod });
-      toast(r.note || `Top-up of ${money(r.amountCents)} recorded (${r.paymentMethod === 'card' ? 'card, 4.5% fee' : 'ACH, no fee'}).`);
+      toast(r.note || `Top-up of ${money(r.amountCents)} recorded (${r.paymentMethod === 'card' ? 'card, 6.2% fee' : 'ACH, no fee'}).`);
     } else if (action === 'wallet-auto-reload') {
       // Pass 19 — Auto-Reload toggle. The button carries the target
       // state (data-enabled="true"/"false"); the amount comes from
@@ -3845,6 +4839,60 @@ document.addEventListener('click', async (e) => {
       // all three pass; otherwise the server names the missing gates.
       const r = await post(`/api/admin/clinics/${id}/unlock-live-stedi`, {});
       toast(r.note || `Live Stedi unlocked for ${r.clinic.name}.`);
+    } else if (action === 'go-live') {
+      // Pass 22 — the 1-click "Go Live" upgrade: open the 3-part
+      // checklist modal (BAA + plan/card + wallet top-up).
+      const r = await post(`/api/clinics/${cid()}/go-live-check`, {});
+      openModal(goLiveChecklistHtml(r));
+    } else if (action === 'modal-close') {
+      closeModal();
+    } else if (action === 'go-live-baa-sign') {
+      // Pass 22 — the BAA e-signature inside the Go-Live modal (the
+      // existing /baa-sign endpoint; the modal refreshes after).
+      const name = ($('#goLiveBaaName') || {}).value || '';
+      const title = ($('#goLiveBaaTitle') || {}).value || '';
+      const email = ($('#goLiveBaaEmail') || {}).value || '';
+      const signature = ($('#goLiveBaaSignature') || {}).value || '';
+      const r = await post(`/api/clinics/${cid()}/baa-sign`, { signedByName: name, signedByTitle: title, signedByEmail: email, signature });
+      toast(r.note || 'BAA & Terms signed.');
+      await refreshGoLiveModal();
+    } else if (action === 'go-live-topup') {
+      // Pass 22 — the wallet top-up inside the Go-Live modal (the
+      // existing /wallet/topup endpoint, ACH 0% fee by default).
+      const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: 'ach' });
+      toast(r.note || `Wallet topped up — balance ${money((r.wallet && r.wallet.balanceCents ? r.wallet.balanceCents : 0) / 100)}.`);
+      await refreshGoLiveModal();
+    } else if (action === 'go-live-plan') {
+      // Pass 22 — the plan + card step lives on the Subscribe tab
+      // (the existing plan switcher + Paddle checkout); close the
+      // modal and go there.
+      closeModal();
+      state.tab = 'subscribe';
+      state.cache = {};
+      renderTab();
+      return;
+    } else if (action === 'magic-resend-otp') {
+      // Pass 22 — Step 2's "Send a new code" (public screen, no
+      // sign-in needed; the session id lives in state.magicSignup).
+      const sessionId = state.magicSignup && state.magicSignup.sessionId;
+      if (!sessionId) { toast('Start again from Step 1 — your signup session is gone.', true); return; }
+      const r = await post('/api/public/signup/resend-otp', { sessionId });
+      toast(r.message || 'A new code is on its way.');
+    } else if (action === 'ms-extend') {
+      // Pass 22 — extend a wizard clinic's live Test Pass (max 3 days
+      // total from the pass start; the server enforces the cap).
+      const r = await post(`/api/admin/signup-sessions/${id}/extend`, { hours: Number(btn.dataset.duration) });
+      toast(`Test pass extended — now expires ${r.clinic.test_pass_expires_at ? String(r.clinic.test_pass_expires_at).slice(0, 10) : '—'}.`);
+    } else if (action === 'ms-freeze') {
+      // Pass 22 — Freeze/Ban a wizard signup (the clinic locks:
+      // reads stay open, writes are refused).
+      const r = await post(`/api/admin/signup-sessions/${id}/freeze`, {});
+      toast(r.note || 'Signup frozen.');
+    } else if (action === 'ms-approve-live') {
+      // Pass 22 — approve a wizard clinic for live Stedi billing
+      // (the server re-checks the three gates; 409 names the gaps).
+      const r = await post(`/api/admin/signup-sessions/${id}/approve-live`, {});
+      toast(r.note || 'Live Stedi unlocked.');
     } else if (action === 'baa-sign') {
       // Pass 21 — the 1-click BAA e-signature (name + title + email
       // + typed signature). The server records the timestamp + IP.
@@ -3909,6 +4957,73 @@ document.addEventListener('click', async (e) => {
       toast('Demo data loaded — see the new "Demo Clinic — SAMPLE DATA" in the clinic picker.');
       state.clinics.push({ id: r.demo.clinicId, name: r.demo.name, is_demo: true });
       $('#clinicSelect').innerHTML = state.clinics.map((c) => `<option value="${c.id}">${esc(c.name)}${c.is_demo ? ' (SAMPLE DATA)' : ''}</option>`).join('');
+    } else if (action === 'ai-widget-toggle') {
+      // Pass 23 — the kill switch: one toggle turns the support
+      // widget on/off everywhere (in-app + Website 1).
+      const next = btn.dataset.enabled !== 'true';
+      await post('/api/admin/ai/settings', { widgetEnabled: next });
+      toast(next ? 'Support widget turned ON.' : 'Support widget turned OFF — the chat is hidden everywhere.');
+    } else if (action === 'ai-kb-save') {
+      // Pass 23 — create or update a knowledge entry from the form.
+      const editId = ($('#aiKbEditId') || {}).value || '';
+      const title = ($('#aiKbTitle') || {}).value || '';
+      const category = ($('#aiKbCategory') || {}).value || 'howto';
+      const content = ($('#aiKbContent') || {}).value || '';
+      if (editId) {
+        await patch(`/api/admin/ai/knowledge/${editId}`, { title, category, content });
+        toast('Knowledge entry updated.');
+      } else {
+        await post('/api/admin/ai/knowledge', { title, category, content });
+        toast('Knowledge entry added.');
+      }
+    } else if (action === 'ai-kb-cancel') {
+      // Pass 23 — clear the knowledge form back to "add new".
+      const set = (id, v) => { const el = $(id); if (el) el.value = v; };
+      set('#aiKbEditId', ''); set('#aiKbTitle', ''); set('#aiKbContent', '');
+      const cat = $('#aiKbCategory'); if (cat) cat.value = 'howto';
+      const cancel = $('#aiKbCancel'); if (cancel) cancel.classList.add('hidden');
+      return; // no re-render — the form state lives in this DOM
+    } else if (action === 'ai-kb-edit') {
+      // Pass 23 — fill the knowledge form from the saved entry so
+      // the owner can edit it, then Save updates it in place.
+      const kb = await get('/api/admin/ai/knowledge');
+      const entry = (kb.knowledge || []).find((e) => String(e.id) === String(id));
+      if (!entry) { toast('Knowledge entry not found.', true); return; }
+      const set = (sel, v) => { const el = $(sel); if (el) el.value = v; };
+      set('#aiKbEditId', String(entry.id)); set('#aiKbTitle', entry.title || '');
+      set('#aiKbCategory', entry.category || 'howto'); set('#aiKbContent', entry.content || '');
+      const cancel = $('#aiKbCancel'); if (cancel) cancel.classList.remove('hidden');
+      const titleEl = $('#aiKbTitle'); if (titleEl) titleEl.focus();
+      return; // no re-render — the filled form lives in this DOM
+    } else if (action === 'ai-kb-toggle') {
+      // Pass 23 — activate/deactivate a knowledge entry (kept saved).
+      const next = btn.dataset.active !== 'true';
+      await patch(`/api/admin/ai/knowledge/${id}`, { is_active: next });
+      toast(next ? 'Knowledge entry turned on.' : 'Knowledge entry turned off.');
+    } else if (action === 'ai-kb-delete') {
+      // Pass 23 — delete a knowledge entry (two-step arm, like demo-remove).
+      if (!armButton(btn, 'Click again to delete this entry')) return;
+      if (!confirm('Delete this knowledge entry? The assistant will no longer be able to use it.')) return;
+      await del(`/api/admin/ai/knowledge/${id}`);
+      toast('Knowledge entry deleted.');
+    } else if (action === 'ai-ticket-status') {
+      // Pass 23 — move a support ticket to in_progress or resolved.
+      await patch(`/api/admin/ai/tickets/${id}`, { status: btn.dataset.status });
+      toast(`Ticket #${id} → ${btn.dataset.status}.`);
+    } else if (action === 'ai-log-view') {
+      // Pass 23 — show one past conversation under the logs table.
+      const r = await get(`/api/admin/ai/chat-logs/${id}`);
+      const detail = $('#aiLogDetail');
+      if (detail) {
+        let messages = r.log && r.log.messages;
+        if (typeof messages === 'string') { try { messages = JSON.parse(messages); } catch { messages = []; } }
+        if (!Array.isArray(messages)) messages = [];
+        detail.innerHTML = messages.length === 0
+          ? '<p class="muted">This conversation has no messages stored.</p>'
+          : `<h3>Conversation #${r.log.id}</h3>` + messages.map((m) =>
+            `<p style="white-space:pre-wrap"><strong>${m.role === 'user' ? 'Clinic' : 'Assistant'}</strong> <span class="muted">${esc(m.at || '')}</span><br>${esc(m.text || '')}</p>`).join('');
+      }
+      return; // no re-render — the detail lives in this DOM
     } else if (action === 'demo-remove') {
       // Two-step (B2): arm on first click, remove only on the second.
       if (!armButton(btn, 'Click again to remove ALL demo data')) return;
@@ -3969,11 +5084,6 @@ document.addEventListener('change', async (e) => {
   }
   if (e.target.matches && e.target.matches('select[name="rule_type"]')) {
     togglePayerRuleConfig(e.target.closest('form'));
-    return;
-  }
-  if (e.target.id === 'claimFilter') {
-    state.claimFilter = e.target.value;
-    renderTab();
     return;
   }
   if (e.target.matches && e.target.matches('[data-form="timesheet"] select[name="patient_id"]')) {

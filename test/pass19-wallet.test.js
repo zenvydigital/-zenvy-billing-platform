@@ -10,7 +10,7 @@
  * tier's allowance. Per-claim costs are NEVER paid out of the
  * owner's pocket: the clinic prepays $50 or $100 at a time, and an
  * overage claim deducts the tier's rate ($0.45 / $0.35 / $0.25).
- * ACH top-ups are free; a card pays a 4.5% convenience fee. Annual
+ * ACH top-ups are free; a card pays a 6.2% convenience fee. Annual
  * billing is 2 months free (10x monthly). BYOK clinics skip the
  * wallet entirely. A Stedi rejection refunds the overage in full —
  * a rejected claim never costs the clinic. An empty wallet blocks
@@ -22,12 +22,12 @@
  *     wallet_transactions tables, and the
  *     plan/billing_mode/billing_period/claims_used_this_month/
  *     claims_month/pending_* columns on clinics;
- *   - src/wallet.js helpers: PLANS, cardFeeCents (4.5% card, 0%
+ *   - src/wallet.js helpers: PLANS, cardFeeCents (6.2% card, 0%
  *     ACH), validateTopUpAmount (only 5000/10000), getPlan /
  *     isValidPlan / isValidBillingPeriod, nextMonth / currentMonth;
  *   - routes: GET /wallet (balance, plan, included/used/remaining,
  *     overage rate, auto-reload, recent transactions, all 3 plans);
- *     POST /wallet/topup (ach 0% fee, card 4.5% fee, invalid amount
+ *     POST /wallet/topup (ach 0% fee, card 6.2% fee, invalid amount
  *     400; no saved card is 400 — the Paddle one-time charge wiring
  *     is covered in test/pass19-paddle.test.js, where a saved card
  *     + a mocked Paddle complete the charge and credit the balance);
@@ -57,7 +57,7 @@
  *   - frontend (vm): walletSectionHtml renders the balance (big,
  *     tabular-nums), the plan card + included/used/remaining + the
  *     progress bar, the overage rate, Top Up $50 / $100 with the ACH
- *     default + the 4.5% card fee, the Auto-Reload toggle, the
+ *     default + the 6.2% card fee, the Auto-Reload toggle, the
  *     Wallet/BYOK toggle, the 3-tier plan switcher with the annual
  *     prices, and the recent-transactions table — and never shows
  *     the old $0.40 flat rate; renderSubscribe wires the wallet
@@ -143,8 +143,8 @@ async function main() {
     PLAN_CODES.every((c) => PLANS[c].annualPriceCents === PLANS[c].monthlyPriceCents * 10));
   check('PLANS: there is NO $0.40 flat rate anywhere (40 cents is not an overage rate)',
     PLAN_CODES.every((c) => PLANS[c].overageRateCents !== 40));
-  check('cardFeeCents: a card pays 4.5% ($2.25 on $50, $4.50 on $100); ACH pays 0%; a missing method is rejected',
-    cardFeeCents(5000, 'card') === 225 && cardFeeCents(10000, 'card') === 450
+  check('cardFeeCents: a card pays 6.2% ($3.10 on $50, $6.20 on $100); ACH pays 0%; a missing method is rejected',
+    cardFeeCents(5000, 'card') === 310 && cardFeeCents(10000, 'card') === 620
     && cardFeeCents(5000, 'ach') === 0 && cardFeeCents(10000, 'ach') === 0
     && (() => { try { cardFeeCents(5000); return false; } catch { return true; } })());
   check('validateTopUpAmount: only $50 (5000) and $100 (10000) — nothing else (a string "5000" coerces, as form values do)',
@@ -260,7 +260,7 @@ async function main() {
   // This wallet has no paddle_customer_id, so every top-up is refused
   // before any charge is attempted. The successful charge path (a
   // saved card + a mocked Paddle completing the charge and crediting
-  // the balance, including the 4.5% card fee) is covered in
+  // the balance, including the 6.2% card fee) is covered in
   // test/pass19-paddle.test.js.
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 5000, paymentMethod: 'ach' }, ownerCookie);
   check('POST /wallet/topup $50 ACH with no saved card: 400 — attach a card in Billing Settings first',
@@ -687,9 +687,9 @@ async function vmRenderChecks() {
   check('vm: wallet section has Top Up $50 / Top Up $100 buttons (data-action wallet-topup, amounts 5000/10000)',
     html.includes('data-action="wallet-topup" data-amount="5000"') && html.includes('Top Up $50')
     && html.includes('data-action="wallet-topup" data-amount="10000"') && html.includes('Top Up $100'));
-  check('vm: wallet section defaults to ACH (0% fee, recommended) and shows the 4.5% card fee',
+  check('vm: wallet section defaults to ACH (0% fee, recommended) and shows the 6.2% card fee',
     html.includes('id="walletPayMethod"') && html.includes('ACH Bank Transfer — 0% fee')
-    && html.includes('4.5%') && html.includes('$2.25 on $50'));
+    && html.includes('6.2%') && html.includes('$3.10 on $50'));
 
   // --- wallet section: auto-reload + billing mode -------------------------------
   check('vm: wallet section has the Auto-Reload toggle (data-action wallet-auto-reload) + the $50/$100 amount select',

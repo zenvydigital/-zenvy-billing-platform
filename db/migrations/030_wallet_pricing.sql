@@ -25,7 +25,7 @@
 -- and Stedi bills them directly — no wallet deduction at all.
 --
 -- Payment-method incentive: ACH Bank Transfer is the default
--- (0% extra fee); a 4.5% Card Convenience Fee applies when the clinic
+-- (0% extra fee); a 6.2% Card Convenience Fee applies when the clinic
 -- pays by Credit/Debit Card, so the ~5% gateway fee is covered by the
 -- clinic, not Zenvy's margin.
 --

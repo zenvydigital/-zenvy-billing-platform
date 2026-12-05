@@ -183,6 +183,15 @@ function subscriptionActive(clinic) {
 
 function requireActiveSubscription(req, res, next) {
   if (req.user && req.user.clinic_id === null) return next();
+  // Pass 22 — a FROZEN clinic (Super Admin Freeze/Ban) keeps READ
+  // access (the clinic can see its own data) but every write is
+  // refused. The check runs FIRST: a frozen PAID clinic must be
+  // blocked too, and subscription_status 'active' alone would
+  // otherwise sail straight through subscriptionActive below.
+  if (req.clinic && req.clinic.is_frozen) {
+    if (req.method === 'GET') return next();
+    return next(new ApiError(402, 'This clinic is frozen — contact Zenvy to restore access.'));
+  }
   if (subscriptionActive(req.clinic)) return next();
   // Pass 18 auto-lock: an expired Test Pass keeps READ access (the
   // clinic can see its own data) but blocks every write with the

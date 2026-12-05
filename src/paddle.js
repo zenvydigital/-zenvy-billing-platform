@@ -78,11 +78,11 @@ const crypto = require('node:crypto');
  * charged as a one-time Paddle transaction (POST /transactions) against
  * a one-time price (billing_cycle null) for the EXACT total — the
  * top-up amount plus the card convenience fee when the clinic pays by
- * card (4.5%), nothing extra for ACH. The totals are fixed ($50.00,
- * $52.25, $100.00, $104.50), so one one-time price exists per total.
+ * card (6.2%), nothing extra for ACH. The totals are fixed ($50.00,
+ * $53.10, $100.00, $106.20), so one one-time price exists per total.
  * The price IDs are set as Vercel env vars (PADDLE_TOPUP_PRICE_5000,
- * PADDLE_TOPUP_PRICE_5225, PADDLE_TOPUP_PRICE_10000,
- * PADDLE_TOPUP_PRICE_10450) after the prices are created in the
+ * PADDLE_TOPUP_PRICE_5310, PADDLE_TOPUP_PRICE_10000,
+ * PADDLE_TOPUP_PRICE_10620) after the prices are created in the
  * Paddle dashboard — see WALLET-PRICING.md ("Paddle setup"). A charge
  * for a total with no configured price fails loudly (PaddleChargeError
  * 'paddle_no_price') instead of charging a wrong amount: the helper
@@ -115,9 +115,9 @@ class PaddleChargeError extends Error {
 function topUpPriceIdForAmount(totalCents) {
   const byTotal = {
     5000: process.env.PADDLE_TOPUP_PRICE_5000,
-    5225: process.env.PADDLE_TOPUP_PRICE_5225,
+    5310: process.env.PADDLE_TOPUP_PRICE_5310,
     10000: process.env.PADDLE_TOPUP_PRICE_10000,
-    10450: process.env.PADDLE_TOPUP_PRICE_10450,
+    10620: process.env.PADDLE_TOPUP_PRICE_10620,
   };
   return byTotal[Number(totalCents)] || null;
 }

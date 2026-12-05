@@ -31,7 +31,7 @@ are free. A rejected claim never costs the clinic anything.
   single claim.
 - **ACH Bank Transfer is the default (0% extra fee)** and is
   recommended at checkout and at top-up. A **Credit/Debit Card
-  pays a 4.5% convenience fee** ($2.25 on a $50 top-up, $4.50 on
+  pays a 6.2% convenience fee** ($3.10 on a $50 top-up, $6.20 on
   $100) — the fee is charged to the clinic, not absorbed by Zenvy.
 - **Auto-Reload:** a toggle in Billing Settings. When it is on and
   the balance drops below **$10**, the saved card is charged for
@@ -110,10 +110,10 @@ clinic's **saved payment method**:
 - **Why a price, not an amount:** Paddle transactions need a
   catalog price — there is no ad-hoc amount on the endpoint. So
   one **one-time price** (billing_cycle null) exists per chargeable
-  total: $50.00, $52.25, $100.00, $104.50. The helper resolves the
+  total: $50.00, $53.10, $100.00, $106.20. The helper resolves the
   price from the total via the env vars `PADDLE_TOPUP_PRICE_5000`,
-  `PADDLE_TOPUP_PRICE_5225`, `PADDLE_TOPUP_PRICE_10000`,
-  `PADDLE_TOPUP_PRICE_10450` (see "Paddle setup" below). A total
+  `PADDLE_TOPUP_PRICE_5310`, `PADDLE_TOPUP_PRICE_10000`,
+  `PADDLE_TOPUP_PRICE_10620` (see "Paddle setup" below). A total
   with no configured price **fails loudly** (`paddle_no_price`)
   instead of charging a wrong amount.
 - **Never more than the requested total:** the helper buys exactly
@@ -121,9 +121,9 @@ clinic's **saved payment method**:
   one-time prices must be created **tax-inclusive** (see the setup
   steps) so Paddle never adds tax on top of the agreed total.
 - **The fee flow:** the total charged is the top-up amount **plus**
-  the card fee (4.5% by card, 0% ACH). The wallet is credited the
+  the card fee (6.2% by card, 0% ACH). The wallet is credited the
   **top-up amount only** — the fee is Paddle's cut, not wallet
-  credit. A $50 card top-up charges $52.25 and credits $50.00.
+  credit. A $50 card top-up charges $53.10 and credits $50.00.
 - **Success:** Paddle returns status `completed` (or `paid`) and
   the transaction id. The wallet is credited and a `completed`
   `top_up` (or `auto_reload`) transaction is recorded with the
@@ -142,7 +142,7 @@ clinic's **saved payment method**:
   plain reason. A config problem is never misreported as a card
   decline.
 - **Auto-reload** charges the saved card the same way (always the
-  4.5% card fee — it charges the card on file) and **never throws**
+  6.2% card fee — it charges the card on file) and **never throws**
   inside the submit path: a failure is recorded as
   `auto_reload_failed` (once per wallet per 24h) and the submit
   that triggered it is unaffected.
@@ -194,7 +194,7 @@ Monthly → **799.00** (or **1199.00**) → USD → Save.
 ### 2. One-time top-up prices (for the wallet charge wiring)
 
 The wallet charge needs one one-time price per chargeable total
-(the totals are fixed: $50/$100, or $52.25/$104.50 by card):
+(the totals are fixed: $50/$100, or $53.10/$106.20 by card):
 
 1. Catalog → Products → **Create product** → name
    **"Zenvy Claim Wallet Top-Up"** → tax category **Standard** →
@@ -205,12 +205,12 @@ The wallet charge needs one one-time price per chargeable total
    total charged never exceeds the agreed amount) → Save. Note
    the price ID → set Vercel env var
    **`PADDLE_TOPUP_PRICE_5000`** to it.
-3. **Add price** again → One-time → **52.25** → USD → tax
-   included → Save → set **`PADDLE_TOPUP_PRICE_5225`**.
+3. **Add price** again → One-time → **53.10** → USD → tax
+   included → Save → set **`PADDLE_TOPUP_PRICE_5310`**.
 4. **Add price** again → One-time → **100.00** → USD → tax
    included → Save → set **`PADDLE_TOPUP_PRICE_10000`**.
-5. **Add price** again → One-time → **104.50** → USD → tax
-   included → Save → set **`PADDLE_TOPUP_PRICE_10450`**.
+5. **Add price** again → One-time → **106.20** → USD → tax
+   included → Save → set **`PADDLE_TOPUP_PRICE_10620`**.
 6. Vercel → Settings → Environment Variables → add the four
    vars (Production + Preview) → **Redeploy**. Until all four are
    set, a top-up for a missing total returns 503 with the plain
@@ -252,7 +252,7 @@ The **Billing & Wallet** section lives in the Subscribe tab
 a new top-level tab. It shows the wallet balance (big,
 tabular-nums), the current tier + included/used/remaining claims
 with a progress bar, the overage rate, Top Up $50 / Top Up $100
-(ACH default, 4.5% card fee shown), the Auto-Reload toggle +
+(ACH default, 6.2% card fee shown), the Auto-Reload toggle +
 amount, the Wallet/BYOK toggle, the 3-tier plan switcher (with the
 annual toggle showing $5,000/$7,990/$11,990 per year), and a
 recent-transactions table. All amounts are $ USD with
@@ -319,12 +319,12 @@ throws `paddle_payment_failed`; a Paddle API error throws
 configured price throws `paddle_no_price`; no API key throws
 `paddle_not_configured`; no customer id throws
 `paddle_no_customer`; a bad amount throws), the top-up route
-($50 ACH credits $50.00; $50 card charges $52.25 and credits
-$50.00 only; $100 card charges $104.50 and credits $100.00;
+($50 ACH credits $50.00; $50 card charges $53.10 and credits
+$50.00 only; $100 card charges $106.20 and credits $100.00;
 $100 ACH charges $100.00; a declined card is a friendly 402
 with nothing credited and a `failed` top_up recorded; no saved
 card is 400; Paddle not configured is 503; $25 is still 400),
-`maybeAutoReload` (a successful reload charges $52.25 and
+`maybeAutoReload` (a successful reload charges $53.10 and
 credits $50.00; a declined reload returns ok:false, credits
 nothing, records the failure, and does NOT throw; dedupe within
 24h; no saved card; at/above $10 and off are not attempted),

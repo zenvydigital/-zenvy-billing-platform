@@ -6,8 +6,8 @@
  * The wallet (Pass 19) is funded by charging the clinic's SAVED
  * payment method once through Paddle (POST /transactions,
  * collection_mode 'automatic', a one-time price for the exact total).
- * The top-up amount is $50 or $100; a card pays a 4.5% convenience
- * fee ($52.25 / $104.50 charged), ACH pays 0% ($50.00 / $100.00).
+ * The top-up amount is $50 or $100; a card pays a 6.2% convenience
+ * fee ($53.10 / $106.20 charged), ACH pays 0% ($50.00 / $100.00).
  * The wallet is credited the TOP-UP AMOUNT ONLY — the fee is
  * Paddle's cut, never wallet credit. A declined card is a friendly
  * 402 with NOTHING credited; no saved card is a 400; a
@@ -33,8 +33,8 @@
  *     key throws 'paddle_not_configured'; no customer id throws
  *     'paddle_no_customer'; a bad amount throws;
  *   - POST /wallet/topup: $50 ACH completes and credits $50.00
- *     (fee $0); $50 card completes, charges $52.25, credits $50.00
- *     ONLY; $100 card charges $104.50, credits $100.00; $100 ACH
+ *     (fee $0); $50 card completes, charges $53.10, credits $50.00
+ *     ONLY; $100 card charges $106.20, credits $100.00; $100 ACH
  *     charges $100.00, credits $100.00; the completed top_up
  *     transaction carries the Paddle transaction id; a declined
  *     card is 402 with the friendly message (no raw Paddle
@@ -64,14 +64,14 @@ process.env.PADDLE_API_KEY = 'test-paddle-api-key-for-tests-only';
 process.env.PADDLE_ENV = 'sandbox';
 const PADDLE_PRICE_IDS = {
   5000: 'pri_test_topup_5000',
-  5225: 'pri_test_topup_5225',
+  5310: 'pri_test_topup_5310',
   10000: 'pri_test_topup_10000',
-  10450: 'pri_test_topup_10450',
+  10620: 'pri_test_topup_10620',
 };
 process.env.PADDLE_TOPUP_PRICE_5000 = PADDLE_PRICE_IDS[5000];
-process.env.PADDLE_TOPUP_PRICE_5225 = PADDLE_PRICE_IDS[5225];
+process.env.PADDLE_TOPUP_PRICE_5310 = PADDLE_PRICE_IDS[5310];
 process.env.PADDLE_TOPUP_PRICE_10000 = PADDLE_PRICE_IDS[10000];
-process.env.PADDLE_TOPUP_PRICE_10450 = PADDLE_PRICE_IDS[10450];
+process.env.PADDLE_TOPUP_PRICE_10620 = PADDLE_PRICE_IDS[10620];
 
 const assert = require('node:assert/strict');
 const { newDb } = require('pg-mem');
@@ -155,22 +155,22 @@ const PROVIDER = { npi: '1234567890', taxId: '123456789', taxonomy: '103K00000X'
 
 async function main() {
   // ------------------------------------------------- charge helper (unit)
-  check('topUpPriceIdForAmount: the 4 totals map to their one-time prices (5000/5225/10000/10450)',
+  check('topUpPriceIdForAmount: the 4 totals map to their one-time prices (5000/5310/10000/10620)',
     topUpPriceIdForAmount(5000) === PADDLE_PRICE_IDS[5000]
-    && topUpPriceIdForAmount(5225) === PADDLE_PRICE_IDS[5225]
+    && topUpPriceIdForAmount(5310) === PADDLE_PRICE_IDS[5310]
     && topUpPriceIdForAmount(10000) === PADDLE_PRICE_IDS[10000]
-    && topUpPriceIdForAmount(10450) === PADDLE_PRICE_IDS[10450]
+    && topUpPriceIdForAmount(10620) === PADDLE_PRICE_IDS[10620]
     && topUpPriceIdForAmount(2500) === null && topUpPriceIdForAmount(9999) === null);
 
   paddleCalls.length = 0;
   paddleScenario = 'ok';
-  let charged = await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5225, description: 'Wallet top-up $50.00 by card' });
-  check('chargeSavedCard $52.25: returns the transaction id + completed + the exact total',
-    charged.transactionId === 'txn_test_5225' && charged.status === 'completed'
-    && charged.totalCents === 5225 && charged.currencyCode === 'USD');
+  let charged = await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5310, description: 'Wallet top-up $50.00 by card' });
+  check('chargeSavedCard $53.10: returns the transaction id + completed + the exact total',
+    charged.transactionId === 'txn_test_5310' && charged.status === 'completed'
+    && charged.totalCents === 5310 && charged.currencyCode === 'USD');
   check('chargeSavedCard: POSTs to /transactions with the one-time price for the total, the customer, collection_mode automatic, USD, quantity 1',
     lastPaddleCall().url.endsWith('/transactions') && lastPaddleCall().method === 'POST'
-    && lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5225]
+    && lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5310]
     && lastPaddleBody().items[0].quantity === 1
     && lastPaddleBody().customer_id === CUSTOMER_ID
     && lastPaddleBody().collection_mode === 'automatic'
@@ -178,34 +178,34 @@ async function main() {
     && lastPaddleBody().custom_data && lastPaddleBody().custom_data.kind === 'wallet_top_up');
   check('chargeSavedCard: it NEVER charges more than the requested total (the price IS the total — one unit, no extra line)',
     lastPaddleBody().items.length === 1
-    && Object.keys(PADDLE_PRICE_IDS).find((k) => PADDLE_PRICE_IDS[k] === lastPaddleBody().items[0].price_id) === '5225');
+    && Object.keys(PADDLE_PRICE_IDS).find((k) => PADDLE_PRICE_IDS[k] === lastPaddleBody().items[0].price_id) === '5310');
 
   charged = await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5000, description: 'Wallet top-up $50.00 by ACH' });
-  check('chargeSavedCard $50.00 (ACH): uses the $50 price, not the $52.25 card price',
+  check('chargeSavedCard $50.00 (ACH): uses the $50 price, not the $53.10 card price',
     charged.totalCents === 5000 && lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5000]);
 
   paddleScenario = 'declined';
   let threw = null;
-  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5225, description: 'declined' }); } catch (err) { threw = err; }
+  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5310, description: 'declined' }); } catch (err) { threw = err; }
   check('chargeSavedCard: a past_due transaction throws PaddleChargeError "paddle_payment_failed" (a decline)',
     threw instanceof PaddleChargeError && threw.code === 'paddle_payment_failed'
     && /declined/i.test(threw.message));
 
   paddleScenario = 'api-error';
   threw = null;
-  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5225, description: 'api error' }); } catch (err) { threw = err; }
+  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5310, description: 'api error' }); } catch (err) { threw = err; }
   check('chargeSavedCard: a Paddle API error throws "paddle_api_error" with the Paddle detail preserved',
     threw instanceof PaddleChargeError && threw.code === 'paddle_api_error'
     && /Price not found in mock/i.test(threw.message));
 
   paddleScenario = 'ok';
-  delete process.env.PADDLE_TOPUP_PRICE_5225;
+  delete process.env.PADDLE_TOPUP_PRICE_5310;
   threw = null;
-  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5225, description: 'no price' }); } catch (err) { threw = err; }
+  try { await chargeSavedCard({ customerId: CUSTOMER_ID, amountCents: 5310, description: 'no price' }); } catch (err) { threw = err; }
   check('chargeSavedCard: a total with no configured one-time price throws "paddle_no_price" (fails loudly, never charges a wrong amount)',
     threw instanceof PaddleChargeError && threw.code === 'paddle_no_price'
-    && /PADDLE_TOPUP_PRICE_5225/i.test(threw.message));
-  process.env.PADDLE_TOPUP_PRICE_5225 = PADDLE_PRICE_IDS[5225];
+    && /PADDLE_TOPUP_PRICE_5310/i.test(threw.message));
+  process.env.PADDLE_TOPUP_PRICE_5310 = PADDLE_PRICE_IDS[5310];
 
   const savedKey = process.env.PADDLE_API_KEY;
   delete process.env.PADDLE_API_KEY;
@@ -291,7 +291,7 @@ async function main() {
     && r.json.feeCents === 0 && r.json.totalCents === 5000 && r.json.paymentMethod === 'ach'
     && r.json.wallet.balanceCents === 5000 && r.json.paddleTransactionId === 'txn_test_5000'
     && /completed/i.test(r.json.note || ''));
-  check('top-up ACH: Paddle was called with the $50 price (not the $52.25 card price) — ACH charges 0% extra',
+  check('top-up ACH: Paddle was called with the $50 price (not the $53.10 card price) — ACH charges 0% extra',
     lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5000]
     && lastPaddleBody().customer_id === CUSTOMER_ID);
   check('top-up ACH: a completed top_up transaction (+5000) is recorded with the Paddle transaction id',
@@ -303,20 +303,20 @@ async function main() {
   // --- top-up success: card $50 (fee is charged, NOT credited) ------------------
   paddleCalls.length = 0;
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 5000, paymentMethod: 'card' }, ownerCookie);
-  check('POST /wallet/topup $50 card: 200, completed, $2.25 fee (4.5%), $52.25 total, balance credited $50.00 ONLY (not $52.25)',
-    r.status === 200 && r.json.status === 'completed' && r.json.feeCents === 225
-    && r.json.totalCents === 5225 && r.json.chargedCents === 5225
-    && r.json.wallet.balanceCents === 10000 && r.json.paddleTransactionId === 'txn_test_5225');
-  check('top-up card: Paddle was called with the $52.25 price (the fee is charged, not absorbed)',
-    lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5225]);
-  check('top-up card: the balance went $50.00 → $100.00 (the $2.25 fee was NOT credited)',
+  check('POST /wallet/topup $50 card: 200, completed, $3.10 fee (6.2%), $53.10 total, balance credited $50.00 ONLY (not $53.10)',
+    r.status === 200 && r.json.status === 'completed' && r.json.feeCents === 310
+    && r.json.totalCents === 5310 && r.json.chargedCents === 5310
+    && r.json.wallet.balanceCents === 10000 && r.json.paddleTransactionId === 'txn_test_5310');
+  check('top-up card: Paddle was called with the $53.10 price (the fee is charged, not absorbed)',
+    lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[5310]);
+  check('top-up card: the balance went $50.00 → $100.00 (the $3.10 fee was NOT credited)',
     (await balance()) === 10000);
 
   // --- top-up success: card $100 + ACH $100 ---------------------------------------
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 10000, paymentMethod: 'card' }, ownerCookie);
-  check('POST /wallet/topup $100 card: $4.50 fee (4.5%), $104.50 total, balance credited $100.00 (now $200.00)',
-    r.status === 200 && r.json.feeCents === 450 && r.json.totalCents === 10450
-    && r.json.wallet.balanceCents === 20000 && lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[10450]);
+  check('POST /wallet/topup $100 card: $6.20 fee (6.2%), $106.20 total, balance credited $100.00 (now $200.00)',
+    r.status === 200 && r.json.feeCents === 620 && r.json.totalCents === 10620
+    && r.json.wallet.balanceCents === 20000 && lastPaddleBody().items[0].price_id === PADDLE_PRICE_IDS[10620]);
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 10000, paymentMethod: 'ach' }, ownerCookie);
   check('POST /wallet/topup $100 ACH: $0 fee, $100 total, balance credited $100.00 (now $300.00)',
     r.status === 200 && r.json.feeCents === 0 && r.json.totalCents === 10000
@@ -366,15 +366,15 @@ async function main() {
   await q('UPDATE claim_wallets SET balance_cents = 500, auto_reload_enabled = true, auto_reload_amount_cents = 5000, auto_reload_threshold_cents = 1000 WHERE clinic_id = $1', [clinicId]);
   paddleScenario = 'ok';
   let reloaded = await maybeAutoReload(q, clinicId);
-  check('maybeAutoReload: balance $5.00 (below $10) + on + saved card → charged $52.25, credited $50.00 (balance $55.00), ok true',
+  check('maybeAutoReload: balance $5.00 (below $10) + on + saved card → charged $53.10, credited $50.00 (balance $55.00), ok true',
     reloaded && reloaded.attempted === true && reloaded.ok === true
-    && reloaded.transactionId === 'txn_test_5225' && reloaded.newBalanceCents === 5500
-    && reloaded.amountCents === 5000 && reloaded.totalCents === 5225
+    && reloaded.transactionId === 'txn_test_5310' && reloaded.newBalanceCents === 5500
+    && reloaded.amountCents === 5000 && reloaded.totalCents === 5310
     && (await balance()) === 5500);
   check('maybeAutoReload success: a completed auto_reload transaction (+5000) is recorded with the Paddle transaction id',
     (await txCount('auto_reload', 'completed')) === 1
     && (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'auto_reload' ORDER BY id DESC LIMIT 1`, [walletId])).rows[0].amount_cents === 5000
-    && /txn_test_5225/.test((await q(`SELECT description FROM wallet_transactions WHERE wallet_id = $1 AND type = 'auto_reload' ORDER BY id DESC LIMIT 1`, [walletId])).rows[0].description || ''));
+    && /txn_test_5310/.test((await q(`SELECT description FROM wallet_transactions WHERE wallet_id = $1 AND type = 'auto_reload' ORDER BY id DESC LIMIT 1`, [walletId])).rows[0].description || ''));
 
   // --- maybeAutoReload: declined (never throws) ----------------------------------------------------
   await q('UPDATE claim_wallets SET balance_cents = 500 WHERE clinic_id = $1', [clinicId]);
@@ -445,7 +445,7 @@ async function main() {
   )).rows[0];
   // Core, 1,000 used (the next claim is overage), $1.00 in the wallet,
   // auto-reload ON ($50): the submit deducts $0.45 (balance $0.55,
-  // below $10) and the reload charges $52.25 + credits $50.00.
+  // below $10) and the reload charges $53.10 + credits $50.00.
   await q("UPDATE clinics SET plan = 'core', claims_used_this_month = 1000 WHERE id = $1", [clinicId]);
   await q('UPDATE claim_wallets SET balance_cents = 100, auto_reload_enabled = true, auto_reload_amount_cents = 5000 WHERE clinic_id = $1', [clinicId]);
   const reloadsBefore = await txCount('auto_reload', 'completed');

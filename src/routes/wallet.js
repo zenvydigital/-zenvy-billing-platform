@@ -20,7 +20,7 @@
  *   POST /wallet/topup { amountCents: 5000|10000, paymentMethod: 'ach'|'card' }
  *        — charges the clinic's saved payment method once via Paddle
  *          (POST /transactions, one-time price for the exact total:
- *          $50/$100, or $52.25/$104.50 by card) and credits the
+ *          $50/$100, or $53.10/$106.20 by card) and credits the
  *          wallet the top-up amount only (the fee is Paddle's cut).
  *          No saved card → 400. A declined card → 402 (friendly
  *          message, nothing credited, the attempt is recorded).
@@ -69,7 +69,7 @@ router.get('/wallet', async (req, res, next) => {
 /**
  * POST /wallet/topup — charge a bulk top-up ($50 or $100) against
  * the clinic's saved payment method via Paddle and credit the
- * wallet. ACH is the default (0% fee); a card pays a 4.5%
+ * wallet. ACH is the default (0% fee); a card pays a 6.2%
  * convenience fee. The wallet is credited the top-up amount only
  * (the fee is Paddle's cut). No saved card → 400; a declined card
  * → 402 with a friendly message (nothing credited, the attempt is

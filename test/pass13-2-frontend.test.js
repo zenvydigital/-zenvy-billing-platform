@@ -272,7 +272,7 @@ async function main() {
   const tabsBlock = appJs.match(/const TABS = \[([\s\S]*?)\];/);
   check('TABS list is present in app.js', !!tabsBlock);
   const tabKeys = [...tabsBlock[1].matchAll(/\['([a-z0-9-]+)',/g)].map((m) => m[1]);
-  check('TABS array has 34 entries (33 + Pass 18 Test Passes; the browser saw 32 buttons because costs is owner-only)', tabKeys.length === 34);
+  check('TABS array has 36 entries (35 + Pass 24 Vault; the browser saw 33 buttons because costs is owner-only — ai-support is owner-only too)', tabKeys.length === 36);
 
   /* --- vm render harness (B1, real execution) ------------------------ */
   await vmRenderTests(tabKeys);
@@ -455,24 +455,27 @@ async function vmRenderTests(tabKeys) {
 
     // --- visible-tab counts (role-based) -----------------------------
     T.state.user = clinicUserObj; T.state.clinicId = clinicId;
-    // Clinic user: 34 − automation − costs − test-passes (all
-    // platform-owner-only) = 31.
-    check('vm: clinic user sees 31 sidebar tabs (automation + costs + test-passes hidden)', T.visibleTabs().length === 31);
+    // Clinic user: 36 − automation − costs − test-passes − ai-support
+    // (all platform-owner-only) = 32. The Vault tab IS visible to a
+    // clinic user — it shows that clinic's own compliance records.
+    check('vm: clinic user sees 32 sidebar tabs (automation + costs + test-passes + ai-support hidden)', T.visibleTabs().length === 32);
+    check('vm: clinic user DOES see the vault tab', T.visibleTabs().some(([k]) => k === 'vault'));
     check('vm: clinic user does NOT see automation or costs', !T.visibleTabs().some(([k]) => k === 'automation' || k === 'costs'));
     check('vm: clinic user does NOT see test-passes', !T.visibleTabs().some(([k]) => k === 'test-passes'));
+    check('vm: clinic user does NOT see ai-support', !T.visibleTabs().some(([k]) => k === 'ai-support'));
     T.state.user = ownerUserObj; T.state.clinicId = null;
-    // Platform owner: 34 − portal only = 33. subscribe IS shown because
+    // Platform owner: 36 − portal only = 35. subscribe IS shown because
     // isClinicOwner() is role-based (any role 'owner'); portal is the
     // only tab hidden for a user with no clinic. That is the pre-existing
     // gate — this test pins it rather than silently assuming 30.
-    check('vm: platform owner sees 33 sidebar tabs (portal hidden)', T.visibleTabs().length === 33);
+    check('vm: platform owner sees 35 sidebar tabs (portal hidden)', T.visibleTabs().length === 35);
     check('vm: platform owner does NOT see portal', !T.visibleTabs().some(([k]) => k === 'portal'));
 
     // --- B1: EVERY tab renders ---------------------------------------
     currentCookie = clinicCookie;
     T.state.user = clinicUserObj; T.state.clinicId = clinicId; T.state.clinics = [clinicObj]; T.state.branding = null;
     for (const key of tabKeys) {
-      if (key === 'costs' || key === 'test-passes') continue; // platform-only endpoints; rendered below with the owner session
+      if (key === 'costs' || key === 'test-passes' || key === 'ai-support') continue; // platform-only endpoints; rendered below with the owner session
       T.state.tab = key; T.state.cache = {};
       let html;
       try {
@@ -485,7 +488,7 @@ async function vmRenderTests(tabKeys) {
     }
     currentCookie = ownerCookie;
     T.state.user = ownerUserObj; T.state.clinicId = null; T.state.clinics = [];
-    for (const key of ['costs', 'automation', 'test-passes']) {
+    for (const key of ['costs', 'automation', 'test-passes', 'ai-support']) {
       T.state.tab = key; T.state.cache = {};
       let html;
       try {

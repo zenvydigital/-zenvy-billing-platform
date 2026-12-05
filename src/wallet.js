@@ -55,7 +55,7 @@ const PLANS = {
 const PLAN_CODES = ['core', 'growth', 'enterprise'];
 const BILLING_PERIODS = ['monthly', 'annual'];
 const TOPUP_AMOUNTS_CENTS = [5000, 10000];
-const CARD_CONVENIENCE_FEE_RATE = 0.045; // 4.5% when paying by card; ACH is 0%.
+const CARD_CONVENIENCE_FEE_RATE = 0.062; // 6.2% when paying by card; ACH is 0%.
 const AUTO_RELOAD_DEFAULT_THRESHOLD_CENTS = 1000; // $10.
 const AUTO_RELOAD_DEFAULT_AMOUNT_CENTS = 5000; // $50.
 const INSUFFICIENT_WALLET_MESSAGE =
@@ -91,13 +91,13 @@ function getPlan(code) {
 
 /**
  * Card convenience fee for a top-up (integer cents, rounded).
- * ACH is 0% (the recommended default); a card pays 4.5% so the ~5%
+ * ACH is 0% (the recommended default); a card pays 6.2% so the ~5%
  * gateway fee is covered by the clinic, not Zenvy's margin.
  */
 function cardFeeCents(amountCents, paymentMethod) {
   if (paymentMethod === 'ach') return 0;
   if (paymentMethod === 'card') return Math.round(amountCents * CARD_CONVENIENCE_FEE_RATE);
-  throw new ApiError(400, `Payment method must be 'ach' (bank transfer, 0% fee) or 'card' (4.5% convenience fee).`);
+  throw new ApiError(400, `Payment method must be 'ach' (bank transfer, 0% fee) or 'card' (6.2% convenience fee).`);
 }
 
 function validateTopUpAmount(amountCents) {
@@ -185,13 +185,13 @@ async function resetMonthlyUsageIfNeeded(q, clinic, now) {
  * Paddle wiring) and credit the wallet.
  *
  *   - The total charged is the top-up amount PLUS the card
- *     convenience fee (4.5% when paying by card, 0% for ACH) — the
+ *     convenience fee (6.2% when paying by card, 0% for ACH) — the
  *     fee is computed by cardFeeCents and the charge is made with
  *     chargeSavedCard (POST /transactions, collection_mode
  *     'automatic', a one-time price for the exact total).
  *   - The wallet is credited the TOP-UP AMOUNT ONLY — the fee is
  *     Paddle's cut, not wallet credit. A $50 card top-up charges
- *     $52.25 and credits $50.00.
+ *     $53.10 and credits $50.00.
  *   - No saved card (no paddle_customer_id on the wallet) → 400:
  *     attach a card in Billing Settings first. Nothing is recorded.
  *   - A failed charge → the attempt is recorded as a 'failed'
@@ -213,7 +213,7 @@ async function topUpWallet(q, clinicId, { amountCents, paymentMethod }) {
   const amount = validateTopUpAmount(amountCents);
   const method = paymentMethod === 'ach' ? 'ach' : paymentMethod === 'card' ? 'card' : null;
   if (!method) {
-    throw new ApiError(400, `Payment method must be 'ach' (bank transfer, 0% fee) or 'card' (4.5% convenience fee).`);
+    throw new ApiError(400, `Payment method must be 'ach' (bank transfer, 0% fee) or 'card' (6.2% convenience fee).`);
   }
   const fee = cardFeeCents(amount, method);
   const total = amount + fee;
@@ -223,7 +223,7 @@ async function topUpWallet(q, clinicId, { amountCents, paymentMethod }) {
   }
   const description = method === 'ach'
     ? `Wallet top-up $${(amount / 100).toFixed(2)} by ACH bank transfer (0% fee)`
-    : `Wallet top-up $${(amount / 100).toFixed(2)} by card (4.5% convenience fee $${(fee / 100).toFixed(2)}, total $${(total / 100).toFixed(2)})`;
+    : `Wallet top-up $${(amount / 100).toFixed(2)} by card (6.2% convenience fee $${(fee / 100).toFixed(2)}, total $${(total / 100).toFixed(2)})`;
   let charge;
   try {
     charge = await chargeSavedCard({
@@ -391,7 +391,7 @@ async function refundOverage(q, clinicId, { claimCount, amountCents, claimIds })
  * Auto-reload: when the wallet drops below its threshold and the
  * toggle is ON, charge the saved card for the reload amount
  * (Pass 19 Paddle wiring — chargeSavedCard, POST /transactions).
- * The reload amount is charged with the 4.5% card fee (auto-reload
+ * The reload amount is charged with the 6.2% card fee (auto-reload
  * always charges the saved card) and the wallet is credited the
  * reload amount only. On success an 'auto_reload' transaction is
  * recorded and { attempted: true, ok: true } is returned. On
@@ -418,7 +418,7 @@ async function maybeAutoReload(q, clinicId, wallet) {
   );
   if (recent.rows.length > 0) return { attempted: true, ok: false, deduped: true };
   const amount = Number(w.auto_reload_amount_cents) || AUTO_RELOAD_DEFAULT_AMOUNT_CENTS;
-  const fee = cardFeeCents(amount, 'card'); // auto-reload always charges the saved card (4.5% fee).
+  const fee = cardFeeCents(amount, 'card'); // auto-reload always charges the saved card (6.2% fee).
   const total = amount + fee;
   const threshold = Number(w.auto_reload_threshold_cents);
   const fail = async (reason, description) => {
@@ -452,7 +452,7 @@ async function maybeAutoReload(q, clinicId, wallet) {
   await recordTransaction(q, w.id, {
     type: 'auto_reload', status: 'completed', amountCents: amount,
     balanceAfterCents: after.balance_cents,
-    description: `Auto-reload: charged $${(total / 100).toFixed(2)} to the saved card (4.5% fee $${(fee / 100).toFixed(2)}) and credited $${(amount / 100).toFixed(2)} — Paddle transaction ${charge.transactionId || 'unknown'}.`,
+    description: `Auto-reload: charged $${(total / 100).toFixed(2)} to the saved card (6.2% fee $${(fee / 100).toFixed(2)}) and credited $${(amount / 100).toFixed(2)} — Paddle transaction ${charge.transactionId || 'unknown'}.`,
   });
   return {
     attempted: true, ok: true, transactionId: charge.transactionId,

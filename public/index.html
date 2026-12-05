@@ -24,15 +24,51 @@
         <span class="brand-sub">ABA Billing Platform</span>
       </span>
     </div>
+    <!-- Pass 24 — Gmail-style Compose pill: opens the existing
+         claim-creation form on the Claims tab (no new flow). -->
+    <button id="gwNewClaim" class="gw-new-claim" type="button" title="Create a new claim">+ New Claim</button>
     <nav class="tabs" id="tabs" aria-label="Sections"></nav>
     <button id="sideUserChip" class="side-user-chip hidden" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"></button>
   </aside>
   <div class="content">
-    <header class="topbar">
+    <!-- Pass 24 — Google Workspace signature header: hamburger +
+         brand + clinic switcher (left), global search pill with
+         filter chips (center), status pill + wallet chip + bell +
+         settings + 9-dot launcher + avatar (right). -->
+    <header class="topbar gw-topbar">
+      <button id="gwHamburger" class="gw-icon-btn" type="button" aria-label="Toggle navigation" title="Toggle navigation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <span class="gw-brand"><img class="logo-mark" src="/logo.png" alt="Zenvy Digitals logo"><span>Zenvy</span></span>
       <div id="clinicPicker" class="hidden">
         <select id="clinicSelect" class="clinicpick" aria-label="Clinic"></select>
       </div>
+      <div class="gw-search-wrap">
+        <input id="gwSearch" type="search" placeholder="Search patients, claim IDs, CPT codes…" aria-label="Search patients, claims and CPT codes" autocomplete="off">
+        <div class="gw-search-chips" role="group" aria-label="Search filter">
+          <button type="button" class="gw-chip active" data-gw-filter="all">All</button>
+          <button type="button" class="gw-chip" data-gw-filter="patients">Patients</button>
+          <button type="button" class="gw-chip" data-gw-filter="cpt">CPT 97153</button>
+          <button type="button" class="gw-chip" data-gw-filter="denied">Denied Claims</button>
+        </div>
+        <div id="gwSearchResults" class="gw-search-results hidden" role="listbox" aria-label="Search results"></div>
+      </div>
       <div class="spacer"></div>
+      <span id="gwStatusPill" class="pill" hidden></span>
+      <button id="gwWalletChip" class="gw-wallet-chip" type="button" title="Prepaid Claim Wallet — open billing">Wallet: —</button>
+      <div class="gw-pop-wrap">
+        <button id="gwBell" class="gw-icon-btn" type="button" aria-label="Notifications — things that need attention" title="Needs attention"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg><span id="gwBellCount" class="gw-bell-count hidden">0</span></button>
+        <div id="gwBellPanel" class="gw-pop hidden" role="menu" aria-label="Needs attention"></div>
+      </div>
+      <button id="gwSettingsGear" class="gw-icon-btn" type="button" data-action="goto-tab" data-tab="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.14-1.4l2.1-1.63-2-3.46-2.48 1a7 7 0 0 0-2.42-1.4L13.7 2.6h-3.4l-.36 2.51a7 7 0 0 0-2.42 1.4l-2.48-1-2 3.46 2.1 1.63a7 7 0 0 0 0 2.8l-2.1 1.63 2 3.46 2.48-1a7 7 0 0 0 2.42 1.4l.36 2.51h3.4l.36-2.51a7 7 0 0 0 2.42-1.4l2.48 1 2-3.46-2.1-1.63c.09-.46.14-.92.14-1.4z"/></svg></button>
+      <div class="gw-pop-wrap">
+        <button id="gwLauncher" class="gw-icon-btn" type="button" aria-label="Zenvy apps" title="Zenvy apps"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="5" r="1.6"/><circle cx="12" cy="5" r="1.6"/><circle cx="19" cy="5" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/><circle cx="5" cy="19" r="1.6"/><circle cx="12" cy="19" r="1.6"/><circle cx="19" cy="19" r="1.6"/></svg></button>
+        <div id="gwLauncherPanel" class="gw-pop hidden" role="menu" aria-label="Zenvy apps">
+          <button type="button" role="menuitem" data-action="goto-tab" data-tab="claims">Billing — Claims</button>
+          <button type="button" role="menuitem" data-action="goto-tab" data-tab="authorizations">Authorizations</button>
+          <button type="button" role="menuitem" data-action="goto-tab" data-tab="stedi">Stedi Logs</button>
+          <button type="button" role="menuitem" data-action="goto-tab" data-tab="vault">BAA Vault</button>
+          <button type="button" role="menuitem" data-action="goto-tab" data-tab="agent">US Support — Zenvy Agent</button>
+        </div>
+      </div>
       <button id="whoBox" class="who hidden" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account"></button>
     </header>
     <main>
@@ -80,6 +116,8 @@
     <button class="btn ghost small" id="agentFloatClose" type="button" aria-label="Close agent panel">✕</button>
   </div>
   <div class="muted" id="agentFloatTask" style="font-size:13px;padding:0 14px"></div>
+  <p class="muted" style="margin:8px 14px 0;background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:8px 10px">Never share patient names, Social Security numbers, or dates of birth here.</p>
+  <p class="muted hidden" id="agentFloatOffNote" style="margin:8px 14px 0">Support chat is turned off right now — use Talk to Human Support below, or email billing@zenvydigitals.online.</p>
   <div id="agentFloatLog" class="agent-float-log"></div>
   <div class="agent-chips" id="agentFloatChips" style="padding:0 14px 8px"></div>
   <div class="agent-float-input">
@@ -89,10 +127,26 @@
   </div>
   <div style="padding:0 14px 12px">
     <button class="btn ghost small hidden" id="agentFloatReadAloud" type="button" title="Read answers aloud">🔇 Read aloud: off</button>
+    <button class="btn ghost small" id="agentFloatEscalateBtn" type="button">Talk to Human Support</button>
   </div>
   <p class="muted hidden" id="agentFloatVoiceNote" style="padding:0 14px 12px;margin:-6px 0 0"></p>
 </div>
 <div id="toast"></div>
+<!-- Pass 24 — right-side 48px quick-tool dock (Gmail/Drive style) +
+     the shared slide-over panel the dock tools open. The AI tool
+     reuses the existing Zenvy Agent float panel — it builds no second
+     agent. -->
+<nav id="gwDock" class="gw-dock" aria-label="Quick tools">
+  <button type="button" data-gw-tool="calculator" title="15-Minute Unit Calculator" aria-label="15-Minute Unit Calculator"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></svg></button>
+  <button type="button" data-gw-tool="cpt" title="ABA CPT &amp; Modifier Cheat Sheet" aria-label="ABA CPT and Modifier Cheat Sheet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h13"/><path d="M9 7h6M9 11h6"/></svg></button>
+  <button type="button" data-gw-tool="ai" title="AI Support Assistant (read-only)" aria-label="AI Support Assistant, read-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/></svg></button>
+  <button type="button" data-gw-tool="support" title="Human Support — request a callback" aria-label="Human Support, request a callback"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13a8 8 0 0 1 16 0"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/><path d="M19 20a4 4 0 0 1-4 2h-2"/></svg></button>
+</nav>
+<aside id="gwSlideOver" class="gw-slide-over hidden" role="dialog" aria-label="Quick tool">
+  <div class="gw-slide-head"><h3 id="gwSlideTitle"></h3><button id="gwSlideClose" class="gw-icon-btn" type="button" aria-label="Close panel">✕</button></div>
+  <div id="gwSlideBody" class="gw-slide-body"></div>
+</aside>
+<div id="modalRoot"></div>
 <script src="/app.js"></script>
 <script src="/agent.js"></script>
 <script src="/pwa.js"></script>

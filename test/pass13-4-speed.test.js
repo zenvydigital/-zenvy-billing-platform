@@ -363,12 +363,14 @@ async function main() {
       console.log(`  [count] GET /agent/tasks (3 tasks): ${n} queries`);
     }
 
-    /* GET /agent/panel: 3 + 5 gather + 3 tasks + 1 audit = 12, ONE call. */
+    /* GET /agent/panel: 3 + 5 gather + 3 tasks + 1 audit + 1 kill-switch
+       read (Pass 23: widget_enabled rides with the panel so the Agent
+       tab needs no second call) = 13, ONE call. */
     {
       const { out: res, n } = await countQueries(() => get(`/api/clinics/${clinicId}/agent/panel`));
       check('GET /agent/panel returns 200', res.status === 200);
-      check('GET /agent/panel runs 12 DB queries (was 57 across two calls: watch 29 + tasks 28)',
-        n === 12);
+      check('GET /agent/panel runs 13 DB queries (was 57 across two calls: watch 29 + tasks 28)',
+        n === 13);
       check('panel carries watch + counts + tasks in one response',
         Array.isArray(res.body.watch) && res.body.watch.length >= 1
         && res.body.counts.openDenials === 1 && res.body.counts.openAr === 500
