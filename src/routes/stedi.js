@@ -62,6 +62,7 @@ const {
 } = require('../stedi');
 const { postEraLine, autoMatch } = require('./era');
 const { chargeOverageForSubmit, refundOverage } = require('../wallet');
+const { LIVE_STEDI_LOCKED_MESSAGE } = require('../npi');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -175,6 +176,19 @@ router.post('/submit', requireWrite, async (req, res, next) => {
   try {
     const creds = await getStediCredentials(req.clinic.id);
     const environment = creds.environment;
+    // Pass 21 — live-Stedi lock (PRODUCTION only). A production submit
+    // is a REAL claim to a REAL payer, so it stays locked until the
+    // clinic has passed all three gates (NPI verified + paid +
+    // wallet topped up + BAA signed — see checkLiveStediUnlocked in
+    // src/npi.js). A sandbox submit is the demo/evaluation path (no
+    // real claim, no real money) and stays open, so a test-pass
+    // clinic can evaluate the Stedi integration; the built-in
+    // simulation submit stays open too. The Test Pass gate already
+    // ran (requireActiveSubscription on this router), so an expired
+    // pass never reaches this line — its 402 stands.
+    if (environment === 'production' && !req.clinic.live_stedi_unlocked) {
+      throw new ApiError(402, LIVE_STEDI_LOCKED_MESSAGE);
+    }
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map((v) => Number(v)).filter(Number.isInteger) : [];
     if (ids.length === 0) throw new ApiError(400, 'Choose at least one claim to submit via Stedi.');
     const payerId = String(req.body.payerId || '').trim();

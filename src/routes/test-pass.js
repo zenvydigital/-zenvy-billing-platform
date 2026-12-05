@@ -37,6 +37,8 @@ const { ApiError, cleanRow } = require('../util');
 const { requireAuth, requirePlatformOwner, loadClinic } = require('../middleware');
 const { audit } = require('../audit');
 const { grantTestPass, activatePaid, testPassHoursRemaining, isValidDuration } = require('../test-pass');
+const { checkLiveStediUnlocked, GATE_LABELS } = require('../npi');
+const { maybeCreditReferral } = require('../referrals');
 
 const router = express.Router();
 router.use(requireAuth, requirePlatformOwner);
@@ -177,11 +179,87 @@ router.post('/clinics/:clinicId/test-pass', loadClinic, async (req, res, next) =
 router.post('/clinics/:clinicId/activate-paid', loadClinic, async (req, res, next) => {
   try {
     const clinic = await activatePaid(query, req.clinic.id);
+    // Pass 21 — a clinic that arrived with a referral link earns its
+    // referrer $50 the moment it becomes paid (same hook as the
+    // Paddle webhook; maybeCreditReferral is idempotent, so a clinic
+    // activated twice can never credit twice).
+    let referral = null;
+    try { referral = await maybeCreditReferral(query, req.clinic.id); } catch { /* a referral failure must never block the activation */ }
     await audit(query, {
       actor: req.user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
-      action: 'activate-paid', detail: { source: 'test-pass-admin' },
+      action: 'activate-paid', detail: { source: 'test-pass-admin', referralCredited: !!referral },
     });
-    res.json({ ok: true, clinic: cleanClinicForAdmin(clinic) });
+    res.json({ ok: true, clinic: cleanClinicForAdmin(clinic), referralCredited: !!referral });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/admin/test-pass-requests/:id/verify-npi { status: 'verified'|'failed' }
+ * Pass 21 — the Super Admin's manual NPI decision. Two cases: the
+ * NPPES lookup failed (registry outage, or a name the registry spells
+ * differently) and the owner verified the clinic by hand; or the NPI
+ * is plainly fake and the owner marks it failed. A manual 'verified'
+ * sets npi_verified on the linked clinic too (when the request
+ * already has one) — it is the same gate the unlock checks.
+ */
+router.post('/test-pass-requests/:id/verify-npi', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const status = String(req.body.status || '').trim().toLowerCase();
+    if (status !== 'verified' && status !== 'failed') {
+      throw new ApiError(400, 'Status must be verified or failed.');
+    }
+    const found = await query('SELECT * FROM test_pass_requests WHERE id = $1', [id]);
+    if (found.rows.length === 0) throw new ApiError(404, 'Test pass request not found.');
+    const request = found.rows[0];
+    const updated = (await query(
+      `UPDATE test_pass_requests SET npi_verification_status = $2 WHERE id = $1 RETURNING *`,
+      [id, status]
+    )).rows[0];
+    if (status === 'verified' && request.clinic_id) {
+      await query(
+        `UPDATE clinics SET npi_verified = TRUE, npi_verified_at = now(),
+           npi = COALESCE(npi, $2), business_email = COALESCE(business_email, $3), updated_at = now()
+         WHERE id = $1`,
+        [request.clinic_id, request.npi || null, request.business_email || null]
+      );
+    }
+    await audit(query, {
+      actor: req.user, clinicId: request.clinic_id || null, entity: 'test_pass_request', entityId: request.id,
+      action: 'verify-npi', detail: { status, npi: request.npi || null, manual: true },
+    });
+    res.json({ ok: true, request: cleanRequest(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/admin/clinics/:clinicId/unlock-live-stedi
+ * Pass 21 — re-checks the three live-Stedi gates (NPI verified +
+ * paid + wallet topped up + BAA signed) and unlocks the clinic when
+ * all three pass. When a gate is still missing it answers 409 with
+ * the exact missing gates (plain words), so the owner knows what is
+ * left — it never unlocks partially.
+ */
+router.post('/clinics/:clinicId/unlock-live-stedi', loadClinic, async (req, res, next) => {
+  try {
+    const fresh = (await query('SELECT * FROM clinics WHERE id = $1', [req.clinic.id])).rows[0];
+    const { unlocked, missing } = await checkLiveStediUnlocked(query, fresh);
+    if (!unlocked) {
+      throw new ApiError(409, `Live Stedi cannot be unlocked yet — still missing: ${missing.map((m) => GATE_LABELS[m] || m).join('; ')}.`);
+    }
+    const updated = (await query(
+      `UPDATE clinics SET live_stedi_unlocked = TRUE, updated_at = now() WHERE id = $1 RETURNING *`,
+      [req.clinic.id]
+    )).rows[0];
+    await audit(query, {
+      actor: req.user, clinicId: req.clinic.id, entity: 'clinic', entityId: req.clinic.id,
+      action: 'unlock-live-stedi', detail: { npiVerified: true, paid: true, walletToppedUp: true, baaSigned: true },
+    });
+    res.json({ ok: true, clinic: cleanClinicForAdmin(updated), note: 'Live Stedi unlocked — production submissions are now open for this clinic.' });
   } catch (err) {
     next(err);
   }

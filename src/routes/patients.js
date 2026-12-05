@@ -91,6 +91,12 @@ router.get('/patients/:id', async (req, res, next) => {
   try {
     const { rows } = await query('SELECT * FROM patients WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'Patient not found.');
+    // Pass 21 — patient record access is audited (the HIPAA record:
+    // who opened which patient's record, when). Reads of the patient
+    // LIST are not audited — only opening a single record is.
+    try {
+      await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: rows[0].id, action: 'view', detail: { initials: rows[0].initials } });
+    } catch { /* an audit failure must never block a read */ }
     res.json({ ok: true, patient: cleanPatient(rows[0]) });
   } catch (err) {
     next(err);

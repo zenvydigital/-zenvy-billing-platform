@@ -104,7 +104,7 @@ async function main() {
 
   // --- 1. pay-first signup: status 'none', NO trial --------------------
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'new@brightsteps.com', password: 'password123' },
+    { clinicName: 'Bright Steps ABA', name: 'Summit Clinic', email: 'new@brightsteps.com', password: 'Zenvy!2026-Secure' },
     null, ip(1));
   check('signup returns 201 with a clinic', r.status === 201 && r.json.clinic.name === 'Bright Steps ABA');
   check('signup creates status none (NOT trial)', r.json.clinic.subscription_status === 'none');
@@ -120,7 +120,7 @@ async function main() {
   // up and never finished, so a fresh code is sent and the response
   // puts them on the verification screen.
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'password123' },
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'Zenvy!2026-Secure' },
     null, ip(2));
   check('unverified duplicate resumes signup with a fresh code (not a 400)',
     r.status === 200 && r.json.ok === true && r.json.needsVerification === true && r.json.resumed === true && r.json.email === 'new@brightsteps.com');
@@ -144,12 +144,12 @@ async function main() {
   // (no Resend key in this phase, so verify the account in the DB and
   // sign in — the verify-code flow itself is covered by pass8-auth.)
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'new@brightsteps.com'");
-  r = await req('POST', '/api/auth/login', { email: 'new@brightsteps.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'new@brightsteps.com', password: 'Zenvy!2026-Secure' });
   check('unsubscribed clinic user can still sign in', r.status === 200 && !!r.setCookie);
   const newCookie = r.setCookie;
   // A VERIFIED duplicate is still rejected (one signup per email).
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'password123' },
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'new@brightsteps.com', password: 'Zenvy!2026-Secure' },
     null, ip(2));
   check('verified duplicate email rejected', r.status === 400 && /already exists/.test(r.json.error || ''));
   r = await req('GET', `/api/clinics/${newClinicId}/subscription`, undefined, newCookie);
@@ -236,7 +236,7 @@ async function main() {
   };
   try {
     r = await req('POST', '/api/public/start-signup',
-      { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed11@example.com', password: 'password123' },
+      { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed11@example.com', password: 'Zenvy!2026-Secure' },
       null, ip(4));
     check('live signup returns 201', r.status === 201 && r.json.clinic.subscription_status === 'none');
     const codeCall = resendCalls.find((c) => (c.to || []).includes('mailed11@example.com') && /verification code/i.test(c.subject || ''));
