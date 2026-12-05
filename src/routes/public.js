@@ -61,12 +61,13 @@ const { query, getPool } = require('../db');
 const { ApiError, cleanRow } = require('../util');
 const { hashPassword, signToken, setSessionCookie } = require('../auth');
 const { audit } = require('../audit');
-const { loadClinicSampleData } = require('../sample-data');
+const { loadClinicSampleData, loadMagicSignupDemoData } = require('../sample-data');
 const { sendTrialEmails, sendCodeEmail } = require('../trial-emails');
-const { requestCode, verifyCode } = require('../email-codes');
+const { requestCode, verifyCode, MAGIC_SIGNUP_CODE_TTL_MS } = require('../email-codes');
 const { validateStrongPassword } = require('../passwords');
 const { verifyNpi, isValidNpi, isBusinessEmail } = require('../npi');
 const { recordSignupReferral } = require('../referrals');
+const { grantTestPass } = require('../test-pass');
 
 /** A filled honeypot field means a bot — refused with a generic 400 (never named). */
 function honeypotFilled(req) {
@@ -228,15 +229,27 @@ router.post('/start-signup', async (req, res, next) => {
     // in one click from the dashboard checklist; BAA untouched;
     // real-patient gate still enforced. Best-effort: a failed load is
     // logged and the signup still succeeds.
+    // Pass 22 — the Magic NPI wizard already seeds its own demo set
+    // when the pass activates; a clinic that already has demo
+    // patients must NOT get the standard set on top of it (two demo
+    // sets would double every number on the dashboard).
     let sampleDataLoaded = false;
     try {
       const sclient = await pool.connect();
       try {
         await sclient.query('BEGIN');
-        await loadClinicSampleData((t, p) => sclient.query(t, p), clinic.id);
+        const hasDemo = await sclient.query(
+          'SELECT 1 FROM patients WHERE clinic_id = $1 AND is_demo = TRUE LIMIT 1',
+          [clinic.id]
+        );
+        if (hasDemo.rows.length === 0) {
+          await loadClinicSampleData((t, p) => sclient.query(t, p), clinic.id);
+          console.log(`[signup] sample data loaded for clinic ${clinic.id}`);
+        } else {
+          console.log(`[signup] demo data already present for clinic ${clinic.id} (Magic NPI wizard) — standard set skipped`);
+        }
         await sclient.query('COMMIT');
         sampleDataLoaded = true;
-        console.log(`[signup] sample data loaded for clinic ${clinic.id}`);
       } catch (err) {
         await sclient.query('ROLLBACK');
         console.error(`[signup] sample data load failed for clinic ${clinic.id}: ${err.message}`);
@@ -384,6 +397,295 @@ router.post('/test-pass-request', async (req, res, next) => {
       [clinicName, doctorName, email, phone, duration, npi, businessEmail, npiStatus]
     );
     res.status(201).json({ ok: true, requestId: ins.rows[0].id, npiVerified: true, npiVerificationStatus: npiStatus });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/signup/lookup — Pass 22, Step 1: Instant Clinic
+ * Lookup (15 seconds). ONLY 4 fields: 10-digit US NPI, Work Email,
+ * Phone, Preferred Evaluation Pass (1 Day / 3 Days). The NPI is
+ * verified live against the NPPES NPI Registry (the Pass 21
+ * verifier, reused) and the official clinic name, practice address,
+ * city/state and taxonomy are auto-filled and returned. An invalid /
+ * inactive / not-found NPI is a plain 400 and NO session is created
+ * — signup is blocked immediately. A free personal email is accepted
+ * but tagged for "Pending Super Admin Verification". On success the
+ * 6-digit OTP is sent by the existing email-code flow (purpose
+ * 'magic_signup', 10-minute expiry) and the session moves to
+ * otp_pending. A repeat lookup for the same NPI + email reuses the
+ * open session instead of spamming the admin queue.
+ */
+router.post('/signup/lookup', async (req, res, next) => {
+  try {
+    // Pass 21 — honeypot first (a bot never reaches the rate limiter).
+    if (honeypotFilled(req)) {
+      throw new ApiError(400, 'Something went wrong — please try again.');
+    }
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many requests from this address — please try again in an hour.');
+    }
+    const npi = String(req.body.npi || '').trim();
+    const workEmail = String(req.body.workEmail || req.body.work_email || req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const duration = Number(req.body.preferredDurationHours ?? req.body.preferred_duration_hours ?? req.body.durationHours);
+    if (duration !== 24 && duration !== 72) throw new ApiError(400, 'Test pass duration must be 1 day (24 hours) or 3 days (72 hours).');
+    if (!isValidNpi(npi)) throw new ApiError(400, 'A 10-digit US NPI is required — only real US ABA clinics get access.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(workEmail)) throw new ApiError(400, 'A valid work email address is required.');
+    if (!phone) throw new ApiError(400, 'Phone number is required.');
+    // Verify the NPI live against the NPPES registry. A failed
+    // verification is a plain 400 (fail closed: no access on an
+    // unverified NPI) and NO session is created.
+    const npiResult = await verifyNpi(npi);
+    if (!npiResult.valid) throw new ApiError(400, npiResult.reason || 'That NPI could not be verified — only real US clinics get access.');
+    const emailType = isBusinessEmail(workEmail) ? 'work' : 'free';
+    // Reuse an open session for the same NPI + email (a repeat lookup
+    // must not spam the admin queue with a duplicate row).
+    const open = await query(
+      `SELECT * FROM signup_sessions WHERE npi = $1 AND work_email = $2
+         AND status IN ('step1', 'otp_pending') ORDER BY id DESC LIMIT 1`,
+      [npi, workEmail]
+    );
+    let session;
+    if (open.rows.length > 0) {
+      session = (await query(
+        `UPDATE signup_sessions SET clinic_name = $2, practice_address = $3, city = $4, state = $5,
+           taxonomy = $6, email_type = $7, phone = $8, preferred_duration_hours = $9, last_step_at = now()
+         WHERE id = $1 RETURNING *`,
+        [open.rows[0].id, npiResult.name, npiResult.address, npiResult.city, npiResult.state, npiResult.taxonomy, emailType, phone, duration]
+      )).rows[0];
+    } else {
+      session = (await query(
+        `INSERT INTO signup_sessions
+           (npi, clinic_name, practice_address, city, state, taxonomy, work_email, email_type, phone, preferred_duration_hours, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'step1') RETURNING *`,
+        [npi, npiResult.name, npiResult.address, npiResult.city, npiResult.state, npiResult.taxonomy, workEmail, emailType, phone, duration]
+      )).rows[0];
+    }
+    // The OTP is sent by the existing email-code flow (purpose
+    // 'magic_signup', 10-minute expiry). Best-effort, like the account
+    // signup: a failed send never fails the lookup — the user retries
+    // via resend-otp, which is the recovery path.
+    let codeEmailSent = false;
+    let emailError;
+    try {
+      const code = await requestCode({ email: workEmail, purpose: 'magic_signup', ttlMs: MAGIC_SIGNUP_CODE_TTL_MS });
+      const outcome = await sendCodeEmail({ to: workEmail, code, purpose: 'magic_signup' });
+      codeEmailSent = !!outcome.delivered;
+      if (!codeEmailSent) emailError = outcome.error || 'We could not send the verification code.';
+    } catch (err) {
+      console.error(`[magic-signup] code failed for ${workEmail}: ${err.message}`);
+      codeEmailSent = false;
+      emailError = err.message || 'We could not send the verification code.';
+    }
+    if (codeEmailSent) {
+      await query(`UPDATE signup_sessions SET status = 'otp_pending', last_step_at = now() WHERE id = $1`, [session.id]);
+      session.status = 'otp_pending';
+    }
+    res.status(201).json({
+      ok: true,
+      sessionId: session.id,
+      clinic: {
+        name: npiResult.name,
+        address: npiResult.address,
+        city: npiResult.city,
+        state: npiResult.state,
+        taxonomy: npiResult.taxonomy,
+      },
+      emailType,
+      needsSuperAdminVerification: emailType === 'free',
+      codeEmailSent,
+      ...(emailError ? { emailError } : {}),
+      note: emailType === 'free'
+        ? 'Your clinic was found — but a free personal email needs Super Admin verification before live billing. Your test pass still starts now.'
+        : 'Your clinic was found — check your email for the 6-digit code (it expires in 10 minutes).',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/signup/verify-otp — Pass 22, Step 2: Email OTP +
+ * Pre-Loaded Sandbox. Checks the 6-digit code against the existing
+ * email-code flow (purpose 'magic_signup' — a wrong or expired code
+ * is the generic 400 and the pass is NOT activated). On success the
+ * 24h or 72h Evaluation Pass activates IMMEDIATELY via the existing
+ * grantTestPass (the clinic is created or linked by email, the same
+ * way the test-pass approval does) and the pre-loaded ABA Demo
+ * Environment is seeded (5 sample patients, authorizations 97153 +
+ * 97155, 3 sample claims — all is_demo, cleared by the existing
+ * 1-click demo remove). Replaying an already-activated session
+ * returns the same answer without re-checking the (consumed) code.
+ */
+router.post('/signup/verify-otp', async (req, res, next) => {
+  try {
+    // Pass 21 — honeypot first (a bot never reaches the rate limiter).
+    if (honeypotFilled(req)) {
+      throw new ApiError(400, 'Something went wrong — please try again.');
+    }
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many requests from this address — please try again in an hour.');
+    }
+    const sessionId = Number(req.body.sessionId);
+    const otp = String(req.body.otp || req.body.code || '').trim();
+    if (!Number.isFinite(sessionId) || sessionId <= 0) throw new ApiError(400, 'This signup session is not valid — start again from Step 1.');
+    if (!/^\d{6}$/.test(otp)) throw new ApiError(400, 'Enter the 6-digit code we emailed you.');
+    const found = await query('SELECT * FROM signup_sessions WHERE id = $1', [sessionId]);
+    if (found.rows.length === 0) throw new ApiError(400, 'This signup session is not valid — start again from Step 1.');
+    const session = found.rows[0];
+    if (session.status === 'frozen') throw new ApiError(400, 'This signup was frozen by the Super Admin — email billing@zenvydigitals.online.');
+    if (session.status === 'active' || session.status === 'live') {
+      // Already activated — idempotent replay (the code was consumed
+      // on the first success, so it must not be re-checked).
+      const clinicRows = session.clinic_id
+        ? await query('SELECT * FROM clinics WHERE id = $1', [session.clinic_id])
+        : { rows: [] };
+      const clinic = clinicRows.rows[0] || null;
+      return res.json({
+        ok: true,
+        alreadyActive: true,
+        sessionId: session.id,
+        clinic: clinic ? cleanRow(clinic, [], ['trial_ends_at']) : null,
+        passExpiresAt: clinic ? clinic.test_pass_expires_at : null,
+        durationHours: session.preferred_duration_hours,
+      });
+    }
+    // The OTP check (existing flow, purpose magic_signup, 10-minute
+    // expiry). Every failure is the generic 400 — the pass is NOT
+    // activated and the session stays otp_pending.
+    await verifyCode({ email: session.work_email, purpose: 'magic_signup', code: otp });
+
+    const pool = getPool();
+    const client = await pool.connect();
+    let clinic;
+    let demo;
+    try {
+      await client.query('BEGIN');
+      const q = (t, p) => client.query(t, p);
+      // Create (or link) the clinic by email — the same rule as the
+      // test-pass approval (a second wizard run for the same email
+      // reuses the clinic, never a duplicate). The NPI was verified
+      // live via NPPES in Step 1, so the clinic is stamped verified.
+      const email = String(session.work_email || '').trim().toLowerCase();
+      const existing = await q(
+        'SELECT * FROM clinics WHERE lower(contact_email) = $1 ORDER BY id ASC LIMIT 1',
+        [email]
+      );
+      if (existing.rows.length > 0) {
+        clinic = existing.rows[0];
+        await q(
+          `UPDATE clinics SET npi = COALESCE(npi, $2), npi_verified = TRUE, npi_verified_at = now(),
+             business_email = COALESCE(business_email, $3), updated_at = now() WHERE id = $1`,
+          [clinic.id, session.npi, email]
+        );
+      } else {
+        clinic = (await q(
+          `INSERT INTO clinics (name, contact_name, contact_email, phone, subscription_status, subscription_plan, access_status, npi, npi_verified, npi_verified_at, business_email)
+           VALUES ($1, NULL, $2, $3, 'none', 'platform-500', 'test_pass', $4, TRUE, now(), $2) RETURNING *`,
+          [session.clinic_name, email, session.phone, session.npi]
+        )).rows[0];
+        await audit(q, {
+          actor: null, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
+          action: 'create', detail: { name: session.clinic_name, source: 'magic-signup', sessionId: session.id },
+        });
+      }
+      // The pass activates IMMEDIATELY — the existing grantTestPass,
+      // no second pass mechanism.
+      clinic = await grantTestPass(q, clinic.id, session.preferred_duration_hours, null);
+      // The pre-loaded sandbox — but only when the clinic has no demo
+      // data yet (a second wizard run for the same email must not
+      // seed a second demo set on top of the first).
+      const hasDemo = await q(
+        'SELECT 1 FROM patients WHERE clinic_id = $1 AND is_demo = TRUE LIMIT 1',
+        [clinic.id]
+      );
+      if (hasDemo.rows.length === 0) {
+        demo = await loadMagicSignupDemoData(q, clinic.id);
+        demo.alreadyLoaded = false;
+      } else {
+        demo = { patients: 0, authorizations: 0, sessions: 0, claims: 0, alreadyLoaded: true };
+      }
+      await q(
+        `UPDATE signup_sessions SET otp_verified = TRUE, status = 'active', clinic_id = $1, last_step_at = now() WHERE id = $2`,
+        [clinic.id, session.id]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    await audit(query, {
+      actor: null, clinicId: clinic.id, entity: 'signup_session', entityId: session.id,
+      action: 'otp-verified', detail: { email: session.work_email, durationHours: session.preferred_duration_hours, clinicId: clinic.id, demoPatients: demo.patients, demoClaims: demo.claims },
+      ip,
+    });
+    res.json({
+      ok: true,
+      sessionId: session.id,
+      clinic: cleanRow(clinic, [], ['trial_ends_at']),
+      passExpiresAt: clinic.test_pass_expires_at,
+      durationHours: session.preferred_duration_hours,
+      demo,
+      note: `Your ${session.preferred_duration_hours === 24 ? '1-day' : '3-day'} test pass is active — your demo clinic is loaded (5 sample patients, 3 sample claims). Create your account to sign in.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/signup/resend-otp — a fresh code for an open
+ * wizard session (Step 2's "Send a new code" link). The 5/hour
+ * per-email limit lives in requestCode itself. A finished session
+ * (active/live) has nothing to resend.
+ */
+router.post('/signup/resend-otp', async (req, res, next) => {
+  try {
+    if (honeypotFilled(req)) {
+      throw new ApiError(400, 'Something went wrong — please try again.');
+    }
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many requests from this address — please try again in an hour.');
+    }
+    const sessionId = Number(req.body.sessionId);
+    if (!Number.isFinite(sessionId) || sessionId <= 0) throw new ApiError(400, 'This signup session is not valid — start again from Step 1.');
+    const found = await query('SELECT * FROM signup_sessions WHERE id = $1', [sessionId]);
+    if (found.rows.length === 0) throw new ApiError(400, 'This signup session is not valid — start again from Step 1.');
+    const session = found.rows[0];
+    if (session.status === 'active' || session.status === 'live') {
+      return res.json({ ok: true, alreadyActive: true, message: 'Your test pass is already active — create your account to sign in.' });
+    }
+    if (session.status === 'frozen') throw new ApiError(400, 'This signup was frozen by the Super Admin — email billing@zenvydigitals.online.');
+    const email = session.work_email;
+    let codeEmailSent = false;
+    let emailError;
+    try {
+      const code = await requestCode({ email, purpose: 'magic_signup', ttlMs: MAGIC_SIGNUP_CODE_TTL_MS });
+      const outcome = await sendCodeEmail({ to: email, code, purpose: 'magic_signup' });
+      codeEmailSent = !!outcome.delivered;
+      if (!codeEmailSent) emailError = outcome.error || 'We could not send the verification code.';
+    } catch (err) {
+      // A 429 from the code rate limit surfaces; a send failure stays
+      // a plain 200 with the real outcome.
+      if (err instanceof ApiError) throw err;
+      console.error(`[magic-signup] resend failed for ${email}: ${err.message}`);
+      codeEmailSent = false;
+      emailError = err.message || 'We could not send the verification code.';
+    }
+    await query(`UPDATE signup_sessions SET status = 'otp_pending', last_step_at = now() WHERE id = $1`, [session.id]);
+    res.json({
+      ok: true,
+      codeEmailSent,
+      ...(emailError ? { emailError } : {}),
+      message: codeEmailSent ? 'A new code is on its way — it expires in 10 minutes.' : 'We could not send the code — email billing@zenvydigitals.online',
+    });
   } catch (err) {
     next(err);
   }
