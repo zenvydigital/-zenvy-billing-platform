@@ -62,9 +62,16 @@ router.post('/patients', requireWrite, async (req, res, next) => {
     let patient;
     try {
       const ins = await query(
-        `INSERT INTO patients (clinic_id, initials, payer, member_id)
-         VALUES ($1, $2, $3, $4) RETURNING *`,
-        [req.clinic.id, initials, req.body.payer || null, req.body.member_id || null]
+        `INSERT INTO patients (clinic_id, initials, payer, member_id,
+           first_name, last_name, date_of_birth, gender,
+           address_line1, address_line2, city, state, zip)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+        [req.clinic.id, initials, req.body.payer || null, req.body.member_id || null,
+          req.body.first_name || null, req.body.last_name || null,
+          req.body.date_of_birth || null,
+          (String(req.body.gender || '').trim().toUpperCase() || null),
+          req.body.address_line1 || null, req.body.address_line2 || null,
+          req.body.city || null, req.body.state || null, req.body.zip || null]
       );
       patient = ins.rows[0];
     } catch (err) {
@@ -84,6 +91,12 @@ router.get('/patients/:id', async (req, res, next) => {
   try {
     const { rows } = await query('SELECT * FROM patients WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
     if (rows.length === 0) throw new ApiError(404, 'Patient not found.');
+    // Pass 21 — patient record access is audited (the HIPAA record:
+    // who opened which patient's record, when). Reads of the patient
+    // LIST are not audited — only opening a single record is.
+    try {
+      await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: rows[0].id, action: 'view', detail: { initials: rows[0].initials } });
+    } catch { /* an audit failure must never block a read */ }
     res.json({ ok: true, patient: cleanPatient(rows[0]) });
   } catch (err) {
     next(err);
@@ -101,7 +114,7 @@ router.patch('/patients/:id', requireWrite, async (req, res, next) => {
     if (req.body.status !== undefined && !['active', 'discharged'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be active or discharged.');
     }
-    const updated = await applyMerge(query, 'patients', rows[0], ['initials', 'payer', 'member_id', 'status'], req.body);
+    const updated = await applyMerge(query, 'patients', rows[0], ['initials', 'payer', 'member_id', 'status', 'first_name', 'last_name', 'date_of_birth', 'gender', 'address_line1', 'address_line2', 'city', 'state', 'zip'], req.body);
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'patient', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, patient: cleanPatient(updated) });
   } catch (err) {

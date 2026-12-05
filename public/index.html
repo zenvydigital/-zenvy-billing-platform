@@ -42,6 +42,11 @@
           <span class="muted"> — Clearinghouse submits and vendor connections run on the built-in simulator until the real vendor accounts and approvals are in place. Nothing here talks to a real payer yet.</span>
           <span class="sim-short">Simulation mode — vendor connections run on the simulator, not real payers yet.</span>
         </div>
+        <!-- Pass 18 — Test Pass countdown / upgrade banner. Filled by
+             refreshTestPassBanner() (app.js) from the current clinic's
+             Test Pass state; empty + hidden for paid clinics and
+             clinics that never had a pass. -->
+        <div class="card" id="testPassBanner"></div>
         <div id="tabContent">
           <div class="card skeleton" aria-busy="true">
             <span class="skel skel-title"></span>

@@ -267,6 +267,18 @@ main .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; width: 
 }
 #simBanner .pill { flex: 0 0 auto; margin-top: 1px; }
 #simBanner .muted { font-size: 13px; line-height: 1.5; }
+/* Pass 18 — Test Pass banner: same slim strip as #simBanner, hidden
+   until refreshTestPassBanner() fills it. .urgent (under 6 hours left,
+   or expired) uses the red tint, like .pill.bad. */
+#testPassBanner { display: none; }
+#testPassBanner.show {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 16px; background: var(--hover);
+  border-color: var(--line-soft); box-shadow: none; font-size: 13px;
+}
+#testPassBanner.show.urgent { background: var(--red-bg); border-color: var(--red-line); }
+#testPassBanner .pill { flex: 0 0 auto; margin-top: 1px; }
+#testPassBanner .btn { flex: 0 0 auto; }
 /* Short one-line banner text (Pass 13.2): shown only on ≤480px phones,
    where the full text eats ~6 lines. Hidden on desktop. */
 #simBanner .sim-short { display: none; }

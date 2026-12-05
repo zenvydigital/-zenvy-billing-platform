@@ -64,6 +64,14 @@ const { audit } = require('../audit');
 const { loadClinicSampleData } = require('../sample-data');
 const { sendTrialEmails, sendCodeEmail } = require('../trial-emails');
 const { requestCode, verifyCode } = require('../email-codes');
+const { validateStrongPassword } = require('../passwords');
+const { verifyNpi, isValidNpi, isBusinessEmail } = require('../npi');
+const { recordSignupReferral } = require('../referrals');
+
+/** A filled honeypot field means a bot — refused with a generic 400 (never named). */
+function honeypotFilled(req) {
+  return String(req.body.website || '').trim() !== '';
+}
 
 const router = express.Router();
 
@@ -88,6 +96,10 @@ function rateLimited(ip) {
 
 router.post('/start-signup', async (req, res, next) => {
   try {
+    // Pass 21 — honeypot first (a bot never reaches the rate limiter).
+    if (honeypotFilled(req)) {
+      throw new ApiError(400, 'Something went wrong — please try again.');
+    }
     const ip = clientIp(req);
     if (rateLimited(ip)) {
       throw new ApiError(429, 'Too many signups from this address — please try again in an hour.');
@@ -100,7 +112,8 @@ router.post('/start-signup', async (req, res, next) => {
     if (!clinicName) throw new ApiError(400, 'Clinic name is required.');
     if (!name) throw new ApiError(400, 'Your name is required.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid work email address is required.');
-    if (password.length < 8) throw new ApiError(400, 'Password must be at least 8 characters.');
+    // Pass 21 — strong passwords (12+ chars, upper + lower + number + special).
+    validateStrongPassword(password);
 
     // ONE signup per email — but an existing UNVERIFIED account is not
     // a dead end: the owner started signing up and never finished
@@ -132,14 +145,36 @@ router.post('/start-signup', async (req, res, next) => {
     const client = await pool.connect();
     let clinic;
     let user;
+    let reusedTestPassClinic = false;
     try {
       await client.query('BEGIN');
       const q = (t, p) => client.query(t, p);
-      clinic = (await q(
-        `INSERT INTO clinics (name, contact_name, contact_email, subscription_status, subscription_plan, trial_ends_at)
-         VALUES ($1, $2, $3, 'none', 'platform-500', NULL) RETURNING *`,
-        [clinicName, name, email]
+      // Pass 18 — a clinic whose Test Pass was already approved by the
+      // owner exists (created by POST /test-pass-requests/:id/approve)
+      // but has no owner account yet. The doctor signs up here to
+      // create that account — reuse the approved clinic instead of
+      // creating a duplicate. Only clinics with NO users at all are
+      // reused (a clinic that already has an owner keeps its own
+      // signup); the lookup runs inside this transaction so two
+      // concurrent signups cannot both claim the same clinic.
+      // (LEFT JOIN + IS NULL, not NOT EXISTS — the in-memory test DB
+      // (pg-mem) cannot resolve a correlated outer alias inside
+      // NOT EXISTS; the two forms are equivalent.)
+      const approved = (await q(
+        `SELECT c.* FROM clinics c LEFT JOIN users u ON u.clinic_id = c.id
+          WHERE lower(c.contact_email) = $1 AND u.id IS NULL`,
+        [email]
       )).rows[0];
+      if (approved) {
+        clinic = approved;
+        reusedTestPassClinic = true;
+      } else {
+        clinic = (await q(
+          `INSERT INTO clinics (name, contact_name, contact_email, subscription_status, subscription_plan, trial_ends_at)
+           VALUES ($1, $2, $3, 'none', 'platform-500', NULL) RETURNING *`,
+          [clinicName, name, email]
+        )).rows[0];
+      }
       const hash = await hashPassword(password);
       user = (await q(
         `INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified)
@@ -159,8 +194,23 @@ router.post('/start-signup', async (req, res, next) => {
 
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
-      action: 'create', detail: { name: clinicName, source: 'public-signup' },
+      action: reusedTestPassClinic ? 'test-pass-link' : 'create',
+      detail: reusedTestPassClinic
+        ? { name: clinicName, source: 'public-signup', testPass: true }
+        : { name: clinicName, source: 'public-signup' },
     });
+    // Pass 21 — a signup that arrived with a referral link (?ref=<code>
+    // or referralCode in the body) creates a 'pending' referral row.
+    // A bad/unknown code is ignored silently — it never blocks a
+    // signup — and a referral failure never fails the signup either.
+    try {
+      const referralCode = String(req.body.referralCode || req.body.ref || '').trim();
+      if (referralCode) {
+        await recordSignupReferral(query, { code: referralCode, referredEmail: email, referredClinicId: clinic.id });
+      }
+    } catch (err) {
+      console.error(`[signup] referral record failed for clinic ${clinic.id}: ${err.message}`);
+    }
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'user', entityId: user.id,
       action: 'create', detail: { email, role: 'clinic', source: 'public-signup' },
@@ -231,12 +281,23 @@ router.post('/start-signup', async (req, res, next) => {
       emailError = err.message || 'We could not send the verification code.';
     }
 
+    // Pass 18 — a reused Test Pass clinic already has a live pass:
+    // the note says so (with its expiry date, MM/DD/YYYY) instead of
+    // telling the clinic to subscribe first.
+    const passLive = clinic.access_status === 'test_pass' && clinic.test_pass_expires_at
+      && new Date(clinic.test_pass_expires_at).getTime() > Date.now();
+    let signupNote = 'Account created — check your email for the 6-digit verification code, then complete your $500/month subscription to start using Zenvy.';
+    if (passLive) {
+      const d = new Date(clinic.test_pass_expires_at);
+      const passDate = `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`;
+      signupNote = `Account created — check your email for the 6-digit verification code. Your 1-to-3-day test pass is active until ${passDate} — upgrade to the $500/month plan before then to keep access.`;
+    }
     const body = {
       ok: true,
       needsVerification: true,
       email,
       clinic: cleanRow(clinic, [], ['trial_ends_at']),
-      note: 'Account created — check your email for the 6-digit verification code, then complete your $500/month subscription to start using Zenvy.',
+      note: signupNote,
       sampleDataLoaded,
       codeEmailSent,
     };
@@ -254,6 +315,12 @@ router.post('/start-signup', async (req, res, next) => {
  * ended; new clinics subscribe for $500/month first. Kept as a 410
  * with a plain message so old links, bookmarks and the website's old
  * #trial hash get an answer instead of a dead end.
+ *
+ * POST /api/public/test-pass-request — Pass 18. Website 1's "Request
+ * 1-to-3 Day Clinic Test Pass" form. No auth. Validates every field
+ * and stores a PENDING request for the Super Admin to approve (24h
+ * or 72h) or reject (see routes/test-pass.js). Never "Free Trial" —
+ * it is always a Test Pass.
  */
 router.post('/start-trial', (req, res) => {
   res.status(410).json({
@@ -261,6 +328,65 @@ router.post('/start-trial', (req, res) => {
     error: 'The free trial has ended — subscribe for $500/month to start.',
     subscribeUrl: '/#subscribe',
   });
+});
+
+/**
+ * POST /api/public/test-pass-request — Pass 18. Website 1's "Request
+ * 1-to-3 Day Clinic Test Pass" form (no auth). The strict 1-to-3-day
+ * rule: preferredDurationHours must be 24 (1 day) or 72 (3 days) —
+ * nothing else, under any circumstances. A pending request is stored
+ * for the Super Admin; nothing is activated here.
+ *
+ * Pass 21 — NPI verification is MANDATORY: the request now REQUIRES
+ * a 10-digit US NPI + a business email. The NPI is verified live
+ * against the NPPES NPI Registry (a failed verification is a 400 —
+ * only real US clinics get access). A free personal email
+ * (gmail, yahoo, …) is accepted but flagged manual_review, so the
+ * Super Admin sees a "Free email — manual review" tag.
+ * NOTE: Website 1's form posts to the Cloudflare Worker (not this
+ * endpoint) — the Worker payload should carry npi + business_email
+ * too, and this endpoint is the shape it must match.
+ */
+router.post('/test-pass-request', async (req, res, next) => {
+  try {
+    // Pass 21 — honeypot first (a bot never reaches the rate limiter).
+    if (honeypotFilled(req)) {
+      throw new ApiError(400, 'Something went wrong — please try again.');
+    }
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many requests from this address — please try again in an hour.');
+    }
+    const clinicName = String(req.body.clinicName || req.body.clinic_name || '').trim();
+    const doctorName = String(req.body.doctorName || req.body.doctor_name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const npi = String(req.body.npi || '').trim();
+    const businessEmail = String(req.body.businessEmail || req.body.business_email || email).trim().toLowerCase();
+    const duration = Number(req.body.preferredDurationHours ?? req.body.preferred_duration_hours ?? req.body.durationHours);
+    if (!clinicName) throw new ApiError(400, 'Clinic name is required.');
+    if (!doctorName) throw new ApiError(400, 'Doctor / admin name is required.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid work email address is required.');
+    if (!phone) throw new ApiError(400, 'Phone number is required.');
+    if (duration !== 24 && duration !== 72) throw new ApiError(400, 'Test pass duration must be 1 day (24 hours) or 3 days (72 hours).');
+    if (!isValidNpi(npi)) throw new ApiError(400, 'A 10-digit US NPI is required — only real US ABA clinics get access.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(businessEmail)) throw new ApiError(400, 'A valid business email address is required.');
+    // Pass 21 — verify the NPI live against the NPPES registry. A
+    // failed verification is a plain 400 (fail closed: no access on
+    // an unverified NPI). A free personal email is accepted but
+    // flagged manual_review for the Super Admin.
+    const npiResult = await verifyNpi(npi);
+    if (!npiResult.valid) throw new ApiError(400, npiResult.reason || 'That NPI could not be verified — only real US clinics get access.');
+    const npiStatus = isBusinessEmail(businessEmail) ? 'verified' : 'manual_review';
+    const ins = await query(
+      `INSERT INTO test_pass_requests (clinic_name, doctor_name, email, phone, preferred_duration_hours, npi, business_email, npi_verification_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [clinicName, doctorName, email, phone, duration, npi, businessEmail, npiStatus]
+    );
+    res.status(201).json({ ok: true, requestId: ins.rows[0].id, npiVerified: true, npiVerificationStatus: npiStatus });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
@@ -421,7 +547,8 @@ router.post('/reset-password', async (req, res, next) => {
     const code = String(req.body.code || '').trim();
     const newPassword = String(req.body.newPassword || '');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid email address is required.');
-    if (newPassword.length < 8) throw new ApiError(400, 'New password must be at least 8 characters.');
+    // Pass 21 — strong passwords (12+ chars, upper + lower + number + special).
+    validateStrongPassword(newPassword);
     if (!code) throw new ApiError(400, 'Enter the 6-digit code we emailed you.');
     await verifyCode({ email, purpose: 'password_reset', code });
 

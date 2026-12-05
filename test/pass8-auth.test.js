@@ -113,7 +113,7 @@ async function main() {
   }
   async function signup(email, n, clinicName) {
     const r = await req('POST', '/api/public/start-signup',
-      { clinicName: clinicName || `Clinic ${email}`, name: 'Test Owner', email, password: 'password123' },
+      { clinicName: clinicName || `Clinic ${email}`, name: 'Test Owner', email, password: 'Zenvy!2026-Secure' },
       null, ip(n));
     assert.equal(r.status, 201, `signup for ${email} returns 201 (got ${r.status}: ${JSON.stringify(r.json)})`);
     return r;
@@ -152,7 +152,7 @@ async function main() {
   check('stored hash matches the emailed code', await bcrypt.compare(trialCode, dbRows.rows[0].code_hash));
 
   // --- login + authed endpoint before verification --------------------
-  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'Zenvy!2026-Secure' });
   check('login before verification → 403 needsVerification', r.status === 403 && r.json.needsVerification === true && r.json.email === 'trial@pass8.com');
   check('blocked login sets no session cookie', !r.setCookie);
   r = await req('GET', '/api/auth/me');
@@ -171,7 +171,7 @@ async function main() {
   check('notify email sent to Zenvy at verification', resendCalls.some((c) => (c.to || []).includes('billing@zenvydigitals.online')));
   dbRows = await memPool.query("SELECT email_verified FROM users WHERE email = 'trial@pass8.com'");
   check('user is verified in the DB after the code', dbRows.rows[0].email_verified === true);
-  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'Zenvy!2026-Secure' });
   check('login works after verification', r.status === 200 && !!r.setCookie);
 
   // --- a consumed code cannot be reused -------------------------------
@@ -257,20 +257,20 @@ async function main() {
   await signup('reset@pass8.com', 17, 'Reset Clinic');
   r = await verify('reset@pass8.com', latestCode('reset@pass8.com', /verification code/i));
   check('reset-test user verified', r.status === 200 && !!r.setCookie);
-  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'Zenvy!2026-Secure' });
   check('reset-test user logs in with the old password', r.status === 200 && !!r.setCookie);
   const resetOldCookie = r.setCookie;
   r = await req('POST', '/api/public/forgot-password', { email: 'reset@pass8.com' });
   check('forgot-password for the reset-test user → 200', r.status === 200);
   const resetCode = latestCode('reset@pass8.com', /password reset code/i);
-  r = await req('POST', '/api/public/reset-password', { email: 'reset@pass8.com', code: resetCode, newPassword: 'newpassword456' });
+  r = await req('POST', '/api/public/reset-password', { email: 'reset@pass8.com', code: resetCode, newPassword: 'NewPass!2026-Reset' });
   check('reset with the correct code → 200', r.status === 200 && /Password updated/.test(r.json.message || ''));
   check('reset does NOT auto-sign-in', !r.setCookie);
   r = await req('GET', '/api/auth/me', undefined, resetOldCookie);
   check('OLD session cookie is rejected after reset (401 — token_version bump)', r.status === 401);
-  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'Zenvy!2026-Secure' });
   check('old password no longer works after reset', r.status === 401);
-  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'newpassword456' });
+  r = await req('POST', '/api/auth/login', { email: 'reset@pass8.com', password: 'NewPass!2026-Reset' });
   check('new password works after reset', r.status === 200 && !!r.setCookie);
   dbRows = await memPool.query("SELECT token_version, email_verified FROM users WHERE email = 'reset@pass8.com'");
   check('reset bumped token_version and kept the account verified', dbRows.rows[0].token_version === 1 && dbRows.rows[0].email_verified === true);
@@ -280,27 +280,27 @@ async function main() {
   r = await verify('resetwrong@pass8.com', latestCode('resetwrong@pass8.com', /verification code/i));
   check('reset-wrong-test user verified', r.status === 200 && !!r.setCookie);
   await req('POST', '/api/public/forgot-password', { email: 'resetwrong@pass8.com' });
-  r = await req('POST', '/api/public/reset-password', { email: 'resetwrong@pass8.com', code: '000000', newPassword: 'newpassword456' });
+  r = await req('POST', '/api/public/reset-password', { email: 'resetwrong@pass8.com', code: '000000', newPassword: 'NewPass!2026-Reset' });
   check('reset with a wrong code → 400', r.status === 400 && /not correct or has expired/.test(r.json.error || ''));
-  r = await req('POST', '/api/auth/login', { email: 'resetwrong@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'resetwrong@pass8.com', password: 'Zenvy!2026-Secure' });
   check('old password still works after a failed reset', r.status === 200 && !!r.setCookie);
   r = await req('POST', '/api/public/reset-password', { email: 'resetwrong@pass8.com', code: latestCode('resetwrong@pass8.com', /password reset code/i), newPassword: 'short' });
-  check('reset with a short new password → 400', r.status === 400 && /8 characters/.test(r.json.error || ''));
+  check('reset with a short new password → 400 (Pass 21: the strong rule is 12 characters)', r.status === 400 && /12 characters/.test(r.json.error || ''));
 
   // --- change-password --------------------------------------------------
-  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'Zenvy!2026-Secure' });
   check('trial user logs in for the change-password test', r.status === 200 && !!r.setCookie);
   const changeOldCookie = r.setCookie;
-  r = await req('POST', '/api/auth/change-password', { currentPassword: 'wrongpassword', newPassword: 'changedpass789' }, changeOldCookie);
+  r = await req('POST', '/api/auth/change-password', { currentPassword: 'wrongpassword', newPassword: 'Changed!2026-Pass' }, changeOldCookie);
   check('change-password with a wrong current password → 401', r.status === 401);
-  r = await req('POST', '/api/auth/change-password', { currentPassword: 'password123', newPassword: 'changedpass789' }, changeOldCookie);
+  r = await req('POST', '/api/auth/change-password', { currentPassword: 'Zenvy!2026-Secure', newPassword: 'Changed!2026-Pass' }, changeOldCookie);
   check('change-password success → 200 + fresh cookie', r.status === 200 && !!r.setCookie);
   const changeNewCookie = r.setCookie;
   r = await req('GET', '/api/auth/me', undefined, changeOldCookie);
   check('old cookie rejected after change-password (401)', r.status === 401);
   r = await req('GET', '/api/auth/me', undefined, changeNewCookie);
   check('new cookie works after change-password', r.status === 200 && r.json.user.email === 'trial@pass8.com');
-  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'changedpass789' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@pass8.com', password: 'Changed!2026-Pass' });
   check('changed password works for login', r.status === 200 && !!r.setCookie);
 
   // --- audit trail for the new sensitive actions ------------------------

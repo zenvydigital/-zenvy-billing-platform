@@ -122,7 +122,7 @@ async function main() {
   check('clinic A activated', r.status === 200 && r.json.subscription.status === 'active');
 
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Clinic B', name: 'Bee Owner', email: 'trial@clinicb.com', password: 'password123' },
+    { clinicName: 'Clinic B', name: 'Bee Owner', email: 'trial@clinicb.com', password: 'Zenvy!2026-Secure' },
     null);
   check('paid signup creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
@@ -130,7 +130,7 @@ async function main() {
   // starts unverified. Mark it verified directly in the test DB (the
   // verify-code flow itself is covered by pass8-auth) and sign in.
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'trial@clinicb.com'");
-  r = await req('POST', '/api/auth/login', { email: 'trial@clinicb.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'trial@clinicb.com', password: 'Zenvy!2026-Secure' });
   check('clinic B user signs in after verification', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
   // Pass 11 gate: clinic B is status 'none' until it subscribes —
