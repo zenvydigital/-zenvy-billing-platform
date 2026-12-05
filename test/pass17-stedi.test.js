@@ -928,7 +928,7 @@ async function vmRenderChecks() {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  const combined = appJs + '\n' + screensJs + '\n;globalThis.__test = { renderClaims, renderEra, renderVerifications, connCard, state, esc };';
+  const combined = appJs + '\n' + screensJs + '\n;globalThis.__test = { renderClaims, renderEra, renderVerifications, renderPatients, connCard, state, esc };';
   vm.runInContext(combined, sandbox, { filename: 'pass17-vm-bundle.js' });
   check('vm: frontend app.js + connections screen load without throwing', true);
   const T = sandbox.__test;
@@ -975,6 +975,29 @@ async function vmRenderChecks() {
   check('vm: opening Stedi eligibility shows the eligibility form',
     html.includes('Run Stedi eligibility check') && html.includes('name="payerId"') && html.includes('name="npi"'));
   T.state.stediEligibilityVerification = null;
+
+  // --- patient demographics: inline edit form, never prompt() -----------
+  // The old Edit flow used native prompt() dialogs, which automated
+  // browsers auto-cancel before anything can be typed — the live
+  // re-test proved it ("Nothing changed." on every click). The Edit
+  // button now opens a real inline form (state.editPatientId).
+  check('app.js has no prompt() call in the edit-patient flow',
+    !appJs.includes("prompt('First name'") && !appJs.includes('prompt(`First name')
+    && appJs.includes('state.editPatientId = Number(id)') && appJs.includes('data-form="edit-patient"'));
+  html = await T.renderPatients();
+  check('vm: patients render has an Edit button per row (no prompt)',
+    html.includes('data-action="edit-patient" data-id="1"'));
+  check('vm: patients render shows the demographics Complete/Missing pill',
+    html.includes('Missing — claims will be refused') || html.includes('Complete'));
+  T.state.editPatientId = 1;
+  html = await T.renderPatients();
+  check('vm: clicking Edit opens the inline demographics form (pre-filled, no prompt)',
+    html.includes('data-form="edit-patient"') && html.includes('name="first_name"')
+    && html.includes('name="date_of_birth"') && html.includes('name="address_line1"')
+    && html.includes('Save demographics'));
+  check('vm: the inline edit form has a Cancel button that closes it',
+    html.includes('data-action="patient-edit-cancel"'));
+  T.state.editPatientId = null;
 
   const cardHtml = T.connCard({
     vendor: 'stedi', label: 'Stedi', kind: 'Clearinghouse (live EDI)',

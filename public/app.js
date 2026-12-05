@@ -1089,6 +1089,8 @@ function planDisplayName(code) {
 
 async function renderPatients() {
   const { patients } = await get(`/api/clinics/${cid()}/patients`);
+  const editing = state.editPatientId ? patients.find((p) => p.id === state.editPatientId) : null;
+  const dobVal = editing && editing.date_of_birth ? String(editing.date_of_birth).slice(0, 10) : '';
   return `
   <div class="card">
     <h2>Patients <span class="pill">demographics stay in this clinic — never shared</span></h2>
@@ -1110,6 +1112,22 @@ async function renderPatients() {
       <span></span>
       <button class="btn" type="submit">Add patient</button>
     </form>` : '<p>Viewer accounts are read-only.</p>'}
+    ${editing && canWrite() ? `
+    <form class="grid" data-form="edit-patient">
+      <input type="hidden" name="patient_id" value="${editing.id}">
+      <h3 style="grid-column: 1 / -1">Edit demographics — ${esc(editing.initials)} <span class="pill">the payer needs these to pay a claim</span></h3>
+      <label>First name<input name="first_name" value="${esc(editing.first_name || '')}" placeholder="Needed for claims"></label>
+      <label>Last name<input name="last_name" value="${esc(editing.last_name || '')}" placeholder="Needed for claims"></label>
+      <label>Date of birth<input name="date_of_birth" type="date" value="${dobVal}"></label>
+      <label>Gender<select name="gender"><option value="">—</option><option value="M" ${editing.gender === 'M' ? 'selected' : ''}>Male</option><option value="F" ${editing.gender === 'F' ? 'selected' : ''}>Female</option><option value="U" ${editing.gender === 'U' ? 'selected' : ''}>Unknown</option></select></label>
+      <label>Street address<input name="address_line1" value="${esc(editing.address_line1 || '')}" placeholder="Needed for claims"></label>
+      <label>City<input name="city" value="${esc(editing.city || '')}"></label>
+      <label>State<input name="state" maxlength="2" value="${esc(editing.state || '')}"></label>
+      <label>ZIP<input name="zip" inputmode="numeric" value="${esc(editing.zip || '')}"></label>
+      <span></span>
+      <button class="btn" type="submit">Save demographics</button>
+      <button class="btn ghost" type="button" data-action="patient-edit-cancel">Cancel</button>
+    </form>` : ''}
     <table><thead><tr><th>Initials</th><th>Payer</th><th>Member ID</th><th>Demographics</th><th>Status</th><th></th></tr></thead>
     <tbody>${patients.map((p) => `<tr>
       <td><strong>${esc(p.initials)}</strong>${p.is_demo ? ' <span class="pill">SAMPLE</span>' : ''}</td>
@@ -2570,6 +2588,17 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'add-patient') {
       await post(`/api/clinics/${cid()}/patients`, data);
       toast('Patient added.');
+    } else if (kind === 'edit-patient') {
+      // Inline demographics form (state.editPatientId). Empty fields
+      // become NULL (an empty string would break the DATE column).
+      const { patient_id, ...fields } = data;
+      const patchBody = {};
+      for (const [k, v] of Object.entries(fields)) {
+        patchBody[k] = (typeof v === 'string' && v.trim() === '') ? null : (k === 'gender' || k === 'state' ? String(v).toUpperCase() : v);
+      }
+      await patch(`/api/clinics/${cid()}/patients/${patient_id}`, patchBody);
+      state.editPatientId = null;
+      toast('Patient demographics saved.');
     } else if (kind === 'add-referral') {
       await post(`/api/clinics/${cid()}/referrals`, data);
       toast('Referral added.');
@@ -2937,32 +2966,12 @@ document.addEventListener('click', async (e) => {
       showLogin();
       return;
     } else if (action === 'edit-patient') {
-      // Fill in (or fix) the demographics the payer requires for a
-      // claim — first + last name, date of birth, gender, address.
-      // One prompt per field; leave a field blank to keep its value.
-      const p = await get(`/api/clinics/${cid()}/patients/${id}`);
-      const cur = p.patient || {};
-      const ask = (label, curVal) => { const v = prompt(`${label} (blank keeps "${curVal || '—'}"):`, ''); return v === null ? undefined : (v.trim() === '' ? undefined : v.trim()); };
-      const patchBody = {};
-      const firstName = ask('First name', cur.first_name);
-      if (firstName !== undefined) patchBody.first_name = firstName;
-      const lastName = ask('Last name', cur.last_name);
-      if (lastName !== undefined) patchBody.last_name = lastName;
-      const dob = ask('Date of birth (YYYY-MM-DD)', cur.date_of_birth ? String(cur.date_of_birth).slice(0, 10) : '');
-      if (dob !== undefined) patchBody.date_of_birth = dob;
-      const gender = ask('Gender (M / F / U)', cur.gender);
-      if (gender !== undefined) patchBody.gender = gender.toUpperCase();
-      const street = ask('Street address', cur.address_line1);
-      if (street !== undefined) patchBody.address_line1 = street;
-      const city = ask('City', cur.city);
-      if (city !== undefined) patchBody.city = city;
-      const state = ask('State (2 letters)', cur.state);
-      if (state !== undefined) patchBody.state = state.toUpperCase();
-      const zip = ask('ZIP', cur.zip);
-      if (zip !== undefined) patchBody.zip = zip;
-      if (Object.keys(patchBody).length === 0) { toast('Nothing changed.'); return; }
-      await patch(`/api/clinics/${cid()}/patients/${id}`, patchBody);
-      toast('Patient updated.');
+      // Opens the inline demographics form in the Patients card
+      // (state.editPatientId) — never native prompt() dialogs: they
+      // auto-cancel in automated browsers and cannot be typed into.
+      state.editPatientId = Number(id);
+    } else if (action === 'patient-edit-cancel') {
+      state.editPatientId = null;
     } else if (action === 'delete-patient') {
       if (!confirm('Delete this patient? Their referrals are unlinked and closed.')) return;
       await del(`/api/clinics/${cid()}/patients/${id}`);
