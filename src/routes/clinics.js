@@ -13,11 +13,12 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { authUsageAlerts } = require('../auth-units');
 
 const router = express.Router();
 router.use(requireAuth);
 
-const GENERAL_FIELDS = ['name', 'city', 'state', 'timezone', 'contact_name', 'contact_email', 'status'];
+const GENERAL_FIELDS = ['name', 'address_line1', 'address_line2', 'city', 'state', 'zip', 'phone', 'timezone', 'contact_name', 'contact_email', 'status'];
 const FLAG_FIELDS = ['baa_signed', 'alerts_enabled', 'alert_email'];
 
 function cleanClinic(c) {
@@ -48,12 +49,16 @@ router.post('/', requirePlatformOwner, async (req, res, next) => {
     const name = String(req.body.name || '').trim();
     if (!name) throw new ApiError(400, 'Clinic name is required.');
     const ins = await query(
-      `INSERT INTO clinics (name, city, state, timezone, contact_name, contact_email)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      `INSERT INTO clinics (name, address_line1, address_line2, city, state, zip, phone, timezone, contact_name, contact_email)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
       [
         name,
+        req.body.address_line1 || null,
+        req.body.address_line2 || null,
         req.body.city || null,
         req.body.state || null,
+        req.body.zip || null,
+        req.body.phone || null,
         req.body.timezone || 'America/New_York',
         req.body.contact_name || null,
         req.body.contact_email || null,
@@ -285,6 +290,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
           [cid, date14]
         ),
       ]);
+      // Pass 20: 80%/90% authorization-unit usage (computed live
+      // from the sessions + claims linked to each auth).
+      const authUsage = await authUsageAlerts(query, cid);
       return {
         authExpiries: auths.rows.map((a) => cleanRow({
           ...a,
@@ -294,8 +302,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       };
-    }, { authExpiries: [], appealDeadlines: [] }),
+    }, { authExpiries: [], appealDeadlines: [], authUsage: [] }),
     safe(async () => {
       // Same bands as GET /credentials/expiring (credentialing.js):
       // status is computed from expiry_date, never stored.
@@ -511,6 +520,8 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
        ORDER BY d.appeal_deadline ASC`,
       [cid, new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)]
     );
+    // Pass 20: 80%/90% authorization-unit usage (computed live).
+    const authUsage = await authUsageAlerts(query, cid);
     res.json({
       ok: true,
       alerts: {
@@ -522,6 +533,7 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       },
     });
   } catch (err) {

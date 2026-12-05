@@ -132,14 +132,36 @@ router.post('/start-signup', async (req, res, next) => {
     const client = await pool.connect();
     let clinic;
     let user;
+    let reusedTestPassClinic = false;
     try {
       await client.query('BEGIN');
       const q = (t, p) => client.query(t, p);
-      clinic = (await q(
-        `INSERT INTO clinics (name, contact_name, contact_email, subscription_status, subscription_plan, trial_ends_at)
-         VALUES ($1, $2, $3, 'none', 'platform-500', NULL) RETURNING *`,
-        [clinicName, name, email]
+      // Pass 18 — a clinic whose Test Pass was already approved by the
+      // owner exists (created by POST /test-pass-requests/:id/approve)
+      // but has no owner account yet. The doctor signs up here to
+      // create that account — reuse the approved clinic instead of
+      // creating a duplicate. Only clinics with NO users at all are
+      // reused (a clinic that already has an owner keeps its own
+      // signup); the lookup runs inside this transaction so two
+      // concurrent signups cannot both claim the same clinic.
+      // (LEFT JOIN + IS NULL, not NOT EXISTS — the in-memory test DB
+      // (pg-mem) cannot resolve a correlated outer alias inside
+      // NOT EXISTS; the two forms are equivalent.)
+      const approved = (await q(
+        `SELECT c.* FROM clinics c LEFT JOIN users u ON u.clinic_id = c.id
+          WHERE lower(c.contact_email) = $1 AND u.id IS NULL`,
+        [email]
       )).rows[0];
+      if (approved) {
+        clinic = approved;
+        reusedTestPassClinic = true;
+      } else {
+        clinic = (await q(
+          `INSERT INTO clinics (name, contact_name, contact_email, subscription_status, subscription_plan, trial_ends_at)
+           VALUES ($1, $2, $3, 'none', 'platform-500', NULL) RETURNING *`,
+          [clinicName, name, email]
+        )).rows[0];
+      }
       const hash = await hashPassword(password);
       user = (await q(
         `INSERT INTO users (clinic_id, name, email, password_hash, role, email_verified)
@@ -159,7 +181,10 @@ router.post('/start-signup', async (req, res, next) => {
 
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'clinic', entityId: clinic.id,
-      action: 'create', detail: { name: clinicName, source: 'public-signup' },
+      action: reusedTestPassClinic ? 'test-pass-link' : 'create',
+      detail: reusedTestPassClinic
+        ? { name: clinicName, source: 'public-signup', testPass: true }
+        : { name: clinicName, source: 'public-signup' },
     });
     await audit(query, {
       actor: user, clinicId: clinic.id, entity: 'user', entityId: user.id,
@@ -231,12 +256,23 @@ router.post('/start-signup', async (req, res, next) => {
       emailError = err.message || 'We could not send the verification code.';
     }
 
+    // Pass 18 — a reused Test Pass clinic already has a live pass:
+    // the note says so (with its expiry date, MM/DD/YYYY) instead of
+    // telling the clinic to subscribe first.
+    const passLive = clinic.access_status === 'test_pass' && clinic.test_pass_expires_at
+      && new Date(clinic.test_pass_expires_at).getTime() > Date.now();
+    let signupNote = 'Account created — check your email for the 6-digit verification code, then complete your $500/month subscription to start using Zenvy.';
+    if (passLive) {
+      const d = new Date(clinic.test_pass_expires_at);
+      const passDate = `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`;
+      signupNote = `Account created — check your email for the 6-digit verification code. Your 1-to-3-day test pass is active until ${passDate} — upgrade to the $500/month plan before then to keep access.`;
+    }
     const body = {
       ok: true,
       needsVerification: true,
       email,
       clinic: cleanRow(clinic, [], ['trial_ends_at']),
-      note: 'Account created — check your email for the 6-digit verification code, then complete your $500/month subscription to start using Zenvy.',
+      note: signupNote,
       sampleDataLoaded,
       codeEmailSent,
     };
@@ -254,6 +290,12 @@ router.post('/start-signup', async (req, res, next) => {
  * ended; new clinics subscribe for $500/month first. Kept as a 410
  * with a plain message so old links, bookmarks and the website's old
  * #trial hash get an answer instead of a dead end.
+ *
+ * POST /api/public/test-pass-request — Pass 18. Website 1's "Request
+ * 1-to-3 Day Clinic Test Pass" form. No auth. Validates every field
+ * and stores a PENDING request for the Super Admin to approve (24h
+ * or 72h) or reject (see routes/test-pass.js). Never "Free Trial" —
+ * it is always a Test Pass.
  */
 router.post('/start-trial', (req, res) => {
   res.status(410).json({
@@ -261,6 +303,40 @@ router.post('/start-trial', (req, res) => {
     error: 'The free trial has ended — subscribe for $500/month to start.',
     subscribeUrl: '/#subscribe',
   });
+});
+
+/**
+ * POST /api/public/test-pass-request — Pass 18. Website 1's "Request
+ * 1-to-3 Day Clinic Test Pass" form (no auth). The strict 1-to-3-day
+ * rule: preferredDurationHours must be 24 (1 day) or 72 (3 days) —
+ * nothing else, under any circumstances. A pending request is stored
+ * for the Super Admin; nothing is activated here.
+ */
+router.post('/test-pass-request', async (req, res, next) => {
+  try {
+    const ip = clientIp(req);
+    if (rateLimited(ip)) {
+      throw new ApiError(429, 'Too many requests from this address — please try again in an hour.');
+    }
+    const clinicName = String(req.body.clinicName || req.body.clinic_name || '').trim();
+    const doctorName = String(req.body.doctorName || req.body.doctor_name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const duration = Number(req.body.preferredDurationHours ?? req.body.preferred_duration_hours ?? req.body.durationHours);
+    if (!clinicName) throw new ApiError(400, 'Clinic name is required.');
+    if (!doctorName) throw new ApiError(400, 'Doctor / admin name is required.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid work email address is required.');
+    if (!phone) throw new ApiError(400, 'Phone number is required.');
+    if (duration !== 24 && duration !== 72) throw new ApiError(400, 'Test pass duration must be 1 day (24 hours) or 3 days (72 hours).');
+    const ins = await query(
+      `INSERT INTO test_pass_requests (clinic_name, doctor_name, email, phone, preferred_duration_hours)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [clinicName, doctorName, email, phone, duration]
+    );
+    res.status(201).json({ ok: true, requestId: ins.rows[0].id });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**

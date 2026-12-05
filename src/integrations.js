@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Vendor integrations (Pass 4, extended Pass 7) — CentralReach, Rethink BH,
- * Catalyst, Availity, Office Ally, Waystar, Change Healthcare, Optum,
- * Trizetto, WPS EDI. (Pass 9: the phone vendor was removed with payer
- * calls — clinics call payers themselves now.)
+ * Vendor integrations (Pass 4, extended Pass 7, Stedi live EDI in Pass 17)
+ * — CentralReach, Rethink BH, Catalyst, Availity, Office Ally, Waystar,
+ * Change Healthcare, Optum, Trizetto, WPS EDI, Stedi. (Pass 9: the phone
+ * vendor was removed with payer calls — clinics call payers themselves now.)
  *
  * Every vendor starts in Simulation mode. There is NO live connection
  * until the real vendor account, credentials and approvals exist —
@@ -297,9 +297,36 @@ const VENDORS = {
       'The clinic authorizes Zenvy Digitals as its submitter, then Zenvy tests with one real claim in Simulation mode first and switches a payer to live only after the payer confirms receipt.',
     ],
   },
+  stedi: {
+    label: 'Stedi',
+    kind: 'Clearinghouse (live EDI)',
+    what: 'The first REAL clearinghouse in Zenvy. Stedi actually submits the 837P to the payer (not a file download), checks claim status (276/277), fetches 835 ERAs, and runs 270/271 eligibility — all through Stedi’s API, with the clinic’s own Stedi key. The other vendors stay simulation + file download.',
+    edi: '837 claim submission · 276/277 claim status · 835 ERA · 270/271 eligibility.',
+    authKind: 'api_key',
+    credentialFields: [
+      { key: 'api_key', label: 'Stedi API key' },
+      { key: 'environment', label: 'Environment', type: 'select', options: ['sandbox', 'production'] },
+    ],
+    syncIn: [
+      'ERA (835) — payments and adjustments',
+      'Eligibility results (271)',
+      'Claim status responses (277)',
+    ],
+    syncOut: [
+      'Claim submissions (837P via Stedi)',
+      'Eligibility requests (270)',
+      'Claim status requests (276)',
+    ],
+    steps: [
+      'The clinic creates its OWN Stedi account (stedi.com/create-sandbox for a free sandbox, or stedi.com for production) and signs Stedi’s BAA.',
+      'In the Stedi portal the clinic generates an API key — Test for sandbox, Production for live — and pastes it here. Zenvy encrypts it and never shows it again.',
+      'Choose Sandbox (test only — mock responses, no real claims) or Production, then Test connection — Zenvy checks the key against Stedi for real.',
+      'The clinic completes per-payer enrollment in the Stedi portal (Payer Network). Claims and eligibility usually work the same day; ERA enrollment takes 2–4 weeks and is exclusive — enrolling moves ERAs off the old clearinghouse.',
+    ],
+  },
 };
 
-const VENDOR_ORDER = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi'];
+const VENDOR_ORDER = ['centralreach', 'rethink', 'catalyst', 'availity', 'office_ally', 'waystar', 'change_healthcare', 'optum', 'trizetto', 'wps_edi', 'stedi'];
 
 /**
  * Per-clinic connection status (self-service, Pass 7 extension).
@@ -356,8 +383,14 @@ async function setConnectionMode(q, vendor, mode, actor) {
       `${VENDORS[vendor].label} cannot be switched to Live yet — the real vendor account, credentials and approvals are not in place. Complete the authorization steps listed for ${VENDORS[vendor].label} first; until then the connection stays in Simulation mode and no live data is sent or received.`
     );
   }
+  // Upsert, not UPDATE: a vendor added after the seed (Stedi, Pass 17)
+  // has no row in `connections` yet, and an UPDATE would return zero
+  // rows and crash on rows[0].id below. `vendor` is UNIQUE, so the
+  // conflict target is safe.
   const { rows } = await q(
-    'UPDATE connections SET mode = $1, updated_at = now() WHERE vendor = $2 RETURNING *',
+    `INSERT INTO connections (vendor, mode) VALUES ($2, $1)
+     ON CONFLICT (vendor) DO UPDATE SET mode = EXCLUDED.mode, updated_at = now()
+     RETURNING *`,
     [mode, vendor]
   );
   await audit(q, {

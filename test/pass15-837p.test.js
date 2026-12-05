@@ -48,7 +48,7 @@ function check(name, cond) {
 }
 
 const PROVIDER = { npi: '1234567890', taxId: '123456789', taxonomy: '103K00000X', diagnosis: 'F84.0' };
-const CLINIC = { name: 'Sunrise ABA Therapy' };
+const CLINIC = { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Fort Lauderdale', state: 'FL', zip: '33301', phone: '9545550100' };
 
 function segmentsOf(edi) {
   return edi.trim().split('\n').map((s) => s.replace(/~$/, ''));
@@ -67,12 +67,16 @@ async function main() {
     billed_amount: 240.00, notes: 'Modifier: HN, POS: 12',
     patient_initials: 'L.M.', member_id: 'M12345', payer: 'BCBS',
     authorization_id: 7, auth_number: 'AUTH-987',
+    patient_first_name: 'Liam', patient_last_name: 'Morgan', patient_dob: '2018-03-15', patient_gender: 'M',
+    patient_address_line1: '456 Oak St', patient_city: 'Fort Lauderdale', patient_state: 'FL', patient_zip: '33301',
   };
   const claimB = {
     id: 102, date_of_service: '2026-11-21', cpt_code: '97155', units: 2,
     billed_amount: 180.50, notes: null,
     patient_initials: 'A.K.', member_id: 'M67890', payer: 'Aetna',
     authorization_id: null, auth_number: null,
+    patient_first_name: 'Ava', patient_last_name: 'Khan', patient_dob: '2019-06-22', patient_gender: 'F',
+    patient_address_line1: '789 Pine Rd', patient_city: 'Fort Lauderdale', patient_state: 'FL', patient_zip: '33301',
   };
   const edi = build837P({ clinic: CLINIC, provider: PROVIDER, claims: [claimA, claimB] });
   const segs = segmentsOf(edi);
@@ -107,21 +111,23 @@ async function main() {
   check('2010AA carries the real NPI, PRV taxonomy and REF*EI tax ID',
     has('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890')
     && has('PRV*BI*PXC*103K00000X') && has('REF*EI*123456789'));
-  check('2010BA carries the real patient initials and member ID',
-    has('NM1*IL*1*L.M.*****MI*M12345') && has('NM1*IL*1*A.K.*****MI*M67890'));
+  check('2010BA carries the real patient name (last + first), DOB + gender, and address',
+    has('NM1*IL*1*MORGAN*LIAM****MI*M12345') && has('NM1*IL*1*KHAN*AVA****MI*M67890')
+    && has('DMG*D8*20180315*M') && has('DMG*D8*20190622*F')
+    && has('N3*456 OAK ST') && has('N3*789 PINE RD'));
   check('2010BB carries the real payer for each claim',
     has('NM1*PR*2*BCBS') && has('NM1*PR*2*AETNA'));
   check('2300 CLM carries the real billed amount and POS',
     has('CLM*101*240.00***12:B:1*Y*A*Y*Y') && has('CLM*102*180.50***11:B:1*Y*A*Y*Y'));
-  check('2300 DTP carries the real dates of service',
+  check('2400 DTP carries the real dates of service (Loop 2300 has no DTP*472 — it is invalid there)',
     has('DTP*472*D8*20261120') && has('DTP*472*D8*20261121'));
   check('2300 HI carries the diagnosis, REF*G1 the auth number (only where linked)',
     has('HI*ABK:F84.0') && has('REF*G1*AUTH-987')
     && segs.filter((s) => s.startsWith('REF*G1*')).length === 1);
-  check('2400 SV1 carries CPT + modifier + amount + units + POS from notes',
-    has('SV1*HC:97153:HN*240.00*UN*4***12'));
-  check('2400 SV1 without markers is CPT-only with POS 11 (Office)',
-    has('SV1*HC:97155*180.50*UN*2***11'));
+  check('2400 SV1 carries CPT + modifier + amount + units; diagnosis pointer is 1 (one diagnosis)',
+    has('SV1*HC:97153:HN*240.00*UN*4***1'));
+  check('2400 SV1 without markers is CPT-only; diagnosis pointer is 1',
+    has('SV1*HC:97155*180.50*UN*2***1'));
   check('money has 2 decimals, no "$", no commas',
     !edi.includes('$') && !/CLM\*\d+\*[\d,]+\.\d{3}/.test(edi));
 
@@ -230,18 +236,22 @@ async function main() {
   check('bootstrap owner created', r.status === 201 && r.json.user.role === 'owner');
   const ownerCookie = r.setCookie;
 
-  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', state: 'TX' }, ownerCookie);
+  r = await req('POST', '/api/clinics', { name: 'Sunrise ABA Therapy', address_line1: '123 Test Ave', city: 'Dallas', state: 'TX', zip: '75201', phone: '2145550100' }, ownerCookie);
   check('platform owner creates clinic A', r.status === 201);
   const clinicA = r.json.clinic.id;
 
-  r = await req('POST', '/api/clinics', { name: 'Other Clinic', state: 'FL' }, ownerCookie);
+  r = await req('POST', '/api/clinics', { name: 'Other Clinic', address_line1: '456 Test Blvd', city: 'Miami', state: 'FL', zip: '33101', phone: '3055550100' }, ownerCookie);
   check('platform owner creates clinic B', r.status === 201);
   const clinicB = r.json.clinic.id;
 
   const q = (text, params) => memPool.query(text, params);
-  const mkPatient = async (clinicId, initials, payer, memberId) => (await q(
-    'INSERT INTO patients (clinic_id, initials, payer, member_id) VALUES ($1, $2, $3, $4) RETURNING *',
-    [clinicId, initials, payer, memberId]
+  const mkPatient = async (clinicId, initials, payer, memberId, firstName = 'Liam', lastName = 'Morgan') => (await q(
+    `INSERT INTO patients (clinic_id, initials, payer, member_id,
+       first_name, last_name, date_of_birth, gender,
+       address_line1, city, state, zip)
+     VALUES ($1, $2, $3, $4, $5, $6, '2018-03-15', 'M',
+       '456 Oak St', 'Fort Lauderdale', 'FL', '33301') RETURNING *`,
+    [clinicId, initials, payer, memberId, firstName, lastName]
   )).rows[0];
   const mkAuth = async (clinicId, patientId, authNumber) => (await q(
     'INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer) VALUES ($1, $2, $3, $4) RETURNING *',
@@ -255,12 +265,12 @@ async function main() {
   )).rows[0];
 
   const pA = await mkPatient(clinicA, 'L.M.', 'BCBS', 'M12345');
-  const pA2 = await mkPatient(clinicA, 'A.K.', 'Aetna', 'M67890');
+  const pA2 = await mkPatient(clinicA, 'A.K.', 'Aetna', 'M67890', 'Ava', 'Khan');
   const authA = await mkAuth(clinicA, pA.id, 'AUTH-987');
   const ready1 = await mkClaim(clinicA, pA.id, authA.id, 'ready', '97153', 4, 240.00, '2026-11-20', 'Modifier: HN, POS: 12');
   const ready2 = await mkClaim(clinicA, pA2.id, null, 'ready', '97155', 2, 180.50, '2026-11-21', null);
   const draft = await mkClaim(clinicA, pA.id, null, 'draft', '97153', 1, 60.00, '2026-11-22', null);
-  const pB = await mkPatient(clinicB, 'J.D.', 'BCBS', 'M99999');
+  const pB = await mkPatient(clinicB, 'J.D.', 'BCBS', 'M99999', 'John', 'Doe');
   const otherClinicClaim = await mkClaim(clinicB, pB.id, null, 'ready', '97153', 1, 60.00, '2026-11-20', null);
 
   const provQs = 'npi=1234567890&taxId=123456789&taxonomy=103K00000X&diagnosis=F84.0';
@@ -276,13 +286,13 @@ async function main() {
   check('downloaded body is a valid 837P with both claims',
     dlSegs[0].startsWith('ISA*') && dlSegs.some((s) => s.startsWith(`CLM*${ready1.id}*240.00`))
     && dlSegs.some((s) => s.startsWith(`CLM*${ready2.id}*180.50`))
-    && dlSegs.some((s) => s.startsWith('NM1*IL*1*L.M.*****MI*M12345'))
-    && dlSegs.some((s) => s.startsWith('NM1*IL*1*A.K.*****MI*M67890'))
+    && dlSegs.some((s) => s.startsWith('NM1*IL*1*MORGAN*LIAM****MI*M12345'))
+    && dlSegs.some((s) => s.startsWith('NM1*IL*1*KHAN*AVA****MI*M67890'))
     && dlSegs.some((s) => s.startsWith('NM1*85*2*SUNRISE ABA THERAPY*****XX*1234567890'))
     && dlSegs.some((s) => s.startsWith('REF*EI*123456789'))
     && dlSegs.some((s) => s.startsWith('REF*G1*AUTH-987'))
-    && dlSegs.some((s) => s.startsWith('SV1*HC:97153:HN*240.00*UN*4***12'))
-    && dlSegs.some((s) => s.startsWith('SV1*HC:97155*180.50*UN*2***11')));
+    && dlSegs.some((s) => s.startsWith('SV1*HC:97153:HN*240.00*UN*4***1'))
+    && dlSegs.some((s) => s.startsWith('SV1*HC:97155*180.50*UN*2***1')));
   check('downloaded body SE01 count is correct',
     (() => {
       const st = dlSegs.findIndex((s) => s.startsWith('ST*'));
