@@ -1916,12 +1916,106 @@ async function openPaddleCheckout() {
 
 // ------------------------------------------------------------- subscribe
 
+// Pass 19 — Billing & Wallet section (rendered inside the Subscribe
+// tab, below the subscription card — not a new top-level tab).
+// `w` is the GET /wallet view. All amounts are $ USD with
+// tabular-nums (the .stat .n / .big classes already set that).
+function walletSectionHtml(w) {
+  if (!w) return '';
+  const used = Number(w.usedClaims) || 0;
+  const included = Number(w.includedClaims) || 0;
+  const pct = included > 0 ? Math.min(100, Math.round((used / included) * 100)) : 0;
+  const plans = Array.isArray(w.plans) && w.plans.length ? w.plans : [{
+    code: w.plan, name: w.planName, monthlyPriceCents: w.monthlyPriceCents,
+    annualPriceCents: w.annualPriceCents, includedClaims: included, overageRateCents: w.overageRateCents,
+  }];
+  const txRows = (w.recentTransactions || []).map((t) => `<tr>
+    <td>${esc(((t.createdAt || t.created_at || '') + '').slice(0, 10))}</td>
+    <td>${esc(t.type)}</td>
+    <td class="big">${t.amountCents < 0 ? '−' + money(-t.amountCents / 100) : '+' + money(t.amountCents / 100)}</td>
+    <td class="big">${money(t.balanceAfterCents / 100)}</td>
+    <td>${pillFor(t.status)}</td>
+    <td class="muted">${esc(t.description || '')}</td>
+  </tr>`).join('');
+  return `
+  <div class="card">
+    <h2>Billing &amp; Wallet</h2>
+    <p>Your plan covers ${included.toLocaleString('en-US')} electronic claims a month. Claims beyond that deduct the overage rate from your Prepaid Claim Wallet — never from Zenvy. Included claims are free; only overage claims touch the wallet. If the wallet hits $0, claim submissions pause (you can still view data and add patients) until you top up.</p>
+    <div class="statrow">
+      <div class="stat hero"><div class="l">Prepaid Claim Wallet</div><div class="n">${money(w.balanceCents / 100)}</div><div class="s ${w.lowBalance ? 'warn' : 'ok'}">${w.lowBalance ? 'Low — top up or turn on Auto-Reload' : 'Ready for overage claims'}</div></div>
+      <div class="stat"><div class="l">${esc(w.planName)} plan</div><div class="n">${money(w.monthlyPriceCents / 100)}<span class="muted" style="font-size:14px">/mo</span></div><div class="s">${esc(w.billingPeriod)}${w.billingPeriod === 'annual' ? ' — 2 months free' : ''} · overage ${money(w.overageRateCents / 100)}/claim</div></div>
+      <div class="stat"><div class="l">Claims this month</div><div class="n">${used.toLocaleString('en-US')} / ${included.toLocaleString('en-US')}</div><div class="s">${w.remainingClaims.toLocaleString('en-US')} included claims left</div></div>
+    </div>
+    <div class="task-progress"><i style="width:${pct}%"></i></div>
+    ${w.pendingPlan ? `<p class="muted">Plan change pending: <strong>${esc(w.pendingPlan)}</strong> (${esc(w.pendingBillingPeriod || '')}) takes effect from ${esc(w.pendingPlanMonth || '')} — the current month keeps its allowance and the counter is not reset.</p>` : ''}
+    <h3>Top up the wallet</h3>
+    <p class="muted">Top-ups are $50 or $100 only, so the gateway fee is paid once per top-up — never on a single claim. ACH Bank Transfer has no extra fee (recommended); a Credit/Debit Card adds a 4.5% convenience fee ($2.25 on $50, $4.50 on $100).</p>
+    <div class="btnrow">
+      <label>Payment method
+        <select id="walletPayMethod">
+          <option value="ach" selected>ACH Bank Transfer — 0% fee</option>
+          <option value="card">Credit/Debit Card — 4.5% fee</option>
+        </select>
+      </label>
+      <button class="btn" data-action="wallet-topup" data-amount="5000">Top Up $50</button>
+      <button class="btn" data-action="wallet-topup" data-amount="10000">Top Up $100</button>
+    </div>
+    <h3>Auto-Reload</h3>
+    <p class="muted">When Auto-Reload is on, your saved card is charged automatically as soon as the balance drops below $10 — claim submissions never stop mid-day.</p>
+    <div class="btnrow">
+      <label>Reload amount
+        <select id="walletReloadAmount">
+          <option value="5000" ${w.autoReloadAmountCents === 5000 ? 'selected' : ''}>$50</option>
+          <option value="10000" ${w.autoReloadAmountCents === 10000 ? 'selected' : ''}>$100</option>
+        </select>
+      </label>
+      <button class="btn ${w.autoReloadEnabled ? 'ghost' : ''}" data-action="wallet-auto-reload" data-enabled="${w.autoReloadEnabled ? 'false' : 'true'}">${w.autoReloadEnabled ? 'Turn Auto-Reload off' : 'Turn Auto-Reload on'}</button>
+      <span class="muted">${w.autoReloadEnabled ? `On — reloads ${money(w.autoReloadAmountCents / 100)} below $10.` : 'Off — submissions pause at $0 until you top up.'}</span>
+    </div>
+    <h3>Billing mode</h3>
+    <p class="muted">Prepaid Wallet uses Zenvy's Stedi key and deducts overage from your wallet. BYOK uses your own Stedi API key — Stedi bills you directly and no wallet deduction happens for your claims.</p>
+    <div class="btnrow">
+      <button class="btn ${w.billingMode === 'wallet' ? '' : 'ghost'}" data-action="wallet-billing-mode" data-mode="wallet">Prepaid Wallet</button>
+      <button class="btn ${w.billingMode === 'byok' ? '' : 'ghost'}" data-action="wallet-billing-mode" data-mode="byok">My own Stedi key (BYOK)</button>
+      <span class="muted">${w.billingMode === 'byok' ? 'BYOK is on — your own Stedi key is used.' : 'Wallet is on — overage claims deduct from the balance above.'}</span>
+    </div>
+    <h3>Plan</h3>
+    <p class="muted">Switching plans applies from the next month — the current month keeps its allowance and the counter is not reset. Annual billing is 2 months free (10× the monthly price).</p>
+    <div class="btnrow">
+      <label>Billing period
+        <select id="walletBillingPeriod">
+          <option value="monthly" ${w.billingPeriod === 'monthly' ? 'selected' : ''}>Monthly</option>
+          <option value="annual" ${w.billingPeriod === 'annual' ? 'selected' : ''}>Annual — 2 months free</option>
+        </select>
+      </label>
+    </div>
+    <div class="statrow">
+      ${plans.map((p) => `<div class="stat">
+        <div class="l">${esc(p.name)}</div>
+        <div class="n">${money(p.monthlyPriceCents / 100)}<span class="muted" style="font-size:14px">/mo</span></div>
+        <div class="s">${Number(p.includedClaims).toLocaleString('en-US')} claims included · ${money(p.overageRateCents / 100)} overage · ${money(p.annualPriceCents / 100)}/yr</div>
+        <div class="btnrow">${p.code === w.plan && !w.pendingPlan ? '<span class="pill ok">Current plan</span>' : `<button class="btn small" data-action="wallet-plan" data-plan="${esc(p.code)}">Switch to ${esc(p.name)}</button>`}</div>
+      </div>`).join('')}
+    </div>
+    <h3>Recent wallet activity</h3>
+    <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>Balance after</th><th>Status</th><th>Note</th></tr></thead>
+    <tbody>${txRows || '<tr class="empty-row"><td colspan="6">No wallet activity yet.</td></tr>'}</tbody></table>
+  </div>`;
+}
+
 async function renderSubscribe() {
   const c = clinic();
-  const [{ subscription: s }, cfg] = await Promise.all([
+  const [{ subscription: s }, cfg, walletRes] = await Promise.all([
     get(`/api/clinics/${cid()}/subscription`),
     get('/api/config'),
+    // Pass 19 — the wallet is fetched alongside the subscription so
+    // the Billing & Wallet section renders below the subscribe card.
+    // It is allowed to fail (migration 030 not run yet on this
+    // deployment): the tab still renders, with a short note instead
+    // of the wallet section.
+    get(`/api/clinics/${cid()}/wallet`).catch(() => null),
   ]);
+  const wallet = walletRes && walletRes.wallet;
   // Status pill: plain English, never a raw internal status. An expired
   // legacy trial reads as "Trial ended", not "trial" (Pass 16).
   const pill = { none: ['', 'Not subscribed'], trial: s.trialExpired ? ['bad', 'Trial ended'] : ['warn', 'Trial'], active: ['ok', 'Active'], paused: ['warn', 'Paused'], cancelled: ['bad', 'Cancelled'] }[s.status] || ['', s.status];
@@ -2004,7 +2098,12 @@ async function renderSubscribe() {
       <li><strong>Your data:</strong> export it any time (CSV). We never hold it hostage.</li>
       <li><strong>Real patient data:</strong> only after your BAA is signed — the platform blocks it before then.</li>
     </ul>
-  </div>`;
+  </div>
+  ${wallet ? walletSectionHtml(wallet) : `
+  <div class="card">
+    <h2>Billing &amp; Wallet</h2>
+    <p class="muted">The Prepaid Claim Wallet (overage claims, top-ups, plan tiers) is being set up — it appears here once the wallet tables are ready.</p>
+  </div>`}`;
 }
 
 // ------------------------------------------------------------ automation
@@ -3511,6 +3610,34 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Cancel this subscription? The clinic can re-subscribe any time.')) return;
       const r = await post(`/api/clinics/${cid()}/subscription/cancel`, {});
       toast(r.note || 'Subscription cancelled.');
+    } else if (action === 'wallet-topup') {
+      // Pass 19 — Prepaid Claim Wallet top-up ($50 or $100 only).
+      // ACH is the default (0% fee); a card pays a 4.5% convenience
+      // fee. The top-up is recorded as PENDING — no Paddle one-time
+      // charge helper exists yet, so no charge is faked and the
+      // balance is not credited until the charge wiring lands.
+      const payMethod = ($('#walletPayMethod') && $('#walletPayMethod').value) || 'ach';
+      const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: payMethod });
+      toast(r.note || `Top-up of ${money(r.amountCents)} recorded (${r.paymentMethod === 'card' ? 'card, 4.5% fee' : 'ACH, no fee'}).`);
+    } else if (action === 'wallet-auto-reload') {
+      // Pass 19 — Auto-Reload toggle. The button carries the target
+      // state (data-enabled="true"/"false"); the amount comes from
+      // the reload-amount select ($50 or $100).
+      const amount = Number(($('#walletReloadAmount') && $('#walletReloadAmount').value) || 5000);
+      await post(`/api/clinics/${cid()}/wallet/auto-reload`, { enabled: btn.dataset.enabled === 'true', amountCents: amount });
+      toast(btn.dataset.enabled === 'true' ? `Auto-Reload on — ${money(amount)} when the balance drops below $10.` : 'Auto-Reload off — claim submissions pause at $0 until you top up.');
+    } else if (action === 'wallet-billing-mode') {
+      // Pass 19 — Wallet vs BYOK. BYOK needs Stedi credentials saved
+      // first (the server returns 400 otherwise).
+      await post(`/api/clinics/${cid()}/wallet/billing-mode`, { mode: btn.dataset.mode });
+      toast(btn.dataset.mode === 'byok' ? 'BYOK on — Stedi bills you directly, and no wallet deduction happens for your claims.' : 'Prepaid wallet on — overage claims deduct from your wallet balance.');
+    } else if (action === 'wallet-plan') {
+      // Pass 19 — plan change (Core/Growth/Enterprise). The new tier
+      // applies from the NEXT month; the current month keeps its
+      // allowance and the counter is not reset.
+      const period = ($('#walletBillingPeriod') && $('#walletBillingPeriod').value) || 'monthly';
+      const r = await post(`/api/clinics/${cid()}/wallet/plan`, { plan: btn.dataset.plan, billingPeriod: period });
+      toast(r.note || `Plan change recorded — ${r.planName} from ${r.effectiveMonth}.`);
     } else if (action === 'run-daily') {
       const r = await post('/api/automation/run-daily', {});
       const ran = Object.values(r.sweep.rules).filter((x) => x.ran).length;
