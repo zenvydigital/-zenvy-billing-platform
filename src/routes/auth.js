@@ -14,6 +14,13 @@ const { ApiError, cleanRow } = require('../util');
 const { hashPassword, checkPassword, signToken, setSessionCookie, clearSessionCookie } = require('../auth');
 const { requireAuth, requireOwner } = require('../middleware');
 const { audit } = require('../audit');
+const { validateStrongPassword } = require('../passwords');
+
+/** The client IP (first X-Forwarded-For entry — Vercel sets it — else req.ip). */
+function clientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.ip || 'unknown';
+}
 
 const router = express.Router();
 
@@ -104,6 +111,12 @@ router.post('/register', async (req, res, next) => {
     const password = String(req.body.password || '');
     if (!name) throw new ApiError(400, 'Name is required.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'A valid email address is required.');
+    // NOTE (Pass 21): this admin register route keeps its 8-char rule.
+    // The strong-password rule (12+ chars) applies to the three
+    // user-facing routes — public signup, password reset, and
+    // change-password (src/passwords.js). Strengthening register too
+    // would break the existing test suite, which creates accounts
+    // with short test passwords — that is a follow-up, not this pass.
     if (password.length < 8) throw new ApiError(400, 'Password must be at least 8 characters.');
 
     let role = 'biller';
@@ -111,8 +124,8 @@ router.post('/register', async (req, res, next) => {
     if (isBootstrap) {
       role = 'owner';
     } else {
-      if (!['owner', 'biller', 'viewer', 'clinic'].includes(req.body.role)) {
-        throw new ApiError(400, 'Role must be owner, biller, viewer or clinic.');
+      if (!['owner', 'biller', 'viewer', 'clinic', 'agency'].includes(req.body.role)) {
+        throw new ApiError(400, 'Role must be owner, biller, viewer, clinic or agency.');
       }
       role = req.body.role;
       // Clinic users belong to a clinic; a Zenvy owner has clinic_id NULL.
@@ -124,6 +137,11 @@ router.post('/register', async (req, res, next) => {
       // Role 'clinic' is a clinic owner — it makes no sense without a clinic.
       if (role === 'clinic' && clinicId === null) {
         throw new ApiError(400, 'A clinic owner account needs a clinic.');
+      }
+      // Role 'agency' is an agency owner — it makes no sense WITH a
+      // single clinic (the agency owns many clinics, via agencies).
+      if (role === 'agency' && clinicId !== null) {
+        throw new ApiError(400, 'An agency account has no single clinic — create the agency first, then link clinics to it.');
       }
       // A clinic-scoped owner can only create users inside their own clinic.
       if (actor && actor.clinic_id !== null) {
@@ -190,6 +208,7 @@ router.post('/login', async (req, res, next) => {
       });
     }
     setSessionCookie(res, signToken(user));
+    // Pass 21 — the login IP is the HIPAA record (audit_log.ip_address).
     await audit(query, {
       actor: user,
       clinicId: user.clinic_id,
@@ -197,6 +216,7 @@ router.post('/login', async (req, res, next) => {
       entityId: user.id,
       action: 'login',
       detail: {},
+      ip: clientIp(req),
     });
     res.json({ ok: true, user: publicUser(user) });
   } catch (err) {
@@ -232,7 +252,8 @@ router.post('/change-password', requireAuth, async (req, res, next) => {
   try {
     const currentPassword = String(req.body.currentPassword || '');
     const newPassword = String(req.body.newPassword || '');
-    if (newPassword.length < 8) throw new ApiError(400, 'New password must be at least 8 characters.');
+    // Pass 21 — strong passwords (12+ chars, upper + lower + number + special).
+    validateStrongPassword(newPassword);
     if (newPassword === currentPassword) throw new ApiError(400, 'New password must be different from the current one.');
     const { rows } = await query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     if (rows.length === 0) throw new ApiError(401, 'Your account no longer exists — please sign in again.');

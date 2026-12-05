@@ -49,6 +49,76 @@
 
 let agentChatLog = [];
 
+/* Pass 23 — AI Support Assistant (read-only / zero-task).
+ * - agentSessionId: one id per page load, sent with every chat turn
+ *   and with the escalation — the server logs the conversation
+ *   under it (ai_chat_logs) and builds the ticket summary from it.
+ * - agentSupportEnabled: the kill switch (ai_settings
+ *   'widget_enabled'). When Super Admin turns the widget off, the
+ *   FAB + chat inputs hide and the chat card shows a note — the
+ *   server enforces the same switch (503), so the widget can never
+ *   answer while off. The "Talk to Human Support" button stays
+ *   usable when the widget is off: turning off the chat must never
+ *   cut off human contact.
+ * - The widget NEVER auto-opens and NEVER pops up: the floating
+ *   panel opens only on the FAB click, and the Agent tab only when
+ *   the owner opens it. No proactive prompts, no "Need help?"
+ *   interruptions. Super Admin is notified ONLY for escalations. */
+function agentNewSessionId() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  } catch { /* fall through to the fallback below */ }
+  return 'sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+let agentSessionId = agentNewSessionId();
+let agentSupportEnabled = true;
+
+async function agentCheckSupportStatus() {
+  try {
+    const r = await get(`/api/clinics/${cid()}/agent/support-status`);
+    agentSupportEnabled = r.widgetEnabled !== false;
+  } catch {
+    // Fail open — the chat route enforces the kill switch server-side.
+    agentSupportEnabled = true;
+  }
+  agentPaintSupportOff();
+  return agentSupportEnabled;
+}
+
+function agentPaintSupportOff() {
+  const fab = document.getElementById('agentFab');
+  if (fab) fab.style.display = agentSupportEnabled ? '' : 'none';
+  const panel = document.getElementById('agentFloat');
+  if (panel && !agentSupportEnabled) panel.classList.add('hidden');
+  for (const id of ['agentChatOffNote', 'agentFloatOffNote']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', agentSupportEnabled);
+  }
+  for (const id of ['agentChatSend', 'agentFloatSend']) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !agentSupportEnabled;
+  }
+}
+
+/** "Talk to Human Support" — creates a priority ticket from this
+ *  chat session (status 'open', priority 'high'), for a human rep.
+ *  The summary is built server-side from the stored conversation. */
+async function agentEscalate(btn) {
+  try {
+    const r = await post(`/api/clinics/${cid()}/agent/escalate`, { sessionId: agentSessionId });
+    agentAddChat('agent', 'I’ve passed this conversation to our live support specialist. They will get back to you soon.', 'grounded');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Request sent ✓';
+    }
+    toast('Your request has been sent to our support team.');
+    return r.ticketId;
+  } catch (e) {
+    toast(e.message, true);
+    return null;
+  }
+}
+
 /* Shared agent status (Pass 13.3, issue 5) — ONE state, ONE paint.
  * The floating panel header, the sidebar chat footer and the brief
  * badge used to disagree: the float said "AI connected" from the last
@@ -181,6 +251,10 @@ async function renderAgent() {
     watch = p.watch || [];
     counts = p.counts || {};
     agentPanelTasks = p.tasks || [];
+    // Pass 23: the kill switch rides with the panel (no extra call) —
+    // when Super Admin turns the widget off, the FAB + chat inputs hide.
+    agentSupportEnabled = p.widgetEnabled !== false;
+    agentPaintSupportOff();
   } catch { /* watch is a nicety — the panel still loads without it */ }
 
   // Pass 14: the hero card is a light primary tint in Day and a flat
@@ -236,6 +310,8 @@ async function renderAgent() {
   <div class="card">
     <h2>Chat with Zenvy Agent</h2>
     <p class="muted">Ask about denials, AR, authorizations or recoveries — in English or Urdu. Answers come only from your clinic's real numbers; if the data isn't there, the agent says so.</p>
+    <p class="muted" style="background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:10px 12px">Never share patient names, Social Security numbers, or dates of birth here.</p>
+    <p class="muted hidden" id="agentChatOffNote" style="margin:8px 0 0">Support chat is turned off right now — use Talk to Human Support below, or email billing@zenvydigitals.online.</p>
     <div class="agent-chips" id="agentQuickChips">${agentQuickChipsHtml()}</div>
     <div id="agentChatLog" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:420px;overflow-y:auto"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -246,6 +322,7 @@ async function renderAgent() {
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
       <button class="btn ghost small hidden" id="agentChatReadAloud" type="button" title="Read answers aloud">🔇 Read aloud: off</button>
+      <button class="btn ghost small" id="agentEscalateBtn" type="button">Talk to Human Support</button>
       <p class="muted" id="agentChatMode" style="margin:0"></p>
     </div>
     <p class="muted hidden" id="agentChatVoiceNote" style="margin:8px 0 0"></p>
@@ -476,7 +553,8 @@ async function agentSendChat(text) {
   agentShowTyping();
   const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   try {
-    const r = await post(`/api/clinics/${cid()}/agent/chat`, { message: clean });
+    const r = await post(`/api/clinics/${cid()}/agent/chat`, { message: clean, sessionId: agentSessionId });
+    if (r.sessionId) agentSessionId = r.sessionId;
     agentHideTyping();
     agentAddChat('agent', (r.note ? r.note + '\n\n' : '') + r.answer, r.mode, { tables: r.tables || [], followUps: r.followUps || [] }, r.aiConnected);
     agentSpeak(r.answer);
@@ -836,6 +914,10 @@ function wireAgentPanel() {
   agentWireMic(document.getElementById('agentChatMic'), input);
   agentWireReadAloud(document.getElementById('agentChatReadAloud'));
   agentPaintVoiceNotes();
+  // Pass 23: human escalation. (The kill switch already rode in with
+  // the panel render above — no extra status call per tab render.)
+  const escalateBtn = document.getElementById('agentEscalateBtn');
+  if (escalateBtn) escalateBtn.addEventListener('click', () => agentEscalate(escalateBtn));
   agentReplayChatLog();
 }
 
@@ -904,6 +986,11 @@ function initAgentFloat() {
   agentWireMic(document.getElementById('agentFloatMic'), input);
   agentWireReadAloud(document.getElementById('agentFloatReadAloud'));
   agentPaintVoiceNotes();
+  // Pass 23: human escalation + kill-switch check (the widget never
+  // auto-opens — it only opens on the FAB click below).
+  const floatEscalateBtn = document.getElementById('agentFloatEscalateBtn');
+  if (floatEscalateBtn) floatEscalateBtn.addEventListener('click', () => agentEscalate(floatEscalateBtn));
+  agentCheckSupportStatus();
   const closeBtn = document.getElementById('agentFloatClose');
   function toggle(open) {
     const show = open !== undefined ? open : panel.classList.contains('hidden');

@@ -27,6 +27,31 @@
  * from that clinic's rows only. Every agent action is audited via
  * the existing audit helper (entity 'agent' / 'agent_action').
  *
+ * Pass 23 — AI Support Assistant (STRICT read-only / zero-task):
+ * the CHAT route is locked down. It never writes anything except its
+ * own chat log (ai_chat_logs) and the audit row. A turn runs, in
+ * order: (1) the kill switch (503 when Super Admin turned the
+ * widget off); (2) the PHI guard — an SSN-shaped message is refused
+ * and logged redacted, never sent to the LLM; (3) the clinic-data
+ * grounded answer — when a clinic-data intent matched, the existing
+ * chatWithAgent behaviour is kept exactly (Gemini with facts, then
+ * the grounded fallback); (4) otherwise the closed knowledge base
+ * (ai_knowledge) answers — Gemini with KB-only context, or the top
+ * entry's text verbatim when Gemini is missing/failing; (5) when
+ * neither matches, the exact fallback phrase. The chat backend never
+ * imports or calls any mutation function (no Stedi submit, no wallet
+ * charge/refund, no test-pass extension, no patient write) — the
+ * zero-task guarantee is enforced by a grep test (see
+ * test/pass23-ai-support.test.js). The /actions and /tasks endpoints
+ * are explicit owner-initiated actions (Pass 11/12) and are NOT part
+ * of the chat — they are unchanged.
+ *
+ *   POST /api/clinics/:clinicId/agent/escalate — "Talk to Human
+ *          Support": creates a priority ticket (status 'open',
+ *          priority 'high') from the chat session.
+ *   GET  /api/clinics/:clinicId/agent/support-status — { widgetEnabled }
+ *          — the kill switch; the FAB + chat card hide when off.
+ *
  * Actions are an orchestrator over existing capabilities (see
  * src/agent.js runAction): appeal drafts via the shared
  * createAppealDraftForDenial path, batch eligibility via the shared
@@ -49,10 +74,28 @@ const {
   buildWatch,
   buildBrief,
   chatWithAgent,
+  groundedAnswerRich,
+  NO_DATA_EN,
+  NO_DATA_UR,
+  NO_MATCH_EN,
+  NO_MATCH_UR,
   ACTION_NAMES,
   WRITE_ACTIONS,
   runAction,
 } = require('../agent');
+const {
+  FALLBACK_PHRASE,
+  containsPhi,
+  phiRefusal,
+  detectLang,
+  answerFromKnowledge,
+  logSupportChatTurn,
+  createSupportTicket,
+  getWidgetEnabled,
+  geminiConfigured,
+  newSessionId,
+  validSessionId,
+} = require('../support-chat');
 const {
   createAgentTask,
   listTasks,
@@ -92,19 +135,96 @@ router.post('/brief', async (req, res, next) => {
   }
 });
 
-/** Q&A — answer the owner's question from their clinic's real data only. */
+/**
+ * Q&A — Pass 23 read-only flow (see the header comment).
+ * Order: kill switch → PHI guard → clinic-data grounded answer
+ * (existing behaviour, kept exactly) → knowledge base → the exact
+ * fallback phrase. Every turn is appended to ai_chat_logs.
+ * The handler never writes billing data — only the chat log + audit.
+ */
 router.post('/chat', async (req, res, next) => {
   try {
+    if (!(await getWidgetEnabled())) {
+      throw new ApiError(503, 'Support chat is turned off right now — please use Talk to Human Support or email billing@zenvydigitals.online.');
+    }
     const message = req.body && typeof req.body.message === 'string' ? req.body.message.trim() : '';
     if (!message) throw new ApiError(400, 'Send a message to ask Zenvy Agent.');
     if (message.length > 2000) throw new ApiError(400, 'Message is too long — keep it under 2000 characters.');
-    const facts = await gatherClinicFacts(req.clinic.id);
-    const turn = await chatWithAgent({ message, facts });
-    await audit(query, {
-      actor: req.user, clinicId: req.clinic.id, entity: 'agent', entityId: null,
-      action: 'chat', detail: { lang: turn.lang, mode: turn.mode, message_preview: message.slice(0, 200) },
+    const lang = detectLang(message);
+    const sessionId = validSessionId(req.body && req.body.sessionId) || newSessionId();
+    const clinicId = req.clinic.id;
+    // PHI guard: never send personal identifiers to the LLM, never store them.
+    if (containsPhi(message)) {
+      const refusal = phiRefusal(lang);
+      await logSupportChatTurn({
+        clinicId, userId: req.user.id, sessionId, source: 'clinic',
+        userMessage: message, answer: refusal, mode: 'grounded', phiBlocked: true,
+      });
+      await audit(query, {
+        actor: req.user, clinicId, entity: 'agent', entityId: null,
+        action: 'chat', detail: { lang, mode: 'grounded', message_preview: '[message removed — possible personal information]', phiBlocked: true },
+      });
+      return res.json({ ok: true, answer: refusal, lang, mode: 'grounded', aiConnected: false, model: null, note: null, tables: [], followUps: [], sessionId, phiBlocked: true });
+    }
+    const facts = await gatherClinicFacts(clinicId);
+    const rich = groundedAnswerRich(message, facts, lang);
+    const noClinicMatch = rich.answer === NO_DATA_EN || rich.answer === NO_DATA_UR
+      || rich.answer === NO_MATCH_EN || rich.answer === NO_MATCH_UR;
+    let result;
+    if (!noClinicMatch) {
+      // Clinic-data intent matched — the existing behaviour, kept exactly.
+      const turn = await chatWithAgent({ message, facts });
+      result = { answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, model: turn.model || null, note: turn.note || null, tables: turn.tables || [], followUps: turn.followUps || [] };
+    } else {
+      // No clinic-data intent — the closed knowledge base, then the exact fallback.
+      const kb = await answerFromKnowledge({ message, lang });
+      if (kb.kbMatched) {
+        result = { answer: kb.answer, lang, mode: kb.mode, aiConnected: kb.aiConnected, model: kb.model || null, note: kb.note || null, tables: [], followUps: [] };
+      } else {
+        result = { answer: FALLBACK_PHRASE, lang, mode: 'grounded', aiConnected: geminiConfigured(), model: null, note: null, tables: [], followUps: [] };
+      }
+    }
+    await logSupportChatTurn({
+      clinicId, userId: req.user.id, sessionId, source: 'clinic',
+      userMessage: message, answer: result.answer, mode: result.mode,
     });
-    res.json({ ok: true, answer: turn.answer, lang: turn.lang, mode: turn.mode, aiConnected: turn.aiConnected, model: turn.model || null, note: turn.note || null, tables: turn.tables || [], followUps: turn.followUps || [] });
+    await audit(query, {
+      actor: req.user, clinicId, entity: 'agent', entityId: null,
+      action: 'chat', detail: { lang: result.lang, mode: result.mode, message_preview: message.slice(0, 200) },
+    });
+    res.json({ ok: true, ...result, sessionId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Human escalation — "Talk to Human Support": a priority ticket from the chat session. */
+router.post('/escalate', async (req, res, next) => {
+  try {
+    const sessionId = validSessionId(req.body && req.body.sessionId);
+    if (!sessionId) throw new ApiError(400, 'Send the chat session to escalate.');
+    const ticket = await createSupportTicket({
+      clinicId: req.clinic.id,
+      userId: req.user.id,
+      sessionId,
+      summary: typeof req.body.summary === 'string' ? req.body.summary : '',
+      contactName: typeof req.body.name === 'string' ? req.body.name : '',
+      contactEmail: typeof req.body.email === 'string' ? req.body.email : '',
+    });
+    await audit(query, {
+      actor: req.user, clinicId: req.clinic.id, entity: 'ai_support_ticket', entityId: ticket.id,
+      action: 'escalate', detail: { chatLogId: ticket.chat_log_id },
+    });
+    res.json({ ok: true, ticketId: ticket.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Support widget status — the kill switch; the FAB + chat card hide when off. */
+router.get('/support-status', async (req, res, next) => {
+  try {
+    res.json({ ok: true, widgetEnabled: await getWidgetEnabled() });
   } catch (err) {
     next(err);
   }
@@ -139,9 +259,12 @@ router.get('/watch', async (req, res, next) => {
  */
 router.get('/panel', async (req, res, next) => {
   try {
-    const [facts, tasks] = await Promise.all([
+    const [facts, tasks, widgetEnabled] = await Promise.all([
       gatherClinicFacts(req.clinic.id),
       listTasks(req.clinic.id, 20),
+      // Pass 23: the kill switch rides with the panel (no extra call)
+      // — the frontend hides the FAB + chat inputs when it is off.
+      getWidgetEnabled(),
     ]);
     const watch = buildWatch(facts);
     await audit(query, {
@@ -153,6 +276,7 @@ router.get('/panel', async (req, res, next) => {
       watch,
       counts: { openDenials: facts.openDenials, openAr: facts.openAr, openArClaims: facts.openArClaims, expiringAuths: facts.expiringAuths.length },
       tasks,
+      widgetEnabled,
       generatedAt: new Date().toISOString(),
     });
   } catch (err) {

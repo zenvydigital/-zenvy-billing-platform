@@ -13,6 +13,13 @@
  *     (both purposes together). Invalidates previous unconsumed codes
  *     for that email+purpose, inserts a fresh code (30-minute expiry),
  *     returns the plaintext code.
+ *   Pass 22 — the Magic NPI wizard reuses this same flow with a
+ *     third purpose, 'magic_signup', and a 10-minute expiry
+ *     (requestCode({ email, purpose, ttlMs })). One OTP system, one
+ *     table, one verify path — the TTL is only a per-request expiry,
+ *     and verifyCode reads expires_at from the row, so nothing else
+ *     changes. The 10 minutes is the wizard spec; the account signup
+ *     and password reset keep their 30 minutes.
  *   verifyCode({ email, purpose, code }) — checks the latest
  *     unconsumed code for email+purpose. Wrong codes count attempts;
  *     5 wrong attempts lock the code for 30 minutes. Every failure
@@ -25,6 +32,8 @@ const { query } = require('./db');
 const { ApiError } = require('./util');
 
 const CODE_TTL_MS = 30 * 60 * 1000; // codes live 30 minutes
+const MAGIC_SIGNUP_CODE_TTL_MS = 10 * 60 * 1000; // the wizard code lives 10 minutes (Pass 22 spec)
+const CODE_PURPOSES = new Set(['signup_verify', 'password_reset', 'magic_signup']);
 const LOCKOUT_MS = 30 * 60 * 1000; // 5 wrong attempts → locked 30 minutes
 const MAX_ATTEMPTS = 5;
 const MAX_REQUESTS_PER_HOUR = 5;
@@ -50,11 +59,14 @@ async function checkCode(code, hash) {
  * Issue a fresh code for email+purpose. Throws ApiError 429 when this
  * email already got 5 codes in the last hour (both purposes counted
  * together). Returns the plaintext code (for emailing only).
+ * Pass 22 — `ttlMs` overrides the expiry for one request (the wizard
+ * passes 10 minutes); the default stays 30 minutes for every other
+ * purpose. verifyCode needs no change: it reads expires_at.
  */
-async function requestCode({ email, purpose }) {
+async function requestCode({ email, purpose, ttlMs }) {
   const addr = String(email || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) throw new ApiError(400, 'A valid email address is required.');
-  if (purpose !== 'signup_verify' && purpose !== 'password_reset') {
+  if (!CODE_PURPOSES.has(purpose)) {
     throw new ApiError(400, 'Unknown code purpose.');
   }
   const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
@@ -72,7 +84,8 @@ async function requestCode({ email, purpose }) {
   );
   const code = generateCode();
   const codeHash = await hashCode(code);
-  const expiresAt = new Date(Date.now() + CODE_TTL_MS);
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : CODE_TTL_MS;
+  const expiresAt = new Date(Date.now() + ttl);
   await query(
     `INSERT INTO email_codes (email, purpose, code_hash, expires_at)
      VALUES ($1, $2, $3, $4)`,
@@ -120,4 +133,4 @@ async function verifyCode({ email, purpose, code }) {
   return { ok: true };
 }
 
-module.exports = { generateCode, hashCode, checkCode, requestCode, verifyCode };
+module.exports = { generateCode, hashCode, checkCode, requestCode, verifyCode, CODE_TTL_MS, MAGIC_SIGNUP_CODE_TTL_MS };

@@ -29,6 +29,7 @@
 const { daysUntil } = require('./util');
 const { audit } = require('./audit');
 const { queueAndSendDigest } = require('./digest');
+const { sweepExpiredTestPasses } = require('./test-pass');
 
 const RULE_ORDER = ['eligibility_checks', 'auth_scan', 'followup_scan', 'alert_digest'];
 
@@ -178,6 +179,11 @@ async function runDailySweep(q, actor) {
   const { rows: rules } = await q('SELECT rule_key, enabled FROM automation_rules ORDER BY rule_key');
   const enabled = new Map(rules.map((r) => [r.rule_key, r.enabled]));
   const summary = { startedAt, rules: {} };
+  // Pass 18 — Test Pass expiry is NOT an automation rule (no toggle):
+  // it always runs first, so expired passes flip to 'expired' every
+  // day. The gate computes expiry live too, so a pass locks the moment
+  // it runs out even if this sweep has not run yet.
+  summary.testPassSweep = await sweepExpiredTestPasses(q);
   for (const key of RULE_ORDER) {
     if (!enabled.get(key)) {
       summary.rules[key] = { label: RULE_LABELS[key], ran: false, skipped: true, note: 'Rule is off — turn it on to include it in the daily sweep.' };

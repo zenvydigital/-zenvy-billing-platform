@@ -484,6 +484,12 @@ function buildBrief(facts, lang) {
 
 const NO_DATA_EN = 'I don’t have that in your clinic’s data yet — add the records and I can answer from real numbers.';
 const NO_DATA_UR = 'یہ معلومات آپ کے کلینک کے ڈیٹا میں ابھی نہیں ہیں — ریکارڈ شامل کریں، پھر میں اصل اعداد سے جواب دوں گا۔';
+// Pass 23: the "no clinic-data intent matched" refusal, pulled into
+// constants so the chat route can tell a matched answer from a
+// no-match one (and send no-match questions to the knowledge base,
+// then to the exact fallback phrase). The wording is unchanged.
+const NO_MATCH_EN = 'I can’t answer that from your clinic’s data — ask me about denials, AR, authorizations or recoveries, or use one of the action buttons below. I never guess numbers.';
+const NO_MATCH_UR = 'میں اس سوال کا جواب آپ کے کلینک کے ڈیٹا سے نہیں دے سکتا — مجھ سے ڈینائل، AR، اتھارائزیشن یا وصولی کے بارے میں پوچھیں، یا نیچے دیے گئے ایکشن بٹن استعمال کریں۔ میں کبھی اندازے سے نمبر نہیں بتاتا۔';
 
 /* ------------------------------------------------------------------ */
 /* Data-grounded Q&A — answers ONLY from facts, never invented.        */
@@ -805,9 +811,7 @@ function groundedAnswerRich(message, facts, lang) {
   if (sections.length === 0) {
     if (!facts.hasData) return { answer: noData, tables: [], followUps: [] };
     return {
-      answer: ur
-        ? 'میں اس سوال کا جواب آپ کے کلینک کے ڈیٹا سے نہیں دے سکتا — مجھ سے ڈینائل، AR، اتھارائزیشن یا وصولی کے بارے میں پوچھیں، یا نیچے دیے گئے ایکشن بٹن استعمال کریں۔ میں کبھی اندازے سے نمبر نہیں بتاتا۔'
-        : 'I can’t answer that from your clinic’s data — ask me about denials, AR, authorizations or recoveries, or use one of the action buttons below. I never guess numbers.',
+      answer: ur ? NO_MATCH_UR : NO_MATCH_EN,
       tables: [],
       followUps: [],
     };
@@ -1218,6 +1222,12 @@ module.exports = {
   buildBrief,
   groundedAnswer,
   groundedAnswerRich,
+  // Pass 23: the four "no clinic-data intent matched" answers, so the
+  // chat route can tell a matched answer from a no-match one.
+  NO_DATA_EN,
+  NO_DATA_UR,
+  NO_MATCH_EN,
+  NO_MATCH_UR,
   buildCallScript,
   codeMeaning,
   DENIAL_MEANINGS,

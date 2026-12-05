@@ -42,6 +42,11 @@
           <span class="muted"> — Clearinghouse submits and vendor connections run on the built-in simulator until the real vendor accounts and approvals are in place. Nothing here talks to a real payer yet.</span>
           <span class="sim-short">Simulation mode — vendor connections run on the simulator, not real payers yet.</span>
         </div>
+        <!-- Pass 18 — Test Pass countdown / upgrade banner. Filled by
+             refreshTestPassBanner() (app.js) from the current clinic's
+             Test Pass state; empty + hidden for paid clinics and
+             clinics that never had a pass. -->
+        <div class="card" id="testPassBanner"></div>
         <div id="tabContent">
           <div class="card skeleton" aria-busy="true">
             <span class="skel skel-title"></span>
@@ -75,6 +80,8 @@
     <button class="btn ghost small" id="agentFloatClose" type="button" aria-label="Close agent panel">✕</button>
   </div>
   <div class="muted" id="agentFloatTask" style="font-size:13px;padding:0 14px"></div>
+  <p class="muted" style="margin:8px 14px 0;background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:8px;padding:8px 10px">Never share patient names, Social Security numbers, or dates of birth here.</p>
+  <p class="muted hidden" id="agentFloatOffNote" style="margin:8px 14px 0">Support chat is turned off right now — use Talk to Human Support below, or email billing@zenvydigitals.online.</p>
   <div id="agentFloatLog" class="agent-float-log"></div>
   <div class="agent-chips" id="agentFloatChips" style="padding:0 14px 8px"></div>
   <div class="agent-float-input">
@@ -84,10 +91,12 @@
   </div>
   <div style="padding:0 14px 12px">
     <button class="btn ghost small hidden" id="agentFloatReadAloud" type="button" title="Read answers aloud">🔇 Read aloud: off</button>
+    <button class="btn ghost small" id="agentFloatEscalateBtn" type="button">Talk to Human Support</button>
   </div>
   <p class="muted hidden" id="agentFloatVoiceNote" style="padding:0 14px 12px;margin:-6px 0 0"></p>
 </div>
 <div id="toast"></div>
+<div id="modalRoot"></div>
 <script src="/app.js"></script>
 <script src="/agent.js"></script>
 <script src="/pwa.js"></script>
