@@ -28,17 +28,21 @@
  *   - routes: GET /wallet (balance, plan, included/used/remaining,
  *     overage rate, auto-reload, recent transactions, all 3 plans);
  *     POST /wallet/topup (ach 0% fee, card 4.5% fee, invalid amount
- *     400, PENDING — the balance is NOT credited, because no Paddle
- *     one-time charge helper exists); POST /wallet/auto-reload;
+ *     400; no saved card is 400 — the Paddle one-time charge wiring
+ *     is covered in test/pass19-paddle.test.js, where a saved card
+ *     + a mocked Paddle complete the charge and credit the balance);
+ *     POST /wallet/auto-reload;
  *     POST /wallet/billing-mode (byok needs Stedi credentials first,
  *     else 400); POST /wallet/plan (recorded as PENDING, applies
  *     next month, counter not reset); GET /api/admin/wallets
  *     (platform owner only, low-balance flags; a clinic user 403;
  *     a viewer 403 on writes, 200 on reads);
- *   - maybeAutoReload: below $10 + on → an attempt is recorded as
- *     failed (no Paddle charge helper) and the balance is untouched;
- *     at/above $10 → no attempt; off → no attempt; a second call
- *     within 24h is deduped (no second attempt row);
+ *   - maybeAutoReload: below $10 + on with NO saved card → an
+ *     attempt is recorded as failed ('no saved card') and the
+ *     balance is untouched; at/above $10 → no attempt; off → no
+ *     attempt; a second call within 24h is deduped (no second
+ *     attempt row). (A successful reload — charging the saved card
+ *     — is covered in test/pass19-paddle.test.js.)
  *   - the submit hook (src/routes/stedi.js): the 1,000th Core claim
  *     is free (no deduction, counter increments); the 1,001st with
  *     an empty wallet is 402 with the exact message and Stedi is NOT
@@ -252,31 +256,26 @@ async function main() {
     && r.json.wallet.plans.some((p) => p.code === 'enterprise' && p.overageRateCents === 25));
   const walletId = (await q('SELECT id FROM claim_wallets WHERE clinic_id = $1', [clinicId])).rows[0].id;
 
-  // --- top-up: ACH (0% fee), PENDING, balance NOT credited -------------------
+  // --- top-up: no saved card → 400 (the charge needs a card on file) ---------
+  // This wallet has no paddle_customer_id, so every top-up is refused
+  // before any charge is attempted. The successful charge path (a
+  // saved card + a mocked Paddle completing the charge and crediting
+  // the balance, including the 4.5% card fee) is covered in
+  // test/pass19-paddle.test.js.
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 5000, paymentMethod: 'ach' }, ownerCookie);
-  check('POST /wallet/topup $50 ACH: 200, pending, $0 fee, $50 total, balance NOT credited (no Paddle one-time charge helper exists)',
-    r.status === 200 && r.json.status === 'pending' && r.json.amountCents === 5000
-    && r.json.feeCents === 0 && r.json.totalCents === 5000 && r.json.paymentMethod === 'ach'
-    && r.json.wallet.balanceCents === 0 && /pending/i.test(r.json.note || ''));
-  check('top-up ACH: a pending top_up transaction is recorded (+5000, status pending)',
-    (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'top_up'`, [walletId])).rows.length === 1
-    && (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'top_up'`, [walletId])).rows[0].amount_cents === 5000
-    && (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'top_up'`, [walletId])).rows[0].status === 'pending');
-  check('top-up ACH: the balance is still $0 in the DB (nothing was faked)',
-    (await q('SELECT balance_cents FROM claim_wallets WHERE id = $1', [walletId])).rows[0].balance_cents === 0);
-
-  // --- top-up: card (4.5% fee) ----------------------------------------------
+  check('POST /wallet/topup $50 ACH with no saved card: 400 — attach a card in Billing Settings first',
+    r.status === 400 && /card on file|attach a card/i.test(r.json.error || ''));
+  check('top-up with no saved card: NOTHING is credited and NO top-up transaction is recorded',
+    (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'top_up'`, [walletId])).rows.length === 0
+    && (await q('SELECT balance_cents FROM claim_wallets WHERE id = $1', [walletId])).rows[0].balance_cents === 0);
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 5000, paymentMethod: 'card' }, ownerCookie);
-  check('POST /wallet/topup $50 card: 200, pending, $2.25 fee (4.5%), $52.25 total',
-    r.status === 200 && r.json.status === 'pending' && r.json.feeCents === 225 && r.json.totalCents === 5225);
+  check('POST /wallet/topup $50 card with no saved card: 400 as well (the fee never matters — no card, no charge)',
+    r.status === 400 && /card on file|attach a card/i.test(r.json.error || ''));
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 10000, paymentMethod: 'card' }, ownerCookie);
-  check('POST /wallet/topup $100 card: $4.50 fee (4.5%), $104.50 total',
-    r.status === 200 && r.json.feeCents === 450 && r.json.totalCents === 10450);
-  r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 10000, paymentMethod: 'ach' }, ownerCookie);
-  check('POST /wallet/topup $100 ACH: $0 fee, $100 total',
-    r.status === 200 && r.json.feeCents === 0 && r.json.totalCents === 10000);
+  check('POST /wallet/topup $100 card with no saved card: 400',
+    r.status === 400);
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 2500, paymentMethod: 'ach' }, ownerCookie);
-  check('POST /wallet/topup $25: 400 — only $50 or $100',
+  check('POST /wallet/topup $25: 400 — only $50 or $100 (validation runs before the card check)',
     r.status === 400 && /50|100/.test(r.json.error || ''));
   r = await req('POST', `/api/clinics/${clinicId}/wallet/topup`, { amountCents: 20000, paymentMethod: 'ach' }, ownerCookie);
   check('POST /wallet/topup $200: 400 — only $50 or $100', r.status === 400);
@@ -294,22 +293,25 @@ async function main() {
   check('POST /wallet/auto-reload: off again (so the submit tests start clean)',
     r.status === 200 && r.json.wallet.autoReloadEnabled === false);
 
-  // --- maybeAutoReload (no Paddle charge helper) ------------------------------
+  // --- maybeAutoReload (no saved card on this wallet) ---------------------------
   // The real contract (src/wallet.js): it returns an object
   // { attempted, ok, reason?/deduped? } — ok is false whenever the
   // reload did not happen — and it NEVER throws. A failed attempt is
-  // recorded as a wallet_transactions row of type 'auto_reload_failed'
-  // (the task spec's wording), not retried silently.
+  // recorded as a wallet_transactions row of type 'auto_reload_failed',
+  // not retried silently. This wallet has no paddle_customer_id, so
+  // the attempt fails with 'no saved card'. (A successful reload —
+  // charging the saved card — is covered in
+  // test/pass19-paddle.test.js.)
   await q('UPDATE claim_wallets SET balance_cents = 500, auto_reload_enabled = true, auto_reload_amount_cents = 5000 WHERE id = $1', [walletId]);
   let reloaded = await maybeAutoReload(q, clinicId);
-  check('maybeAutoReload: balance $5.00 (below $10) + on → attempted, ok false (no Paddle one-time charge helper), balance untouched',
+  check('maybeAutoReload: balance $5.00 (below $10) + on, no saved card → attempted, ok false (no saved card), balance untouched',
     reloaded && reloaded.attempted === true && reloaded.ok === false
-    && /no Paddle one-time charge helper/i.test(reloaded.reason || '')
+    && /no saved card/i.test(reloaded.reason || '')
     && (await q('SELECT balance_cents FROM claim_wallets WHERE id = $1', [walletId])).rows[0].balance_cents === 500);
   let failedTx = (await q(`SELECT * FROM wallet_transactions WHERE wallet_id = $1 AND type = 'auto_reload_failed'`, [walletId])).rows;
   check('maybeAutoReload: the failed attempt is LOGGED as an auto_reload_failed transaction (not retried silently) with the honest reason',
     failedTx.length === 1 && failedTx[0].status === 'failed' && failedTx[0].amount_cents === 0
-    && /No Paddle one-time charge helper/i.test(failedTx[0].description || ''));
+    && /no card is on file/i.test(failedTx[0].description || ''));
   reloaded = await maybeAutoReload(q, clinicId);
   check('maybeAutoReload: a second call within 24h is deduped — no second failed row',
     reloaded && reloaded.attempted === true && reloaded.ok === false && reloaded.deduped === true

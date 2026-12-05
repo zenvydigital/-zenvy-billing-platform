@@ -18,9 +18,13 @@
  *                                     auto-reload settings, recent
  *                                     transactions.
  *   POST /wallet/topup { amountCents: 5000|10000, paymentMethod: 'ach'|'card' }
- *        — records a PENDING top-up (see src/wallet.js topUpWallet:
- *          no Paddle one-time charge helper exists, so the balance is
- *          NOT credited and nothing pretends a charge happened).
+ *        — charges the clinic's saved payment method once via Paddle
+ *          (POST /transactions, one-time price for the exact total:
+ *          $50/$100, or $52.25/$104.50 by card) and credits the
+ *          wallet the top-up amount only (the fee is Paddle's cut).
+ *          No saved card → 400. A declined card → 402 (friendly
+ *          message, nothing credited, the attempt is recorded).
+ *          A configuration problem → 503.
  *   POST /wallet/auto-reload { enabled, amountCents: 5000|10000 }
  *        — the auto-reload toggle + reload amount.
  *   POST /wallet/billing-mode { mode: 'wallet'|'byok' }
@@ -63,10 +67,13 @@ router.get('/wallet', async (req, res, next) => {
 });
 
 /**
- * POST /wallet/topup — record a bulk top-up ($50 or $100).
- * ACH is the default (0% fee); a card pays a 4.5% convenience fee.
- * The top-up is PENDING (no Paddle one-time charge helper exists) —
- * the balance is NOT credited and the response says so plainly.
+ * POST /wallet/topup — charge a bulk top-up ($50 or $100) against
+ * the clinic's saved payment method via Paddle and credit the
+ * wallet. ACH is the default (0% fee); a card pays a 4.5%
+ * convenience fee. The wallet is credited the top-up amount only
+ * (the fee is Paddle's cut). No saved card → 400; a declined card
+ * → 402 with a friendly message (nothing credited, the attempt is
+ * recorded in the ledger); a configuration problem → 503.
  */
 router.post('/wallet/topup', requireWrite, async (req, res, next) => {
   try {
@@ -76,17 +83,19 @@ router.post('/wallet/topup', requireWrite, async (req, res, next) => {
     const wallet = await getOrCreateWallet(query, req.clinic.id);
     await audit(query, {
       actor: req.user, clinicId: req.clinic.id, entity: 'wallet', entityId: wallet.id,
-      action: 'wallet-topup-pending',
-      detail: { amountCents: result.amountCents, feeCents: result.feeCents, totalCents: result.totalCents, paymentMethod: result.paymentMethod, transactionId: result.transaction.id },
+      action: 'wallet-topup',
+      detail: { amountCents: result.amountCents, feeCents: result.feeCents, totalCents: result.totalCents, paymentMethod: result.paymentMethod, transactionId: result.transaction.id, paddleTransactionId: result.paddleTransactionId },
     });
     res.json({
       ok: true,
-      status: 'pending',
+      status: 'completed',
       amountCents: result.amountCents,
       feeCents: result.feeCents,
       totalCents: result.totalCents,
+      chargedCents: result.chargedCents,
       paymentMethod: result.paymentMethod,
       transaction: result.transaction,
+      paddleTransactionId: result.paddleTransactionId,
       wallet: cleanWalletView(await walletView(query, req.clinic)),
       note: result.note,
     });

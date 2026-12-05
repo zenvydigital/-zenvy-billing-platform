@@ -33,6 +33,7 @@
  */
 
 const { ApiError } = require('./util');
+const { chargeSavedCard } = require('./paddle');
 
 const PLANS = {
   core: {
@@ -180,17 +181,33 @@ async function resetMonthlyUsageIfNeeded(q, clinic, now) {
 }
 
 /**
- * Record a top-up. There is NO Paddle one-time charge helper in this
- * codebase (src/paddle.js has no charge-a-saved-card call), so the
- * charge CANNOT be made here — and nothing here pretends it was.
- * The top-up is recorded as a PENDING transaction and the balance is
- * NOT credited. The Paddle one-time charge wiring is a follow-up:
- * once it exists, it marks this transaction 'completed' and credits
- * the balance. Until then, the honest path is: record the intent
- * (amount + fee + total + payment method) and tell the caller plainly
- * that the charge is pending. Returns the pending transaction + the
- * amounts, so the UI can show "Top-up pending — $52.25 will be
- * charged to your card" instead of a fake success.
+ * Charge a top-up against the clinic's saved payment method (Pass 19
+ * Paddle wiring) and credit the wallet.
+ *
+ *   - The total charged is the top-up amount PLUS the card
+ *     convenience fee (4.5% when paying by card, 0% for ACH) — the
+ *     fee is computed by cardFeeCents and the charge is made with
+ *     chargeSavedCard (POST /transactions, collection_mode
+ *     'automatic', a one-time price for the exact total).
+ *   - The wallet is credited the TOP-UP AMOUNT ONLY — the fee is
+ *     Paddle's cut, not wallet credit. A $50 card top-up charges
+ *     $52.25 and credits $50.00.
+ *   - No saved card (no paddle_customer_id on the wallet) → 400:
+ *     attach a card in Billing Settings first. Nothing is recorded.
+ *   - A failed charge → the attempt is recorded as a 'failed'
+ *     top_up transaction (the Paddle error in the description, for
+ *     the owner's eyes only), the balance is NOT credited, and an
+ *     ApiError is thrown: a declined card is a friendly 402
+ *     ("Your card was declined — please check your payment method
+ *     and try again." — raw Paddle internals are never exposed to
+ *     the clinic); a configuration problem (Paddle not configured,
+ *     or the one-time price for this total not set up) is a 503.
+ *   - On success → the balance is credited (one UPDATE) and a
+ *     'completed' top_up transaction is recorded with the Paddle
+ *     transaction id in the description.
+ * Returns { wallet, transaction, amountCents, feeCents, totalCents,
+ *           chargedCents, paddleTransactionId, paymentMethod,
+ *           status: 'completed', note }.
  */
 async function topUpWallet(q, clinicId, { amountCents, paymentMethod }) {
   const amount = validateTopUpAmount(amountCents);
@@ -201,18 +218,45 @@ async function topUpWallet(q, clinicId, { amountCents, paymentMethod }) {
   const fee = cardFeeCents(amount, method);
   const total = amount + fee;
   const wallet = await getOrCreateWallet(q, clinicId);
+  if (!wallet.paddle_customer_id) {
+    throw new ApiError(400, 'No card on file — attach a card in Billing Settings first, then top up your wallet.');
+  }
   const description = method === 'ach'
-    ? `Top-up $${(amount / 100).toFixed(2)} by ACH bank transfer (0% fee) — PENDING: no Paddle one-time charge helper exists yet, so no balance was credited. Complete the charge in Paddle, then mark this top-up completed.`
-    : `Top-up $${(amount / 100).toFixed(2)} by card (4.5% convenience fee $${(fee / 100).toFixed(2)}, total $${(total / 100).toFixed(2)}) — PENDING: no Paddle one-time charge helper exists yet, so no balance was credited. Complete the charge in Paddle, then mark this top-up completed.`;
+    ? `Wallet top-up $${(amount / 100).toFixed(2)} by ACH bank transfer (0% fee)`
+    : `Wallet top-up $${(amount / 100).toFixed(2)} by card (4.5% convenience fee $${(fee / 100).toFixed(2)}, total $${(total / 100).toFixed(2)})`;
+  let charge;
+  try {
+    charge = await chargeSavedCard({
+      customerId: wallet.paddle_customer_id, amountCents: total, description,
+    });
+  } catch (err) {
+    await recordTransaction(q, wallet.id, {
+      type: 'top_up', status: 'failed', amountCents: amount,
+      balanceAfterCents: wallet.balance_cents,
+      description: `${description} — CHARGE FAILED, balance not credited: ${err.message}`,
+    });
+    if (err && (err.code === 'paddle_not_configured' || err.code === 'paddle_no_price')) {
+      throw new ApiError(503, err.message);
+    }
+    throw new ApiError(402, 'Your card was declined — please check your payment method and try again.');
+  }
+  const updated = await q(
+    `UPDATE claim_wallets SET balance_cents = balance_cents + $2::int, updated_at = now()
+      WHERE clinic_id = $1 RETURNING *`,
+    [clinicId, amount]
+  );
+  const after = updated.rows[0] || wallet;
   const transaction = await recordTransaction(q, wallet.id, {
-    type: 'top_up', status: 'pending', amountCents: amount,
-    balanceAfterCents: wallet.balance_cents, description,
+    type: 'top_up', status: 'completed', amountCents: amount,
+    balanceAfterCents: after.balance_cents,
+    description: `${description} — charged $${(total / 100).toFixed(2)} via Paddle (transaction ${charge.transactionId || 'unknown'}), credited $${(amount / 100).toFixed(2)} to the wallet.`,
   });
   return {
-    wallet, transaction,
+    wallet: after, transaction,
     amountCents: amount, feeCents: fee, totalCents: total,
-    paymentMethod: method, status: 'pending',
-    note: 'Top-up recorded as pending — the Paddle one-time charge is not wired yet, so no balance was credited. The charge wiring is a follow-up.',
+    chargedCents: charge.totalCents, paddleTransactionId: charge.transactionId,
+    paymentMethod: method, status: 'completed',
+    note: `Top-up completed — $${(amount / 100).toFixed(2)} added to your wallet (charged $${(total / 100).toFixed(2)}).`,
   };
 }
 
@@ -345,22 +389,27 @@ async function refundOverage(q, clinicId, { claimCount, amountCents, claimIds })
 
 /**
  * Auto-reload: when the wallet drops below its threshold and the
- * toggle is ON, top it back up from the saved card. There is NO
- * Paddle one-time charge helper in this codebase, so a real charge
- * CANNOT be made — the attempt is recorded as 'auto_reload_failed'
- * (once per wallet per 24h, so a low wallet does not spam the ledger
- * on every submit) and this returns { attempted: true, ok: false }.
- * It NEVER throws — a failed reload must not break the submit path.
- * When the charge helper is wired up, this is the one place that
- * changes: charge auto_reload_amount_cents, record 'auto_reload',
- * credit the balance.
+ * toggle is ON, charge the saved card for the reload amount
+ * (Pass 19 Paddle wiring — chargeSavedCard, POST /transactions).
+ * The reload amount is charged with the 4.5% card fee (auto-reload
+ * always charges the saved card) and the wallet is credited the
+ * reload amount only. On success an 'auto_reload' transaction is
+ * recorded and { attempted: true, ok: true } is returned. On
+ * failure the attempt is recorded as 'auto_reload_failed' (once
+ * per wallet per 24h, so a low wallet does not spam the ledger or
+ * retry the card on every submit) and { attempted: true, ok: false,
+ * reason } is returned. It NEVER throws — a failed reload must not
+ * break the submit path (the submit already happened; the reload
+ * is only for next time).
+ * Returns { attempted, ok, reason?/deduped?/transactionId?/
+ *           newBalanceCents?/amountCents?/totalCents? }.
  */
 async function maybeAutoReload(q, clinicId, wallet) {
   const w = wallet || await getWallet(q, clinicId);
   if (!w || !w.auto_reload_enabled) return { attempted: false, ok: false };
   if (Number(w.balance_cents) >= Number(w.auto_reload_threshold_cents)) return { attempted: false, ok: false };
   // Dedupe: one failed attempt per wallet per 24h (a low wallet would
-  // otherwise log a failure on every single submit).
+  // otherwise log a failure — and retry the card — on every submit).
   const recent = await q(
     `SELECT id FROM wallet_transactions
       WHERE wallet_id = $1 AND type = 'auto_reload_failed'
@@ -368,12 +417,47 @@ async function maybeAutoReload(q, clinicId, wallet) {
     [w.id]
   );
   if (recent.rows.length > 0) return { attempted: true, ok: false, deduped: true };
+  const amount = Number(w.auto_reload_amount_cents) || AUTO_RELOAD_DEFAULT_AMOUNT_CENTS;
+  const fee = cardFeeCents(amount, 'card'); // auto-reload always charges the saved card (4.5% fee).
+  const total = amount + fee;
+  const threshold = Number(w.auto_reload_threshold_cents);
+  const fail = async (reason, description) => {
+    await recordTransaction(q, w.id, {
+      type: 'auto_reload_failed', status: 'failed', amountCents: 0,
+      balanceAfterCents: w.balance_cents, description,
+    });
+    return { attempted: true, ok: false, reason };
+  };
+  if (!w.paddle_customer_id) {
+    return fail(
+      'no saved card on file — attach a card in Billing Settings',
+      `Auto-reload attempted below the $${(threshold / 100).toFixed(2)} threshold but no card is on file — attach a card in Billing Settings, or top up manually ($50 or $100).`
+    );
+  }
+  let charge;
+  try {
+    charge = await chargeSavedCard({
+      customerId: w.paddle_customer_id, amountCents: total,
+      description: `Auto-reload $${(amount / 100).toFixed(2)} (wallet below $${(threshold / 100).toFixed(2)})`,
+    });
+  } catch (err) {
+    return fail(err.message, `Auto-reload of $${(amount / 100).toFixed(2)} failed: ${err.message}`);
+  }
+  const updated = await q(
+    `UPDATE claim_wallets SET balance_cents = balance_cents + $2::int, updated_at = now()
+      WHERE clinic_id = $1 RETURNING *`,
+    [clinicId, amount]
+  );
+  const after = updated.rows[0] || w;
   await recordTransaction(q, w.id, {
-    type: 'auto_reload_failed', status: 'failed', amountCents: 0,
-    balanceAfterCents: w.balance_cents,
-    description: `Auto-reload attempted below the $${(Number(w.auto_reload_threshold_cents) / 100).toFixed(2)} threshold but could not charge the saved card — no Paddle one-time charge helper exists yet. Top up manually ($50 or $100) until the charge wiring is added.`,
+    type: 'auto_reload', status: 'completed', amountCents: amount,
+    balanceAfterCents: after.balance_cents,
+    description: `Auto-reload: charged $${(total / 100).toFixed(2)} to the saved card (4.5% fee $${(fee / 100).toFixed(2)}) and credited $${(amount / 100).toFixed(2)} — Paddle transaction ${charge.transactionId || 'unknown'}.`,
   });
-  return { attempted: true, ok: false, reason: 'no Paddle one-time charge helper — top up manually' };
+  return {
+    attempted: true, ok: true, transactionId: charge.transactionId,
+    newBalanceCents: after.balance_cents, amountCents: amount, totalCents: total,
+  };
 }
 
 /**

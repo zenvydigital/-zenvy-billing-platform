@@ -3613,9 +3613,11 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'wallet-topup') {
       // Pass 19 — Prepaid Claim Wallet top-up ($50 or $100 only).
       // ACH is the default (0% fee); a card pays a 4.5% convenience
-      // fee. The top-up is recorded as PENDING — no Paddle one-time
-      // charge helper exists yet, so no charge is faked and the
-      // balance is not credited until the charge wiring lands.
+      // fee. The server charges the saved payment method once via
+      // Paddle (POST /transactions) and credits the wallet the
+      // top-up amount only — the fee is Paddle's cut. A declined
+      // card comes back as a 402 and the global error handler toasts
+      // the friendly message; nothing is credited on failure.
       const payMethod = ($('#walletPayMethod') && $('#walletPayMethod').value) || 'ach';
       const r = await post(`/api/clinics/${cid()}/wallet/topup`, { amountCents: Number(btn.dataset.amount), paymentMethod: payMethod });
       toast(r.note || `Top-up of ${money(r.amountCents)} recorded (${r.paymentMethod === 'card' ? 'card, 4.5% fee' : 'ACH, no fee'}).`);
