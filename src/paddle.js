@@ -59,7 +59,11 @@ const crypto = require('node:crypto');
  * URL is ever invented as a fallback.
  *
  * Every helper below never throws and never calls Paddle without an API
- * key — it returns { ok: false, error } instead.
+ * key — it returns { ok: false, error } instead. The ONE exception is
+ * chargeSavedCard (Pass 19 Paddle wiring): it THROWS a PaddleChargeError
+ * on failure, because the wallet needs a hard failure at the charge
+ * step (the top-up route maps it to a friendly 402 / a 503, and
+ * maybeAutoReload catches it and never throws inside the submit path).
  */
 
 /**
@@ -69,10 +73,68 @@ const crypto = require('node:crypto');
  * no trial parameter is passed anywhere in the checkout or API calls
  * below (Pass 11 verified). The old 7-day free trial was managed inside
  * the app and is gone; new clinics pay first.
+ *
+ * One-time top-up prices (Pass 19 Paddle wiring): a wallet top-up is
+ * charged as a one-time Paddle transaction (POST /transactions) against
+ * a one-time price (billing_cycle null) for the EXACT total — the
+ * top-up amount plus the card convenience fee when the clinic pays by
+ * card (4.5%), nothing extra for ACH. The totals are fixed ($50.00,
+ * $52.25, $100.00, $104.50), so one one-time price exists per total.
+ * The price IDs are set as Vercel env vars (PADDLE_TOPUP_PRICE_5000,
+ * PADDLE_TOPUP_PRICE_5225, PADDLE_TOPUP_PRICE_10000,
+ * PADDLE_TOPUP_PRICE_10450) after the prices are created in the
+ * Paddle dashboard — see WALLET-PRICING.md ("Paddle setup"). A charge
+ * for a total with no configured price fails loudly (PaddleChargeError
+ * 'paddle_no_price') instead of charging a wrong amount: the helper
+ * NEVER charges more than the requested total.
  */
 const PADDLE_PRODUCT_ID = 'pro_01m8vc6vhtt5t90fb6xhv1xtxq';
 const PADDLE_PRICE_ID = 'pri_01m8vc7jaa99zxdj0ah34cbq55';
 const PRICE_MONTHLY = 500;
+
+/** POST /transactions — the one-time charge endpoint (Paddle Billing API). */
+const PADDLE_TRANSACTIONS_PATH = '/transactions';
+
+/** Error type for one-time charge failures — carries a machine-readable
+ * code so callers can tell a declined card (402) from a configuration
+ * problem (503) without parsing the message. The Paddle error detail
+ * is always preserved in `message` (and in the wallet ledger), never
+ * shown raw to the clinic — the clinic sees a friendly message. */
+class PaddleChargeError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.name = 'PaddleChargeError';
+    this.code = code || 'paddle_api_error';
+  }
+}
+
+/** The one-time price ID for a top-up TOTAL (top-up amount + fee, in
+ * cents), from the environment. Returns null when the price for that
+ * total has not been configured yet — the caller must fail loudly
+ * rather than charge a different amount. */
+function topUpPriceIdForAmount(totalCents) {
+  const byTotal = {
+    5000: process.env.PADDLE_TOPUP_PRICE_5000,
+    5225: process.env.PADDLE_TOPUP_PRICE_5225,
+    10000: process.env.PADDLE_TOPUP_PRICE_10000,
+    10450: process.env.PADDLE_TOPUP_PRICE_10450,
+  };
+  return byTotal[Number(totalCents)] || null;
+}
+
+let fetchOverride = null;
+/** Test-only hook (same pattern as src/stedi.js): replace the fetch
+ * implementation for this module so tests can run Paddle calls with
+ * a mock and never touch the network. */
+function __setFetchForTests(fn) {
+  fetchOverride = fn || null;
+}
+function getFetch(fetchImpl) {
+  if (typeof fetchImpl === 'function') return fetchImpl;
+  if (fetchOverride) return fetchOverride;
+  if (typeof fetch === 'function') return fetch;
+  throw new Error('No fetch implementation available for Paddle calls.');
+}
 
 /** 'sandbox' | 'live' | 'not-configured'. Sandbox until Paddle is live. */
 function paddleMode() {
@@ -166,16 +228,18 @@ function paddleApiBase() {
 /**
  * One Paddle API call. Returns { ok: true, data } (Paddle's `data`
  * payload) or { ok: false, error }. Never throws, never calls Paddle
- * without an API key.
+ * without an API key. `fetchImpl` (optional) overrides fetch for this
+ * one call — the test hook; production always uses the global fetch.
  */
-async function paddleApi(path, method = 'GET', body) {
+async function paddleApi(path, method = 'GET', body, fetchImpl) {
   const base = paddleApiBase();
   if (!base) {
     return { ok: false, error: 'Paddle is not configured — set PADDLE_API_KEY in the environment.' };
   }
+  const fetchFn = getFetch(fetchImpl);
   let res;
   try {
-    res = await fetch(`${base}${path}`, {
+    res = await fetchFn(`${base}${path}`, {
       method,
       headers: {
         Authorization: `Bearer ${process.env.PADDLE_API_KEY}`,
@@ -266,8 +330,125 @@ async function cancelSubscriptionAtPeriodEnd(subscriptionId) {
   return { ok: true };
 }
 
+/**
+ * Charge a clinic's saved payment method once (Pass 19 Paddle wiring).
+ *
+ * Creates a one-time Paddle transaction — POST /transactions with a
+ * one-time price (billing_cycle null) for the EXACT total, the
+ * customer, and collection_mode 'automatic', so Paddle collects from
+ * the payment method on file. Verified against Paddle's developer
+ * docs (developer.paddle.com/build/transactions/create-transaction,
+ * checked 2026-12-05): transactions need a catalog price (items are
+ * { price_id, quantity }); collection_mode defaults to 'automatic'
+ * and is set explicitly here; an automatically-collected transaction
+ * returns `completed` when payment is captured and `past_due` when
+ * payment failed. There is NO ad-hoc amount on the transaction
+ * itself — the amount comes from the one-time price, which is why
+ * the price for the total must be configured (see
+ * topUpPriceIdForAmount). The helper NEVER charges more than the
+ * requested total: it buys exactly one unit of the price for that
+ * total, and nothing else.
+ *
+ * `amountCents` is the TOTAL to charge (top-up amount + card fee, or
+ * the reload amount + card fee) — the caller computes it with
+ * cardFeeCents; the wallet is credited the top-up amount only, never
+ * the fee. `description` is recorded in the transaction's custom_data
+ * so the charge is traceable in the Paddle dashboard.
+ *
+ * This is the ONE helper in this module that THROWS (every other
+ * helper returns { ok: false }) — the wallet needs a hard failure at
+ * the charge step, and the callers map it: the top-up route turns a
+ * payment failure into a friendly 402, a configuration problem into
+ * a 503; maybeAutoReload catches it, records the failure, and never
+ * throws inside the submit path. The Paddle error detail is always
+ * preserved in the thrown message (and in the wallet ledger); the
+ * clinic itself only ever sees a friendly message.
+ *
+ * Returns { transactionId, status, totalCents, currencyCode }.
+ * Throws PaddleChargeError with code:
+ *   'paddle_no_customer'   — no Paddle customer id (no saved card).
+ *   'paddle_no_price'      — no one-time price configured for this total.
+ *   'paddle_not_configured'— no PADDLE_API_KEY in the environment.
+ *   'paddle_payment_failed'— Paddle did not capture the payment
+ *     (status `past_due` = declined, or any other non-completed
+ *     status — the money was not taken).
+ *   'paddle_api_error'     — the Paddle API call itself failed
+ *     (the Paddle error detail is in the message).
+ */
+async function chargeSavedCard({ customerId, amountCents, description, fetchImpl }) {
+  if (!customerId) {
+    throw new PaddleChargeError(
+      'No Paddle customer id — the clinic has no saved payment method. Attach a card in Billing Settings first.',
+      'paddle_no_customer'
+    );
+  }
+  const total = Number(amountCents);
+  if (!Number.isInteger(total) || total <= 0) {
+    throw new PaddleChargeError(
+      `Charge amount must be a positive integer number of cents, got ${String(amountCents)}.`,
+      'paddle_api_error'
+    );
+  }
+  const priceId = topUpPriceIdForAmount(total);
+  if (!priceId) {
+    throw new PaddleChargeError(
+      `Paddle top-up price for $${(total / 100).toFixed(2)} is not configured — create the one-time price in the Paddle dashboard and set PADDLE_TOPUP_PRICE_${total} in the environment (see WALLET-PRICING.md, "Paddle setup").`,
+      'paddle_no_price'
+    );
+  }
+  const r = await paddleApi(
+    PADDLE_TRANSACTIONS_PATH,
+    'POST',
+    {
+      items: [{ price_id: priceId, quantity: 1 }],
+      customer_id: customerId,
+      collection_mode: 'automatic',
+      currency_code: 'USD',
+      custom_data: { kind: 'wallet_top_up', description: description || `Wallet top-up $${(total / 100).toFixed(2)}` },
+    },
+    fetchImpl
+  );
+  if (!r.ok) {
+    if (/not configured/i.test(r.error || '')) {
+      throw new PaddleChargeError(r.error, 'paddle_not_configured');
+    }
+    throw new PaddleChargeError(`Paddle charge failed: ${r.error}`, 'paddle_api_error');
+  }
+  const txn = r.data || {};
+  const status = txn.status;
+  if (status === 'completed' || status === 'paid') {
+    // details.totals.total is a string in the smallest currency unit.
+    // It should equal the requested total (the one-time price IS the
+    // total); if Paddle added tax, the returned total is the truth and
+    // the caller records it — the wallet still credits exactly the
+    // top-up amount, and the price must be created tax-inclusive (see
+    // the setup steps) so the total never exceeds the agreed amount.
+    const charged = txn.details && txn.details.totals && txn.details.totals.total !== undefined
+      ? Number(txn.details.totals.total)
+      : total;
+    return {
+      transactionId: txn.id || null,
+      status,
+      totalCents: Number.isFinite(charged) ? charged : total,
+      currencyCode: txn.currency_code || 'USD',
+    };
+  }
+  if (status === 'past_due') {
+    throw new PaddleChargeError(
+      'The saved payment method was declined (Paddle status: past_due). No money was taken.',
+      'paddle_payment_failed'
+    );
+  }
+  throw new PaddleChargeError(
+    `Paddle did not capture the payment (transaction status: ${status || 'unknown'}). No money was taken.`,
+    'paddle_payment_failed'
+  );
+}
+
 module.exports = {
   paddleMode, paddleConfigured, verifyWebhookSignature, mapPaddleStatus,
   paddleCheckoutConfig, PADDLE_PRODUCT_ID, PADDLE_PRICE_ID, PRICE_MONTHLY,
   paddleApi, getSubscriptionPaymentLast4, createPortalSession, cancelSubscriptionAtPeriodEnd,
+  PADDLE_TRANSACTIONS_PATH, PaddleChargeError, topUpPriceIdForAmount,
+  chargeSavedCard, __setFetchForTests,
 };
