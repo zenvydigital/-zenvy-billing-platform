@@ -390,6 +390,10 @@ router.get('/claims/837p', async (req, res, next) => {
     const placeholders = ids.map((_, i) => `$${i + 1}`).join(',');
     const { rows } = await query(
       `SELECT c.*, p.initials AS patient_initials, p.payer AS patient_payer, p.member_id,
+              p.first_name AS patient_first_name, p.last_name AS patient_last_name,
+              p.date_of_birth AS patient_dob, p.gender AS patient_gender,
+              p.address_line1 AS patient_address_line1, p.city AS patient_city,
+              p.state AS patient_state, p.zip AS patient_zip,
               a.auth_number
          FROM claims c
          JOIN patients p ON p.id = c.patient_id
@@ -427,6 +431,14 @@ router.get('/claims/837p', async (req, res, next) => {
           payer: c.patient_payer,
           authorization_id: c.authorization_id,
           auth_number: c.auth_number,
+          patient_first_name: c.patient_first_name,
+          patient_last_name: c.patient_last_name,
+          patient_dob: c.patient_dob,
+          patient_gender: c.patient_gender,
+          patient_address_line1: c.patient_address_line1,
+          patient_city: c.patient_city,
+          patient_state: c.patient_state,
+          patient_zip: c.patient_zip,
         })),
       });
     } catch (err) {

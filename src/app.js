@@ -157,6 +157,8 @@ app.use('/api/clinics/:clinicId/copay', require('./routes/copay'));
 app.use('/api/clinics/:clinicId/branding', require('./routes/branding'));
 app.use('/api/clinics/:clinicId/vendor-credentials', require('./routes/vendor-credentials'));
 app.use('/api/clinics/:clinicId/connections', require('./routes/clinic-connections'));
+app.use('/api/clinics/:clinicId/stedi', require('./routes/stedi')); // Pass 17: Stedi live clearinghouse
+app.use('/api/admin', require('./routes/test-pass')); // Pass 18: Test Pass Super Admin (platform owner only)
 
 // Unknown API route — plain JSON, never an HTML page.
 app.use('/api', (req, res) => {
