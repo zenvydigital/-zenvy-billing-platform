@@ -996,7 +996,7 @@ async function renderDashboard() {
   // no credential warnings) — never a crash.
   const dash = await get(`/api/clinics/${cid()}/dashboard`);
   const d = dash.dashboard;
-  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [] };
+  const alerts = dash.alerts || { authExpiries: [], appealDeadlines: [], authUsage: [] };
   const creds = dash.credentialsExpiring || null;
   const revenue = dash.revenue ? { revenue: dash.revenue } : null;
   const aging = dash.aging || null;
@@ -1084,10 +1084,11 @@ async function renderDashboard() {
   </div>
   <div class="card">
     <h2>Needs attention</h2>
-    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
+    ${alerts.authExpiries.length === 0 && alerts.appealDeadlines.length === 0 && (alerts.authUsage || []).length === 0 && !(creds && (creds.summary.lapsed > 0 || creds.summary.within_30 > 0))
       ? '<p>Nothing expiring soon. Authorizations ending within 30 days and appeal deadlines within 14 days appear here.</p>'
       : `
       ${alerts.authExpiries.map((a) => `<div class="alert-item warn"><span class="alert-main">Authorization <strong>${esc(a.auth_number)}</strong> (${esc(a.patient_initials)})</span><span class="alert-tail">ends in <strong>${a.days_left} days</strong> — ${a.units_remaining} units left.</span></div>`).join('')}
+      ${(alerts.authUsage || []).map((u) => `<div class="alert-item ${u.level === 'urgent' ? 'bad' : 'warn'}"><span class="alert-main">${esc(u.message)}</span></div>`).join('')}
       ${alerts.appealDeadlines.map((x) => `<div class="alert-item warn"><span class="alert-main">Denial on claim #${x.claim_id} —</span><span class="alert-tail">appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</span></div>`).join('')}
       ${creds && creds.summary.lapsed > 0 ? `<div class="alert-item bad"><strong>${creds.summary.lapsed} credential${creds.summary.lapsed === 1 ? '' : 's'} LAPSED</strong> — ${creds.bands.lapsed.map((x) => esc(x.name)).join(', ')}. Do not bill under a lapsed credential until it is renewed. See Credentialing.</div>` : ''}
       ${creds && creds.summary.within_30 > 0 ? `<div class="alert-item warn">${creds.summary.within_30} credential${creds.summary.within_30 === 1 ? '' : 's'} expiring within 30 days — ${creds.bands.within_30.map((x) => `${esc(x.name)} (${esc(x.expiry_date)})`).join(', ')}. See Credentialing.</div>` : ''}`}
@@ -1329,17 +1330,18 @@ async function renderAuthorizations() {
       <label>End date<input name="end_date" type="date"></label>
       <button class="btn" type="submit">Add authorization</button>
     </form>` : ''}
-    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
+    <table><thead><tr><th>Auth #</th><th>Patient</th><th>CPTs</th><th>Units left</th><th>Usage</th><th>Copay</th><th>Ends</th><th>Status</th><th></th></tr></thead>
     <tbody>${authorizations.map((a) => `<tr>
       <td><strong>${esc(a.auth_number)}</strong></td><td>${esc(a.patient_initials)}</td>
       <td>${esc(a.cpt_codes)}</td><td>${a.units_remaining} / ${a.total_units}</td>
+      <td>${a.usage_pct !== null && a.usage_pct !== undefined ? `${a.usage_pct}%${a.usage_level === 'urgent' ? ' <span class="pill bad">urgent</span>' : a.usage_level === 'warning' ? ' <span class="pill warn">80%+</span>' : ''}` : '<span class="muted">—</span>'}</td>
       <td>${a.copay_amount !== null && a.copay_amount !== undefined ? money(a.copay_amount) : '<span class="muted">—</span>'}</td>
       <td>${esc(a.end_date || '')} ${a.days_left !== null && a.days_left <= 30 ? `<span class="pill warn">${a.days_left}d left</span>` : ''}</td>
       <td>${pillFor(a.status)}</td>
       <td>${canWrite() ? `
         <button class="btn ghost small" data-action="use-units" data-id="${a.id}" data-used="${a.units_used}">Log units used</button>
         <button class="btn danger small" data-action="delete-auth" data-id="${a.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="8">No authorizations yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="9">No authorizations yet.</td></tr>'}</tbody></table>
   </div>`;
 }
 
@@ -1348,30 +1350,66 @@ async function renderAuthorizations() {
 async function renderSessions() {
   await loadCache(['patients', 'auths']); // patientOptions() + auth dropdown
   const { sessions } = await get(`/api/clinics/${cid()}/sessions`);
+  // Pass 20: CPT reference (read-only) — a failure here must never
+  // break the sessions tab, so it defaults to an empty list.
+  let cptRef = { codes: [], modifiers: [] };
+  try { cptRef = await get('/api/reference/cpt'); } catch { cptRef = { codes: [], modifiers: [] }; }
+  const noteSession = state.noteSessionId ? sessions.find((s) => s.id === state.noteSessionId) : null;
   return `
   <div class="card">
     <h2>Sessions</h2>
-    <p>A completed session becomes a draft claim in one tap.</p>
+    <p>A completed session becomes a draft claim in one tap. <strong>No Signed Note = No Bill</strong> — a session needs a signed note before its claim can be submitted.</p>
     ${canWrite() ? `
     <form class="grid" data-form="add-session">
       <label>Patient<select name="patient_id">${patientOptions()}</select></label>
       <label>Authorization<select name="authorization_id"><option value="">— none —</option>${(state.cache.auths || []).map((a) => `<option value="${a.id}">${esc(a.auth_number)} (${esc(a.patient_initials)})</option>`).join('')}</select></label>
       <label>Session date<input name="session_date" type="date" required></label>
+      <label>Start time<input name="start_time" type="time" placeholder="09:00"></label>
+      <label>End time<input name="end_time" type="time" placeholder="10:00"></label>
+      <label>Therapist<input name="therapist" placeholder="Name of the therapist"></label>
+      <label>Role<select name="provider_role"><option value="">—</option><option>RBT</option><option>BCaBA</option><option>BCBA</option></select></label>
+      <label>Supervising BCBA<input name="supervised_by" placeholder="BCBA name — needed for 97153/97154"></label>
       <label>CPT<select name="cpt_code">${CPTS.map((c) => `<option>${c}</option>`).join('')}</select></label>
       <label>Units<input name="units" type="number" min="0" value="4"></label>
       <label>Duration (min)<input name="duration_min" type="number" min="0" value="60"></label>
       <label>Status<select name="status"><option>scheduled</option><option selected>completed</option><option>cancelled</option></select></label>
+      <label>Session note<input name="note_text" placeholder="Short note — sign it after saving"></label>
       <button class="btn" type="submit">Add session</button>
     </form>` : ''}
-    <table><thead><tr><th>Date</th><th>Patient</th><th>CPT</th><th>Units</th><th>Status</th><th></th></tr></thead>
+    ${noteSession && canWrite() ? `
+    <form class="grid" data-form="session-note">
+      <input type="hidden" name="session_id" value="${noteSession.id}">
+      <h3 style="grid-column: 1 / -1">Session note — ${esc(noteSession.patient_initials)} · ${esc(noteSession.session_date)} · CPT ${esc(noteSession.cpt_code)}</h3>
+      <label style="grid-column: 1 / -1">Note<textarea id="sessionNoteText" name="note_text" rows="3">${esc(noteSession.note_text || '')}</textarea></label>
+      <button class="btn" type="submit">Save note</button>
+      <button class="btn" type="button" data-action="sign-session-note" data-id="${noteSession.id}">Save &amp; sign note</button>
+      <button class="btn ghost" type="button" data-action="session-note-cancel">Cancel</button>
+      <p class="muted" style="grid-column: 1 / -1">Signing stamps your name and the time. Editing a signed note clears the signature — sign it again. A claim cannot be submitted until its sessions have signed notes.</p>
+    </form>` : ''}
+    <table><thead><tr><th>Date</th><th>Patient</th><th>CPT</th><th>Units</th><th>Time</th><th>Therapist</th><th>Note</th><th>Status</th><th></th></tr></thead>
     <tbody>${sessions.map((s) => `<tr>
       <td>${esc(s.session_date)}</td><td><strong>${esc(s.patient_initials)}</strong></td>
-      <td>${esc(s.cpt_code)}</td><td>${s.units}</td><td>${pillFor(s.status)}</td>
+      <td>${esc(s.cpt_code)}</td><td>${s.units}</td>
+      <td>${s.start_time && s.end_time ? `${esc(String(s.start_time).slice(0, 5))}–${esc(String(s.end_time).slice(0, 5))}` : '<span class="muted">—</span>'}</td>
+      <td>${esc(s.therapist || '')}${s.provider_role ? ` <span class="pill">${esc(s.provider_role)}</span>` : ''}${s.supervised_by ? `<br><span class="muted">Supervised by ${esc(s.supervised_by)}</span>` : ''}</td>
+      <td>${s.note_signed_at ? `<span class="pill ok">Signed</span><br><span class="muted">${esc(s.note_signed_by || '')}</span>` : s.note_text ? '<span class="pill warn">Unsigned note</span>' : '<span class="muted">No note</span>'}</td>
+      <td>${pillFor(s.status)}</td>
       <td>${canWrite() ? `
+        <button class="btn ghost small" data-action="session-note" data-id="${s.id}">Note</button>
+        ${s.note_text && !s.note_signed_at ? `<button class="btn small" data-action="sign-session-note" data-id="${s.id}">Sign note</button>` : ''}
         ${s.status === 'completed' && !s.claim_id ? `<button class="btn small" data-action="session-to-claim" data-id="${s.id}">Create claim</button>` : ''}
         ${s.claim_id ? `<span class="muted">Claim #${s.claim_id}</span>` : ''}
         <button class="btn danger small" data-action="delete-session" data-id="${s.id}">Delete</button>` : ''}</td>
-    </tr>`).join('') || '<tr class="empty-row"><td colspan="6">No sessions yet.</td></tr>'}</tbody></table>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="9">No sessions yet.</td></tr>'}</tbody></table>
+    ${cptRef.codes && cptRef.codes.length ? `
+    <details><summary><strong>CPT reference — who may bill each code</strong></summary>
+    <table><thead><tr><th>Code</th><th>What it is</th><th>May bill</th><th>Supervision</th></tr></thead>
+    <tbody>${cptRef.codes.map((c) => `<tr>
+      <td><strong>${esc(c.code)}</strong></td><td>${esc(c.description)}</td><td>${esc(c.billable_by)}</td>
+      <td>${c.requires_supervision ? esc(c.supervision_note || 'BCBA supervision required') : '<span class="muted">—</span>'}</td>
+    </tr>`).join('')}</tbody></table>
+    <p class="muted">Modifiers: ${(cptRef.modifiers || []).map((m) => `<strong>${esc(m.code)}</strong> — ${esc(m.description)}`).join(' · ')}</p>
+    </details>` : ''}
   </div>`;
 }
 
@@ -1481,6 +1519,7 @@ async function renderClaims() {
         <button class="btn ghost small" data-action="scrub-claim" data-id="${c.id}">Scrub</button>
         ${['draft', 'ready'].includes(c.status) ? `<button class="btn small" data-action="submit-claim" data-id="${c.id}">Submit</button>` : ''}
         ${c.status === 'ready' ? `<button class="btn small" data-action="submit-stedi" data-id="${c.id}">Submit via Stedi</button>` : ''}
+        ${c.status === 'denied' ? `<button class="btn small" data-action="appeal-pdf" data-id="${c.id}">Download appeal PDF</button>` : ''}
         <button class="btn ghost small" data-action="duplicate-claim" data-id="${c.id}">Duplicate</button>
         ${['submitted', 'partial', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="record-payment" data-id="${c.id}">Record payment</button>` : ''}
         ${['submitted', 'partial', 'paid', 'denied'].includes(c.status) ? `<button class="btn ghost small" data-action="edi-status-check" data-id="${c.id}">276/277 check</button>` : ''}
@@ -2346,9 +2385,10 @@ async function renderPortal() {
   </div>
   <div class="card">
     <h2>Alerts</h2>
-    ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0
+    ${portal.alerts.authExpiries.length === 0 && portal.alerts.appealDeadlines.length === 0 && (portal.alerts.authUsage || []).length === 0
       ? '<p>Nothing expiring soon.</p>'
       : `${portal.alerts.authExpiries.map((x) => `<div class="alert-item warn">Authorization ${esc(x.auth_number)} (${esc(x.patient_initials)}) ends in <strong>${x.days_left} days</strong>.</div>`).join('')}
+         ${(portal.alerts.authUsage || []).map((u) => `<div class="alert-item ${u.level === 'urgent' ? 'bad' : 'warn'}">${esc(u.message)}</div>`).join('')}
          ${portal.alerts.appealDeadlines.map((x) => `<div class="alert-item warn">Denial on claim #${x.claim_id} — appeal deadline in <strong>${x.days_left} days</strong> (${esc(x.appeal_deadline)}).</div>`).join('')}`}
   </div>
   <p class="muted" style="text-align:center">${esc(portal.poweredBy || 'Powered by Zenvy Digitals')}</p>`;
@@ -2876,6 +2916,11 @@ document.addEventListener('submit', async (e) => {
         authorization_id: data.authorization_id ? Number(data.authorization_id) : undefined,
       });
       toast('Session added.');
+    } else if (kind === 'session-note') {
+      // Pass 20: save the session note. Editing a signed note clears
+      // the signature — the form stays open so it can be signed again.
+      await post(`/api/clinics/${cid()}/sessions/${data.session_id}/note`, { note_text: data.note_text });
+      toast('Note saved — sign it to unblock billing for this session.');
     } else if (kind === 'add-claim') {
       await post(`/api/clinics/${cid()}/claims`, {
         ...data, patient_id: Number(data.patient_id),
@@ -3268,6 +3313,40 @@ document.addEventListener('click', async (e) => {
     } else if (action === 'session-to-claim') {
       const r = await post(`/api/clinics/${cid()}/sessions/${id}/create-claim`, {});
       toast(`Draft claim #${r.claim.id} created — add the billed amount, then scrub.`);
+    } else if (action === 'session-note') {
+      // Pass 20: open the inline note form for this session.
+      state.noteSessionId = Number(id);
+    } else if (action === 'session-note-cancel') {
+      state.noteSessionId = null;
+    } else if (action === 'sign-session-note') {
+      // Pass 20: save the note text first (when the inline form is
+      // open), then sign it. One tap unblocks the claim.
+      const box = document.getElementById('sessionNoteText');
+      const text = box ? box.value.trim() : '';
+      if (text) await post(`/api/clinics/${cid()}/sessions/${id}/note`, { note_text: text });
+      await post(`/api/clinics/${cid()}/sessions/${id}/sign-note`, {});
+      state.noteSessionId = null;
+      toast('Note signed — this session can now be billed.');
+    } else if (action === 'appeal-pdf') {
+      // Pass 20: one-click appeal PDF for a denied claim. The letter
+      // is also saved as an appeal draft (Denials tab). Download
+      // only — return early so renderTab() does not wipe anything.
+      const r = await fetch(`/api/clinics/${cid()}/claims/${id}/appeal-pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store' });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        toast(j.error || `Appeal PDF failed (${r.status}).`, true);
+        return;
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="([^"]+)"/);
+      const name = m ? m[1] : `zenvy-appeal-claim-${id}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast('Appeal PDF downloaded — review it before filing. A draft was saved in Denials.');
+      return;
     } else if (action === 'ts-calculate') {
       // Timesheet Converter (Pass 15): preview only — paint the result
       // in place and return early, so the tail's renderTab() does not

@@ -161,6 +161,8 @@ app.use('/api/clinics/:clinicId/stedi', require('./routes/stedi')); // Pass 17: 
 app.use('/api/admin', require('./routes/test-pass')); // Pass 18: Test Pass Super Admin (platform owner only)
 app.use('/api/clinics/:clinicId', require('./routes/wallet').router); // Pass 19: Prepaid Claim Wallet + 3-tier pricing
 app.use('/api/admin', require('./routes/wallet').adminRouter); // Pass 19: wallet oversight (platform owner only)
+app.use('/api/reference', require('./routes/reference')); // Pass 20: CPT reference (read-only)
+app.use('/api/clinics/:clinicId', require('./routes/appeal-pdf')); // Pass 20: One-Click AI Appeal PDF
 
 // Unknown API route — plain JSON, never an HTML page.
 app.use('/api', (req, res) => {
