@@ -220,13 +220,18 @@ async function sendTrialEmails({ clinic, user, sampleDataLoaded }) {
  */
 function renderCodeEmail({ code, purpose }) {
   const isReset = purpose === 'password_reset';
+  const isMagic = purpose === 'magic_signup';
   const subject = isReset ? 'Your Zenvy password reset code' : 'Your Zenvy verification code';
   const line = isReset
     ? 'You asked to reset the password for your Zenvy Billing Platform account. Enter this verification code to set a new password:'
-    : 'To finish creating your Zenvy Billing Platform account, enter this verification code:';
+    : isMagic
+      ? 'You started a 1-to-3-day test pass for your clinic. Enter this verification code to activate it — the code expires in 10 minutes:'
+      : 'To finish creating your Zenvy Billing Platform account, enter this verification code:';
   const reason = isReset
     ? 'You received this email because someone asked to reset the password for a Zenvy Billing Platform account with this email address.'
-    : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
+    : isMagic
+      ? 'You received this email because someone started a Zenvy test-pass signup with this email address.'
+      : 'You received this email because someone started creating a Zenvy Billing Platform account with this email address.';
   // Meta/Google style (Pass 10): labelled code box + blue button that
   // opens the app, where the code is entered. The button URL carries
   // no digits, so the code stays the first (and only) 6-digit run in

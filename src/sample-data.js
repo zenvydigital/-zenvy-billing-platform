@@ -29,6 +29,16 @@
  *   (text, params) => client.query(text, params)
  * The caller owns the transaction (BEGIN/COMMIT/ROLLBACK) and the
  * 409 "already loaded" guard — this function only inserts.
+ *
+ * Pass 22 — loadMagicSignupDemoData(): the wizard's pre-loaded ABA
+ * Demo Environment (Step 2 of the Magic NPI signup). A smaller,
+ * cleaner set than the standard loader: 5 sample patients, 2
+ * authorizations (97153 + 97155), 2 completed sessions with signed
+ * notes (Pass 20: a session without one blocks its claim at scrub
+ * time), 3 claims (two clean, one draft to scrub and submit). Every
+ * row is is_demo (patients/claims) or tied to a demo patient, so the
+ * existing 1-click demo remove (POST /clinics/:id/demo/remove)
+ * clears all of it and nothing else — no new remove path.
  */
 
 function daysFromNow(n) {
@@ -59,14 +69,21 @@ async function loadClinicSampleData(q, clinicId) {
     [clinicId, tk.id, daysFromNow(-30), daysFromNow(60)]
   )).rows[0];
 
+  // Pass 20: a completed session carries a signed note, a therapist and
+  // a supervising BCBA — the "No Signed Note = No Bill" lock means a
+  // sample session without one would block its claim at scrub time.
   const s1 = (await q(
-    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status)
-     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed') RETURNING *`,
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed',
+       '09:00', '10:00', 'Sara', 'RBT', 'Dr. Ana', 'Direct 1:1 session, protocol followed, parent present.', 'Sara', now()) RETURNING *`,
     [clinicId, lm.id, auth1.id, daysFromNow(-3)]
   )).rows[0];
   const s2 = (await q(
-    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status)
-     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed') RETURNING *`,
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed',
+       '09:00', '10:00', 'Omar', 'RBT', 'Dr. Ana', 'Direct 1:1 session, protocol followed.', 'Omar', now()) RETURNING *`,
     [clinicId, tk.id, auth2.id, daysFromNow(-4)]
   )).rows[0];
 
@@ -124,4 +141,76 @@ async function loadClinicSampleData(q, clinicId) {
   return { patients: 3, verifications: 3, authorizations: 2, sessions: 2, claims: 4, denials: 1, referrals: 1, era_lines: 1 };
 }
 
-module.exports = { loadClinicSampleData, daysFromNow };
+/**
+ * Pass 22 — the Magic NPI wizard's pre-loaded ABA Demo Environment.
+ * Exactly the spec's set: 5 sample ABA patients, sample
+ * authorizations (97153 + 97155), 3 sample claims — all clearly
+ * marked demo data (is_demo on patients/claims; sessions and auths
+ * tied to demo patients). Two claims are clean (their sessions carry
+ * signed notes, a therapist and a supervising BCBA, so the Pass 20
+ * "No Signed Note = No Bill" lock never blocks them); the third is a
+ * draft for the clinic to scrub and submit itself. Cleared by the
+ * existing 1-click demo remove — no new remove path.
+ */
+async function loadMagicSignupDemoData(q, clinicId) {
+  const mkPatient = async (initials, payer, memberId) => (await q(
+    `INSERT INTO patients (clinic_id, initials, payer, member_id, is_demo) VALUES ($1, $2, $3, $4, TRUE) RETURNING *`,
+    [clinicId, initials, payer, memberId]
+  )).rows[0];
+  const lm = await mkPatient('L.M.', 'BCBS', 'M-1001');
+  const tk = await mkPatient('T.K.', 'Aetna', 'M-1002');
+  const ab = await mkPatient('A.B.', 'UHC', 'M-1003');
+  const jd = await mkPatient('J.D.', 'BCBS', 'M-1004');
+  const sp = await mkPatient('S.P.', 'Cigna', 'M-1005');
+
+  const auth1 = (await q(
+    `INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer, cpt_codes, total_units, units_used, start_date, end_date)
+     VALUES ($1, $2, 'AUTH-MAGIC-1', 'BCBS', '97153', 40, 8, $3, $4) RETURNING *`,
+    [clinicId, lm.id, daysFromNow(-60), daysFromNow(30)]
+  )).rows[0];
+  const auth2 = (await q(
+    `INSERT INTO authorizations (clinic_id, patient_id, auth_number, payer, cpt_codes, total_units, units_used, start_date, end_date)
+     VALUES ($1, $2, 'AUTH-MAGIC-2', 'Aetna', '97155', 20, 4, $3, $4) RETURNING *`,
+    [clinicId, tk.id, daysFromNow(-30), daysFromNow(60)]
+  )).rows[0];
+
+  const s1 = (await q(
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed',
+       '09:00', '10:00', 'Sara', 'RBT', 'Dr. Ana', 'Direct 1:1 session, protocol followed, parent present.', 'Sara', now()) RETURNING *`,
+    [clinicId, lm.id, auth1.id, daysFromNow(-3)]
+  )).rows[0];
+  const s2 = (await q(
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97155', 2, 30, 'completed',
+       '10:30', '11:00', 'Omar', 'RBT', 'Dr. Ana', 'Protocol modification session with BCBA supervision.', 'Omar', now()) RETURNING *`,
+    [clinicId, tk.id, auth2.id, daysFromNow(-4)]
+  )).rows[0];
+
+  // C1: clean 97153 claim — scrub passes.
+  const c1 = (await q(
+    `INSERT INTO claims (clinic_id, patient_id, authorization_id, session_id, date_of_service, cpt_code, units, billed_amount, is_demo)
+     VALUES ($1, $2, $3, $4, $5, '97153', 4, 240, TRUE) RETURNING *`,
+    [clinicId, lm.id, auth1.id, s1.id, daysFromNow(-3)]
+  )).rows[0];
+  // C2: clean 97155 claim — scrub passes.
+  const c2 = (await q(
+    `INSERT INTO claims (clinic_id, patient_id, authorization_id, session_id, date_of_service, cpt_code, units, billed_amount, is_demo)
+     VALUES ($1, $2, $3, $4, $5, '97155', 2, 160, TRUE) RETURNING *`,
+    [clinicId, tk.id, auth2.id, s2.id, daysFromNow(-4)]
+  )).rows[0];
+  // C3: draft — the clinic's own first claim to scrub and submit.
+  const c3 = (await q(
+    `INSERT INTO claims (clinic_id, patient_id, authorization_id, date_of_service, cpt_code, units, billed_amount, is_demo)
+     VALUES ($1, $2, $3, $4, '97153', 4, 240, TRUE) RETURNING *`,
+    [clinicId, ab.id, auth1.id, daysFromNow(-2)]
+  )).rows[0];
+  await q("UPDATE sessions SET claim_id = $1, status = 'billed' WHERE id = $2", [c1.id, s1.id]);
+  await q("UPDATE sessions SET claim_id = $1, status = 'billed' WHERE id = $2", [c2.id, s2.id]);
+
+  return { patients: 5, authorizations: 2, sessions: 2, claims: 3, demoClaimIds: [c1.id, c2.id, c3.id] };
+}
+
+module.exports = { loadClinicSampleData, loadMagicSignupDemoData, daysFromNow };

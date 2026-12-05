@@ -402,12 +402,12 @@ async function backendChecks() {
 
   // --- signup resume: unverified duplicate resumes, no extra clinic ---
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Resume Clinic', name: 'Rae Sume', email: 'resume16@example.com', password: 'password123' },
+    { clinicName: 'Resume Clinic', name: 'Rae Sume', email: 'resume16@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(11));
   check('backend: first signup succeeds (unverified)', r.status === 201 && r.json.needsVerification === true);
   const before = await memPool.query("SELECT COUNT(*)::int AS n FROM clinics WHERE contact_email = 'resume16@example.com'");
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Resume Clinic Again', name: 'Rae Sume', email: 'resume16@example.com', password: 'password123' },
+    { clinicName: 'Resume Clinic Again', name: 'Rae Sume', email: 'resume16@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(12));
   check('backend: unverified duplicate resumes (200, needsVerification, resumed) — not a 400',
     r.status === 200 && r.json.ok === true && r.json.needsVerification === true && r.json.resumed === true && r.json.email === 'resume16@example.com');
@@ -418,7 +418,7 @@ async function backendChecks() {
   // --- verified duplicate: still 400 -----------------------------------
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'resume16@example.com'");
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Resume Clinic Third', name: 'Rae Sume', email: 'resume16@example.com', password: 'password123' },
+    { clinicName: 'Resume Clinic Third', name: 'Rae Sume', email: 'resume16@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(13));
   check('backend: verified duplicate still rejected with 400 "already exists"',
     r.status === 400 && /already exists/.test(r.json.error || ''));

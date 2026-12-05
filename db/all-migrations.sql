@@ -1160,7 +1160,13 @@ INSERT INTO schema_migrations (filename) VALUES
   ('025_stedi.sql'),
   ('027_clinic_billing_address.sql'),
   ('028_patient_demographics.sql'),
-  ('029_test_pass.sql')
+  ('029_test_pass.sql'),
+  ('030_wallet_pricing.sql'),
+  ('031_aba_features.sql'),
+  ('032_antifraud.sql'),
+  ('033_audit_log_immutable.sql'),
+  ('034_magic_npi_signup.sql'),
+  ('035_ai_support.sql')
 ON CONFLICT (filename) DO NOTHING;
 -- 027_clinic_billing_address.sql — billing address + phone for the clinic (Pass 17 fix).
 --
@@ -1279,3 +1285,594 @@ CREATE TABLE IF NOT EXISTS test_pass_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_test_pass_requests_status_created
   ON test_pass_requests (status, created_at DESC);
+-- 030_wallet_pricing.sql — Prepaid Claim Wallet + 3-Tier Pricing (Pass 19).
+--
+-- The owner's final pricing (5 Dec 2026) — this SUPERSEDES the single
+-- $500/month plan and the $0.40 flat per-claim rate. There is NO $0.40
+-- flat rate anywhere: the wallet is for OVERAGE claims ONLY, and the
+-- clinic's tier sets its included allowance + overage rate.
+--
+--   Core Clinic       $500/month   1,000 claims/mo included, overage $0.45
+--   Growth Clinic     $799/month   2,500 claims/mo included, overage $0.35
+--   Enterprise/Agency $1,199/month 5,000 claims/mo included, overage $0.25
+-- Annual prepay is 10x monthly ("Pay Annually & Get 2 Months Free"):
+--   Core $5,000/yr, Growth $7,990/yr, Enterprise $11,990/yr.
+-- $0 setup fee on every tier.
+--
+-- Zero-loss rule: per-claim costs are NEVER paid out of the owner's
+-- pocket. A clinic prepays into its wallet ($50 or $100 bulk top-ups
+-- only, so the $0.50 + 5% gateway fee is paid once per top-up, never
+-- on a micro-claim). A claim submitted BEYOND the tier's included
+-- allowance deducts that tier's overage rate from the wallet BEFORE
+-- the Stedi call; if the wallet cannot cover it, the submit is refused
+-- with 402 and Stedi is never called (no Stedi credit is burned). If
+-- Stedi rejects the file, the deducted overage is REFUNDED — a
+-- rejected claim never costs the clinic money or allowance.
+-- BYOK (billing_mode 'byok'): the clinic uses its OWN Stedi API key
+-- and Stedi bills them directly — no wallet deduction at all.
+--
+-- Payment-method incentive: ACH Bank Transfer is the default
+-- (0% extra fee); a 6.2% Card Convenience Fee applies when the clinic
+-- pays by Credit/Debit Card, so the ~5% gateway fee is covered by the
+-- clinic, not Zenvy's margin.
+--
+-- Plan changes: changing plan resets NOTHING (the monthly counter
+-- keeps counting). The new tier's included allowance applies from the
+-- NEXT month — the change is stored as a pending plan (pending_plan /
+-- pending_billing_period / pending_plan_month) and applied by the
+-- monthly rollover (src/wallet.js resetMonthlyUsageIfNeeded). The
+-- current month keeps the old tier's allowance.
+--
+-- Top-ups: the Paddle one-time charge helper (chargeSavedCard,
+-- src/paddle.js) charges the saved card via POST /transactions and
+-- credits the wallet on success. A top-up whose charge has not been
+-- made is recorded as PENDING and does NOT move the balance.
+-- (The same honesty rule applies to auto-reload: a failed attempt is
+-- recorded as 'auto_reload_failed' and never throws inside the
+-- submit path.)
+
+-- Plans config (the single source of truth for tiers; src/wallet.js
+-- mirrors it as a constant so the frontend and tests never hardcode
+-- a price or an overage rate).
+CREATE TABLE IF NOT EXISTS plans (
+  code TEXT PRIMARY KEY CHECK (code IN ('core', 'growth', 'enterprise')),
+  name TEXT NOT NULL,
+  monthly_price_cents INT NOT NULL CHECK (monthly_price_cents > 0),
+  annual_price_cents INT NOT NULL CHECK (annual_price_cents > 0),
+  included_claims INT NOT NULL CHECK (included_claims > 0),
+  overage_rate_cents INT NOT NULL CHECK (overage_rate_cents > 0)
+);
+INSERT INTO plans (code, name, monthly_price_cents, annual_price_cents, included_claims, overage_rate_cents)
+VALUES
+  ('core', 'Core Clinic', 50000, 500000, 1000, 45),
+  ('growth', 'Growth Clinic', 79900, 799000, 2500, 35),
+  ('enterprise', 'Enterprise / Billing Agency', 119900, 1199000, 5000, 25)
+ON CONFLICT (code) DO NOTHING;
+
+-- One wallet per clinic. The balance is in cents; it only ever grows
+-- by a COMPLETED top-up (or a refund) and shrinks by an overage
+-- deduction. A pending top-up does not move the balance.
+CREATE TABLE IF NOT EXISTS claim_wallets (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT NOT NULL UNIQUE REFERENCES clinics(id) ON DELETE CASCADE,
+  balance_cents INT NOT NULL DEFAULT 0 CHECK (balance_cents >= 0),
+  auto_reload_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  auto_reload_amount_cents INT NOT NULL DEFAULT 5000 CHECK (auto_reload_amount_cents IN (5000, 10000)),
+  auto_reload_threshold_cents INT NOT NULL DEFAULT 1000 CHECK (auto_reload_threshold_cents > 0),
+  paddle_customer_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Every wallet movement, append-only. amount_cents is positive for a
+-- credit (top-up, refund) and negative for a debit (claim deduction).
+-- balance_after_cents is the wallet balance after this row — the audit
+-- trail for "where did the money go". status: 'completed' moves money;
+-- 'pending' is a top-up whose charge has not been made yet (balance
+-- NOT credited); 'failed' is an auto-reload attempt that could not
+-- charge.
+CREATE TABLE IF NOT EXISTS wallet_transactions (
+  id SERIAL PRIMARY KEY,
+  wallet_id INT NOT NULL REFERENCES claim_wallets(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('top_up', 'claim_deduction', 'auto_reload', 'auto_reload_failed', 'refund', 'adjustment')),
+  status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'pending', 'failed')),
+  amount_cents INT NOT NULL,
+  claim_id INT REFERENCES claims(id) ON DELETE SET NULL,
+  balance_after_cents INT NOT NULL,
+  description TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_transactions_wallet_created
+  ON wallet_transactions (wallet_id, created_at DESC);
+
+-- The clinic's tier + billing mode + monthly claim counter.
+-- plan/billing_mode/billing_period are the CURRENT values; a plan
+-- change is stored as pending_* and applied by the monthly rollover
+-- (see the header comment). claims_month is 'YYYY-MM' (UTC) — the
+-- month the counter belongs to; when the month rolls over, the
+-- counter resets to 0 and the pending plan (if any) becomes current.
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'core'
+  CHECK (plan IN ('core', 'growth', 'enterprise'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'wallet'
+  CHECK (billing_mode IN ('wallet', 'byok'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS billing_period TEXT NOT NULL DEFAULT 'monthly'
+  CHECK (billing_period IN ('monthly', 'annual'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS claims_used_this_month INT NOT NULL DEFAULT 0
+  CHECK (claims_used_this_month >= 0);
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS claims_month TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_plan TEXT
+  CHECK (pending_plan IS NULL OR pending_plan IN ('core', 'growth', 'enterprise'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_billing_period TEXT
+  CHECK (pending_billing_period IS NULL OR pending_billing_period IN ('monthly', 'annual'));
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS pending_plan_month TEXT;
+-- 031_aba_features.sql — ABA-native features (Pass 20).
+--
+-- The four must-haves that make the software ABA-native, not generic
+-- billing (owner's US market-intelligence spec, 5 Dec 2026):
+--   (1) CPT Modifier Engine — 97151–97158 + HN/HO/U7, RBT/BCBA
+--       supervision validation (src/cpt.js).
+--   (2) Authorization unit tracker — 80%/90% usage alerts
+--       (src/auth-units.js).
+--   (3) "No Signed Note = No Bill" lock + therapist time-overlap
+--       blocker (scrubber rules in src/scrub.js).
+--   (4) One-Click AI Appeal PDF for denied claims
+--       (src/appeal-pdf.js).
+--
+-- NOTE on authorizations.total_units / units_used: they ALREADY exist
+-- (db/migrations/001_core.sql) — this file does NOT re-add them.
+-- The stored units_used is what the biller maintains by hand (and
+-- what the scrubber's auth-units check enforces); the 80%/90% alerts
+-- use a LIVE computed usage (sessions + claims linked to the auth),
+-- which is the honest number when the stored counter is stale.
+-- See ABA-FEATURES.md.
+--
+-- NOTE on the three extra session columns (therapist, provider_role,
+-- supervised_by): the task's list names only start/end time + note
+-- columns, but the overlap blocker needs a therapist identity and
+-- the role/supervision scrub needs the rendering role + the
+-- supervising BCBA — without them those two features cannot run.
+-- All three are nullable; legacy sessions (no times, no therapist,
+-- no role) are never blocked by the overlap check, only by the
+-- signed-note lock when a claim is built from them.
+
+-- CPT reference (the single source of truth; src/cpt.js mirrors it
+-- as a static fallback so the reference endpoint never dies when
+-- the table is empty). Descriptions are the standard published CPT
+-- descriptors (short form); no code or rate is invented here.
+CREATE TABLE IF NOT EXISTS cpt_codes (
+  code TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('assessment', 'treatment', 'family-guidance')),
+  billable_by TEXT NOT NULL,
+  requires_supervision BOOLEAN NOT NULL DEFAULT FALSE,
+  supervision_note TEXT,
+  default_modifiers TEXT
+);
+INSERT INTO cpt_codes (code, description, category, billable_by, requires_supervision, supervision_note, default_modifiers)
+VALUES
+  ('97151', 'Behavior identification assessment, face-to-face with patient and/or guardian(s), each 15 minutes', 'assessment', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97152', 'Behavior identification-supporting assessment, each 15 minutes (add-on to 97151)', 'assessment', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97153', 'Adaptive behavior treatment by protocol, administered by technician, face-to-face with one patient, each 15 minutes', 'treatment', 'RBT/BCBA/BCaBA', TRUE, 'Rendered by an RBT under BCBA supervision — record the supervising BCBA on the session; supervision must meet the 5% BCBA supervision standard.', 'HN'),
+  ('97154', 'Group adaptive behavior treatment by protocol, administered by technician, face-to-face with two or more patients, each 15 minutes', 'treatment', 'RBT/BCBA/BCaBA', TRUE, 'Rendered by an RBT under BCBA supervision — record the supervising BCBA on the session; supervision must meet the 5% BCBA supervision standard.', 'HN'),
+  ('97155', 'Adaptive behavior treatment with protocol modification, administered by physician or other qualified health care professional, face-to-face with one patient, each 15 minutes', 'treatment', 'BCBA', FALSE, NULL, 'HO'),
+  ('97156', 'Family adaptive behavior treatment guidance, administered by physician or other qualified health care professional, face-to-face with guardian(s)/caregiver(s), each 15 minutes', 'family-guidance', 'RBT/BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97157', 'Multiple-family group adaptive behavior treatment guidance, administered by physician or other qualified health care professional, face-to-face with multiple sets of guardians/caregivers, each 15 minutes', 'family-guidance', 'BCBA/BCaBA', FALSE, NULL, 'HO'),
+  ('97158', 'Group adaptive behavior treatment with protocol modification, administered by physician or other qualified health care professional, face-to-face with multiple patients, each 15 minutes', 'treatment', 'BCBA', FALSE, NULL, 'HO')
+ON CONFLICT (code) DO NOTHING;
+
+-- Modifier reference (standard meanings; nothing invented).
+CREATE TABLE IF NOT EXISTS cpt_modifiers (
+  code TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  applies_to TEXT NOT NULL
+);
+INSERT INTO cpt_modifiers (code, description, applies_to)
+VALUES
+  ('HN', 'Bachelor''s degree level — rendering provider holds a bachelor''s degree', 'RBT, BCaBA'),
+  ('HO', 'Master''s degree level — rendering provider holds a master''s degree', 'BCBA'),
+  ('U7', 'Medicaid', 'Medicaid payers')
+ON CONFLICT (code) DO NOTHING;
+
+-- Sessions: start/end times (the overlap blocker needs them),
+-- therapist identity (the overlap blocker needs it), rendering
+-- role + supervising BCBA (the CPT role/supervision scrub needs
+-- them), and the session note + signature (the "No Signed Note =
+-- No Bill" lock needs them). All nullable — existing sessions have
+-- none of these and must NOT break.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS start_time TIME;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS end_time TIME;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS therapist TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS provider_role TEXT
+  CHECK (provider_role IS NULL OR provider_role IN ('RBT', 'BCaBA', 'BCBA'));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS supervised_by TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_text TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_signed_by TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS note_signed_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_sessions_therapist_date ON sessions (clinic_id, therapist, session_date);
+-- 032_antifraud.sql — Anti-Fraud, Security, Legal Shield + Growth Engine (Pass 21).
+--
+-- The owner's rules (5 Dec 2026): only real US ABA clinics get access.
+-- NPI verification is MANDATORY (NPPES registry). Live Stedi stays locked
+-- until NPI verified + paid + BAA signed. The clinic is solely legally
+-- responsible for the accuracy of its medical claims; consumed claim
+-- credits are non-refundable. Referral credit is $50 (the owner's
+-- default), NOT the old $250 idea (never built, superseded).
+--
+-- NOTES on names (read before renaming anything):
+--   * `clinic_referrals`, NOT `referrals`: a `referrals` table already
+--     exists (001_core.sql) and it is the PATIENT-referral table
+--     (referral_initials, source, notes, status new/contacted/
+--     converted/closed). A second table named `referrals` would fail
+--     (or silently no-op and leave the wrong shape). The clinic-to-
+--     clinic referral system lives in `clinic_referrals` with the
+--     exact columns the spec names.
+--   * `clinics.baa_signed` already exists (001_core.sql) — the ADD
+--     COLUMN below is a guarded no-op. `baa_signed_at` is new.
+--   * `audit_log.ip_address` does NOT exist in this branch (migration
+--     026 lives on the pass17-complete branch only) — it is added
+--     here, and src/audit.js records it (login IP first).
+--   * The audit-log immutability TRIGGER is NOT in this file: pg-mem
+--     cannot run plpgsql / CREATE TRIGGER, and the migration runner
+--     (src/migrate.js) + the migration smoke test
+--     (test/migrations.test.js) already expect it as its own
+--     in a separate file that the test runner skips — see
+--     033_audit_log_immutable.sql.
+--     That file applies on real Postgres (Supabase) and is skipped
+--     in the pg-mem test env, where the DDL is asserted by reading
+--     the file instead.
+
+-- BAA digital signatures (one row per signing; the latest signed row
+-- is the clinic's BAA of record). pdf_url is the download URL
+-- (/api/clinics/:id/baa.pdf) — the PDF is regenerated from the stored
+-- row, so there is no file to lose. terms_version 'v1' is the text in
+-- BAA-TERMS.md (the single source of truth) + src/baa.js.
+CREATE TABLE IF NOT EXISTS baa_signatures (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  signed_by_name TEXT NOT NULL,
+  signed_by_title TEXT,
+  signed_by_email TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ip_address TEXT,
+  pdf_url TEXT,
+  terms_version TEXT NOT NULL DEFAULT 'v1',
+  status TEXT NOT NULL DEFAULT 'signed' CHECK (status IN ('signed', 'revoked'))
+);
+CREATE INDEX IF NOT EXISTS idx_baa_signatures_clinic ON baa_signatures (clinic_id, signed_at DESC);
+
+-- Clinic-to-clinic referrals (named clinic_referrals — see the header
+-- note: `referrals` is already the patient-referral table).
+-- status: pending (referred clinic signed up, not paid yet) →
+-- subscribed (they paid) → credited ($50 wallet credit given).
+CREATE TABLE IF NOT EXISTS clinic_referrals (
+  id SERIAL PRIMARY KEY,
+  referrer_clinic_id INT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  referral_code TEXT NOT NULL,
+  referred_email TEXT NOT NULL,
+  referred_clinic_id INT REFERENCES clinics(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'subscribed', 'credited')),
+  credit_amount_cents INT NOT NULL DEFAULT 5000 CHECK (credit_amount_cents > 0),
+  credited_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_referrer ON clinic_referrals (referrer_clinic_id);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_referred ON clinic_referrals (referred_clinic_id);
+CREATE INDEX IF NOT EXISTS idx_clinic_referrals_code ON clinic_referrals (referral_code);
+
+-- Billing agencies: one agency manages many clinics under one login.
+-- The agency's owner is a users row with role 'agency'.
+CREATE TABLE IF NOT EXISTS agencies (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agencies_owner ON agencies (owner_user_id);
+
+-- Clinics: NPI + verification, business email, agency link, BAA
+-- timestamp, the live-Stedi lock flag, and the clinic's own referral
+-- code (unique, generated lazily on first GET /referral).
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS npi_verified_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS business_email TEXT;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS agency_id INT REFERENCES agencies(id) ON DELETE SET NULL;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS baa_signed_at TIMESTAMPTZ;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS live_stedi_unlocked BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS referral_code TEXT UNIQUE;
+
+-- Test Pass requests: the NPI + business email the clinic asked with,
+-- and the verification outcome (a free email is accepted but flagged
+-- manual_review for the Super Admin to check by hand).
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS npi TEXT;
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS business_email TEXT;
+ALTER TABLE test_pass_requests ADD COLUMN IF NOT EXISTS npi_verification_status TEXT NOT NULL DEFAULT 'pending'
+  CHECK (npi_verification_status IN ('pending', 'verified', 'failed', 'manual_review'));
+
+-- Audit log: the IP address of the actor (the login audit is the first
+-- writer; the BAA signing and the admin actions follow). See
+-- 033_audit_log_immutable.sql for the append-only trigger.
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS ip_address TEXT;
+
+-- The 'agency' role: a billing agency manages many clinics under one
+-- login. Widen the users role CHECK (migration 006's two-name DROP
+-- pattern: real Postgres calls it users_role_check, pg-mem calls it
+-- users_constraint_1) and the audit_log actor_role CHECK the same way,
+-- or every write an agency user makes would fail on the audit insert.
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_constraint_1;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'biller', 'viewer', 'clinic', 'agency'));
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_actor_role_check;
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_constraint_1;
+ALTER TABLE audit_log ADD CONSTRAINT audit_log_actor_role_check CHECK (actor_role IN ('owner', 'biller', 'viewer', 'clinic', 'agency'));
+
+-- The referral credit: a 'referral_credit' wallet transaction (the
+-- $50 credit to the referrer when a referred clinic pays). Same
+-- two-name DROP pattern as the role CHECKs above (the inline CHECK
+-- from 030 is wallet_transactions_type_check on real Postgres,
+-- wallet_transactions_constraint_1 in pg-mem).
+ALTER TABLE wallet_transactions DROP CONSTRAINT IF EXISTS wallet_transactions_type_check;
+ALTER TABLE wallet_transactions DROP CONSTRAINT IF EXISTS wallet_transactions_constraint_1;
+ALTER TABLE wallet_transactions ADD CONSTRAINT wallet_transactions_type_check
+  CHECK (type IN ('top_up', 'claim_deduction', 'auto_reload', 'auto_reload_failed', 'refund', 'adjustment', 'referral_credit'));
+-- 033_audit_log_immutable.sql — append-only audit log (Pass 21).
+--
+-- REAL-POSTGRES-ONLY: pg-mem cannot run plpgsql or CREATE TRIGGER, so
+-- this file is skipped in the test environment by the migration
+-- runner (src/migrate.js) and the migration smoke test
+-- (test/migrations.test.js) — both assert the DDL by reading this
+-- file instead (it must contain CREATE TRIGGER, audit_log and
+-- RAISE EXCEPTION). On real Postgres (Supabase) it applies normally.
+--
+-- The audit log is the HIPAA record of who did what: logins (with IP),
+-- patient record access, claim submissions, BAA signings, admin
+-- actions. It must be append-only — no UPDATE, no DELETE, ever. The
+-- app never issues either (src/audit.js only INSERTs), and this
+-- trigger is the database-level backstop: even a compromised or
+-- mistaken session cannot rewrite history.
+-- REAL-POSTGRES-ONLY
+
+CREATE OR REPLACE FUNCTION forbid_audit_log_change() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only — entries are never updated or deleted';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_log_no_update ON audit_log;
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION forbid_audit_log_change();
+
+DROP TRIGGER IF EXISTS audit_log_no_delete ON audit_log;
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION forbid_audit_log_change();
+-- 034_magic_npi_signup.sql — Magic NPI Auto-Fill Signup & Onboarding (Pass 22).
+--
+-- The capstone signup flow (owner spec, 5 Dec 2026): a clean 3-step
+-- progressive wizard. Step 1 — Instant Clinic Lookup: ONLY 4 fields
+-- (10-digit US NPI, Work Email, Phone, Preferred Evaluation Pass
+-- 1 Day / 3 Days). The NPI is verified live against the free public
+-- NPPES NPI Registry (src/npi.js — the Pass 21 verifier, reused, no
+-- second NPPES call anywhere) and the official clinic name, practice
+-- address, city/state and taxonomy are auto-filled. An invalid /
+-- inactive / not-found NPI blocks signup immediately — no session is
+-- ever created for it. A free personal email (gmail, yahoo, …) is
+-- accepted but tagged for "Pending Super Admin Verification".
+-- Step 2 — Email OTP (the platform's existing 6-digit email-code
+-- flow, purpose 'magic_signup', 10-minute expiry) + the pre-loaded
+-- ABA Demo Environment (5 sample patients, authorizations 97153 +
+-- 97155, 3 sample claims — all is_demo, cleared by the existing
+-- 1-click demo remove). Once the code verifies, the 24h or 72h
+-- Evaluation Pass activates IMMEDIATELY via the existing
+-- grantTestPass — no second pass mechanism. Step 3 — 1-Click "Go
+-- Live" Upgrade: the existing BAA signing + plan/card + wallet
+-- top-up, surfaced as one checklist (src/routes/go-live.js).
+--
+-- NOTES on names (read before renaming anything):
+--   * `signup_sessions` is the wizard's own table — it is NOT the
+--     test_pass_requests table (Pass 18, the Website 1 request form)
+--     and NOT the email_codes table (Pass 8, the OTP store). A
+--     session tracks ONE wizard run from lookup to live.
+--   * Abandonment is COMPUTED, never stored: status step1/otp_pending
+--     with last_step_at more than 1 hour old. No flag column.
+--   * The status CHECK carries 'frozen' as well as the spec's six
+--     values: the Super Admin's Freeze/Ban action parks a session
+--     here (the clinic itself is flipped to access_status 'locked').
+--   * `clinics.is_frozen` is new: freezing must block even a PAID
+--     clinic, and subscription_status 'active' would otherwise sail
+--     straight through requireActiveSubscription. The middleware
+--     checks is_frozen FIRST (reads 200, writes 402). Re-granting a
+--     Test Pass or activating paid clears it (src/test-pass.js) —
+--     that is the owner's unfreeze path.
+
+CREATE TABLE IF NOT EXISTS signup_sessions (
+  id SERIAL PRIMARY KEY,
+  npi TEXT NOT NULL,
+  clinic_name TEXT,
+  practice_address TEXT,
+  city TEXT,
+  state TEXT,
+  taxonomy TEXT,
+  work_email TEXT NOT NULL,
+  email_type TEXT NOT NULL DEFAULT 'work' CHECK (email_type IN ('work', 'free')),
+  phone TEXT,
+  preferred_duration_hours INT NOT NULL CHECK (preferred_duration_hours IN (24, 72)),
+  otp_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  otp_code_hash TEXT,
+  otp_expires_at TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'step1'
+    CHECK (status IN ('step1', 'otp_pending', 'verified', 'active', 'abandoned', 'live', 'frozen')),
+  clinic_id INT REFERENCES clinics (id),
+  last_step_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_status_last_step
+  ON signup_sessions (status, last_step_at);
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_work_email
+  ON signup_sessions (work_email);
+CREATE INDEX IF NOT EXISTS idx_signup_sessions_clinic
+  ON signup_sessions (clinic_id);
+
+-- The Super Admin's Freeze/Ban: a frozen clinic stays frozen even
+-- when its subscription is paid (subscription_status 'active' alone
+-- would pass the gate). See src/middleware.js — is_frozen is checked
+-- first: reads stay open (200), writes are refused (402).
+ALTER TABLE clinics ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- The wizard OTP reuses the platform's existing email-code flow with a
+-- new purpose ('magic_signup', 10-minute TTL — see src/email-codes.js).
+-- Migration 015 created email_codes with a purpose CHECK that only
+-- allows 'signup_verify' + 'password_reset', so the wizard code could
+-- never be stored (the insert fails the CHECK and the send is
+-- best-effort — the lookup would answer 201 but no code would ever
+-- arrive). Widen the CHECK here. The constraint is unnamed in 015, so
+-- real Postgres auto-named it email_codes_purpose_check while pg-mem
+-- calls it email_codes_constraint_1 — drop both names (IF EXISTS) and
+-- re-add one explicit constraint. Migration 034 has not run on live
+-- yet, so this rides with it.
+ALTER TABLE email_codes DROP CONSTRAINT IF EXISTS email_codes_purpose_check;
+ALTER TABLE email_codes DROP CONSTRAINT IF EXISTS email_codes_constraint_1;
+ALTER TABLE email_codes ADD CONSTRAINT email_codes_purpose_check
+  CHECK (purpose IN ('signup_verify', 'password_reset', 'magic_signup'));
+-- 035_ai_support.sql — AI Support Assistant (Pass 23).
+--
+-- The Zenvy Agent chat is LOCKED DOWN to read-only / zero-task: the
+-- chat backend (src/support-chat.js + src/support-knowledge.js +
+-- src/routes/support-public.js) may ONLY call the LLM and read the
+-- knowledge base below. It never submits a Stedi claim, never
+-- deducts/refunds a wallet balance, never extends a test pass, never
+-- modifies patient data, and never changes account settings — the
+-- zero-task guarantee is enforced by a test that greps those files
+-- for every mutation function name (see test/pass23-ai-support.test.js).
+--
+--   * ai_knowledge — the CLOSED knowledge base. The assistant answers
+--     ONLY from active rows here (plus the clinic's own read-only
+--     data for denials/AR/authorizations). Outside both, it replies
+--     with the exact fallback phrase: "I don't have the exact answer
+--     to that—let me connect you with our live support specialist."
+--     Rows are seeded below from VERIFIED facts only: the 8 ABA CPT
+--     codes + 3 modifiers (migration 031 seed), the 3-tier pricing
+--     (Pass 19), the 1–3 day test-pass policy (Pass 18), the 3-step
+--     Magic NPI signup + Go-Live checklist (Pass 22), and the Stedi
+--     onboarding steps (Pass 17/21). The internal $0.30 Stedi
+--     wholesale cost is NEVER in the knowledge base (clinics must
+--     never see it). Title is UNIQUE so re-runs never duplicate rows.
+--   * ai_chat_logs — every support conversation, one row per chat
+--     session (clinic_id NULL for Website 1 visitors). messages is
+--     a JSON array of { role: 'user' | 'agent', text, at }.
+--     A message that trips the PHI guard is stored REDACTED
+--     ('[message removed — possible personal information]'), never
+--     with the raw text — an SSN must never land in the database.
+--   * ai_support_tickets — human-escalation tickets. The permanent
+--     "Talk to Human Support" button creates one with priority
+--     'high' and the chat summary attached. Super Admin resolves
+--     them from the AI Knowledge & Chat Logs panel.
+--   * ai_settings — the kill switch. Key 'widget_enabled' ('true' /
+--     'false'): when 'false' the widget is hidden everywhere (the
+--     in-app FAB + chat card and the Website 1 widget) and the chat
+--     endpoints refuse with 503. No auto-opening, no proactive
+--     popups, no "Need help?" interruptions — the user opens the
+--     widget only when they want help, and Super Admin is notified
+--     ONLY for escalations, never for every chat.
+
+CREATE TABLE IF NOT EXISTS ai_knowledge (
+  id SERIAL PRIMARY KEY,
+  title TEXT NOT NULL UNIQUE,
+  content TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('howto', 'cpt', 'stedi', 'pricing', 'policy')),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_by INT REFERENCES users (id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ai_chat_logs (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT REFERENCES clinics (id),
+  user_id INT REFERENCES users (id),
+  session_id TEXT NOT NULL,
+  messages JSONB NOT NULL DEFAULT '[]',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  escalated BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_logs_session ON ai_chat_logs (clinic_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_logs_started ON ai_chat_logs (started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_logs_escalated ON ai_chat_logs (escalated, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_support_tickets (
+  id SERIAL PRIMARY KEY,
+  clinic_id INT REFERENCES clinics (id),
+  user_id INT REFERENCES users (id),
+  chat_log_id INT REFERENCES ai_chat_logs (id),
+  summary TEXT NOT NULL,
+  contact_name TEXT,
+  contact_email TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
+  priority TEXT NOT NULL DEFAULT 'high' CHECK (priority IN ('low', 'normal', 'high')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_ai_support_tickets_status ON ai_support_tickets (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO ai_settings (key, value) VALUES ('widget_enabled', 'true')
+ON CONFLICT (key) DO NOTHING;
+
+-- Seed: verified facts only. No invented price, code, rate or policy.
+-- The $0.30 Stedi wholesale cost is internal and is NOT seeded here.
+INSERT INTO ai_knowledge (title, content, category) VALUES
+  ('How much does Zenvy cost?',
+   'Zenvy has three monthly plans, month-to-month, no setup fee. Core Clinic is $500/month and includes 1,000 electronic claims a month; extra claims are $0.45 each. Growth Clinic is $799/month and includes 2,500 claims a month; extra claims are $0.35 each, and it adds the AI Denial Appeal Generator plus unlimited RBT and BCBA staff logins. Enterprise / Billing Agency is $1,199/month and includes 5,000 claims a month; extra claims are $0.25 each, and it adds a multi-clinic dashboard, dedicated onboarding, and the bring-your-own-Stedi-key option. Pay annually and get 2 months free: $5,000 a year instead of $6,000. There is a $0 setup fee.',
+   'pricing'),
+  ('What is the Prepaid Claim Wallet?',
+   'The Prepaid Claim Wallet pays for claims above your plan''s monthly included amount — nothing else. Top up only $50 or $100 at a time. Pay by ACH bank transfer with no extra fee, or by credit or debit card with a 6.2% convenience fee. Turn on auto-reload and the wallet tops itself up when the balance falls below $10. If the balance hits $0 and auto-reload is off or fails, claim submissions pause — you can still view patients and add new ones. With the bring-your-own-Stedi-key option (BYOK), you enter your own Stedi API key and Stedi bills you directly, so nothing is deducted from the wallet.',
+   'pricing'),
+  ('How does the 1-to-3-day test pass work?',
+   'There is no standard free trial. A clinic can request a strict 1-day (24 hours) or 3-day (72 hours) limited test pass. The steps are: request the pass, the Zenvy Super Admin approves it for 24 or 72 hours, and the clinic uses the full platform with pre-loaded sample ABA data. When the pass expires it locks itself automatically — the clinic keeps read-only access to its data and upgrades to the paid plan to continue. To go live, the clinic signs the HIPAA BAA and Terms, attaches a monthly plan and a credit card, and tops up the Prepaid Claim Wallet.',
+   'policy'),
+  ('How do I sign up? (Magic NPI signup)',
+   'Signing up takes three steps and starts with four fields only: your 10-digit US NPI, your work email, your phone, and whether you want a 1-day or 3-day evaluation pass (3 days is the default). Step 1: enter the NPI — Zenvy looks it up in the official NPI registry and fills in your clinic name, practice address, city and state, and taxonomy automatically. An invalid, inactive or not-found NPI stops signup immediately. A free personal email (Gmail, Yahoo and similar) is accepted but flagged for manual Super Admin verification. Step 2: enter the 6-digit code emailed to you — the code expires in 10 minutes. Once it verifies, your 24-hour or 72-hour pass starts immediately and the pre-loaded ABA demo environment appears: 5 sample patients, sample authorizations for CPT 97153 and 97155, and 3 sample claims, all clearly marked as demo data with a 1-click clear. Step 3: press "Go Live & Submit Real Claims" in the banner and complete the three-part checklist: sign the HIPAA BAA and Terms, attach your monthly plan and credit card, and top up the Prepaid Claim Wallet with $50 or $100.',
+   'howto'),
+  ('How do I go live and submit real claims?',
+   'Press "Go Live & Submit Real Claims" in the countdown banner and complete all three checklist items: (1) sign the digital HIPAA BAA and Terms of Service — one click, timestamped and logged; (2) choose your monthly plan (Core $500, Growth $799, or Enterprise $1,199) and attach your clinic credit card; (3) top up the Prepaid Claim Wallet with $50 or $100. Live Stedi billing unlocks only when all three are done, your clinic''s NPI is verified, and your subscription is paid. During a test pass, live Stedi submissions are strictly disabled — only simulated sandbox claims run.',
+   'howto'),
+  ('Why is live Stedi locked?',
+   'Live Stedi billing stays locked until three gates are all complete: (1) your clinic''s NPI is verified against the official NPI registry (or manually approved by the Zenvy Super Admin); (2) your subscription is paid and your Prepaid Claim Wallet balance is above $0; (3) you have digitally signed the HIPAA BAA and Terms. The Super Admin can tell you exactly which gate is still missing. Sandbox Stedi stays open during a test pass for simulated claims — no real claim and no real money moves there.',
+   'stedi'),
+  ('What is Stedi onboarding?',
+   'Stedi is the clearinghouse Zenvy uses to submit claims electronically to US payers. There are two modes. Sandbox (test mode) is for evaluation: you can search payers and run simulated claims, but no real claim is submitted. Production (live mode) needs your clinic''s own Stedi account and production API key, plus per-payer enrollment — most payers enroll the same day for claims and eligibility, while ERA (electronic remittance advice) enrollment typically takes 2 to 4 weeks. ERA enrollment is exclusive: enrolling moves your ERAs to Stedi from your old clearinghouse, one clearinghouse at a time. Stedi covers 3,500+ US payers. Your clinic is solely legally responsible for the accuracy of its medical claims.',
+   'stedi'),
+  ('How do I submit a claim through Stedi?',
+   'First make sure the claim is clean: run the claim scrubber and fix every error, and make sure the session note is signed — "No Signed Note = No Bill" blocks submission without one. Then open the claim in the Claims tab and press "Submit via Stedi". Zenvy builds the 837P claim file and sends it to Stedi, which routes it to the payer and returns a 277CA acknowledgement. If Stedi refuses the file, the exact reason is shown in the app and written to the audit log, and the claim stays "ready" so you can fix it and resubmit. Check the claim''s status any time with the Stedi status check, and fetch ERAs from the ERA tab.',
+   'howto'),
+  ('What are the ABA CPT codes 97151–97158?',
+   '97151: Behavior identification assessment, face-to-face with patient and/or guardian(s), each 15 minutes — billed by BCBA or BCaBA. 97152: Behavior identification-supporting assessment, each 15 minutes, an add-on to 97151 — BCBA or BCaBA. 97153: Adaptive behavior treatment by protocol, administered by technician, face-to-face with one patient, each 15 minutes — RBT, BCBA or BCaBA, with BCBA supervision required. 97154: Group adaptive behavior treatment by protocol, face-to-face with two or more patients, each 15 minutes — RBT, BCBA or BCaBA, with BCBA supervision required. 97155: Adaptive behavior treatment with protocol modification, face-to-face with one patient, each 15 minutes — BCBA only. 97156: Family adaptive behavior treatment guidance, face-to-face with guardian(s) or caregiver(s), each 15 minutes — RBT, BCBA or BCaBA. 97157: Multiple-family group adaptive behavior treatment guidance, face-to-face with multiple sets of guardians or caregivers, each 15 minutes — BCBA or BCaBA. 97158: Group adaptive behavior treatment with protocol modification, face-to-face with multiple patients, each 15 minutes — BCBA only. One unit always equals 15 minutes, so hours times 4 equals units.',
+   'cpt'),
+  ('Which modifiers do I use — HN, HO, U7?',
+   'HN means the rendering provider holds a bachelor''s degree — use it for RBT and BCaBA rendering providers. HO means the rendering provider holds a master''s degree — use it for BCBA rendering providers. U7 means Medicaid — add it for Medicaid payers. The CPT reference in the app suggests the right modifier for each code and role, and the claim scrubber flags a wrong role for a code as a hard error: for example, an RBT cannot bill 97155 or 97158, which are BCBA-only.',
+   'cpt'),
+  ('How do units work? (15-minute units)',
+   'One unit equals 15 minutes of ABA therapy, so hours times 4 equals units. Authorizations carry a total number of approved units, and the app tracks how many are used: at 80% used you get a warning, and at 90% used an urgent alert to renew before the units run out. Sessions need a start time, end time, therapist, and provider role (RBT, BCaBA or BCBA). Sessions for 97153 and 97154 need a supervising BCBA recorded, meeting the 5% BCBA supervision standard. The "No Signed Note = No Bill" lock blocks billing a session whose note is not signed, and two sessions for the same therapist at overlapping times on the same day cannot both be billed.',
+   'cpt'),
+  ('How do authorizations work?',
+   'Each authorization records the payer, the CPT codes it covers, the total approved units, and the start and end dates. The app tracks units used against the total and warns at 80% used and urgently at 90% used, so you can renew before the units run out. Authorizations also warn 30, 14 and 7 days before they expire. Never bill past an authorization''s end date, and never bill more units than it approves — the claim scrubber blocks claims with an expired authorization.',
+   'howto'),
+  ('How do I appeal a denial?',
+   'Open the denied claim in the Claims tab and press "Download appeal PDF". Zenvy builds a one-click appeal letter on your clinic letterhead with the denial code and reason — patient initials only, never a full name or date of birth — plus a supporting paragraph. Review the letter, then send it to the payer yourself through their portal or fax. Appeal drafts stay drafts until you review and file them. The 55 appeal templates in the Appeals tab cover the common denial codes, and the AI Denial Appeal Generator (Growth plan and above) drafts the supporting text.',
+   'howto'),
+  ('How do I add a patient and create a claim?',
+   'Add the patient in the Patients tab with their initials, date of birth, payer and member ID — full names stay inside your clinic''s own systems. Add an authorization for the patient with the approved CPT codes and units. Record sessions (date, start and end time, therapist, role, and a signed note). Convert a session to a claim from the Sessions tab, or create a claim directly in the Claims tab — the app converts hours to 15-minute units automatically. Scrub the claim to catch errors, then submit it through Stedi. Track the payer decision, post the ERA when it arrives, and follow up on denials and AR oldest first.',
+   'howto'),
+  ('How do I top up my claim wallet?',
+   'Open the Subscribe tab and find the wallet section. Press "Top Up $50" or "Top Up $100" — those are the only two amounts. Choose ACH bank transfer (no extra fee, recommended) or credit or debit card (6.2% convenience fee). The top-up amount is credited to the wallet in full; the card fee is charged on top. Turn on auto-reload to top up automatically when the balance falls below $10. If the balance hits $0 and auto-reload is off or fails, claim submissions pause until you top up again.',
+   'howto'),
+  ('Is Zenvy HIPAA compliant?',
+   'Zenvy is built for HIPAA: patient data is shown by initials only, clinic data is isolated per clinic, every login, patient-record access and claim submission is written to an append-only audit log, vendor credentials are encrypted, and clinics sign a digital HIPAA Business Associate Agreement before live billing. The owner has completed HIPAA Compliance Training (certificate HIPAA-0159172, issued 7 November 2026, expires 7 November 2027). Zenvy never claims to be "HIPAA Certified" — no software company can certify itself that way. Never paste patient names, Social Security numbers or dates of birth into the support chat.',
+   'policy')
+ON CONFLICT (title) DO NOTHING;

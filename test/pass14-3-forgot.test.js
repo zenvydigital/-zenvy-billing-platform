@@ -104,7 +104,7 @@ async function main() {
   const anchorActions = [...appCode.matchAll(/<a href="#" data-action="([^"]+)"/g)].map((m) => m[1]);
   check('forgot: auth screens have data-action anchors to audit', anchorActions.length > 0);
   check('forgot: every <a href="#"> data-action is an audited action',
-    anchorActions.every((a) => ['goto-forgot', 'goto-login', 'resend-code', 'goto-tab'].includes(a)));
+    anchorActions.every((a) => ['goto-forgot', 'goto-login', 'resend-code', 'goto-tab', 'magic-resend-otp'].includes(a)));
   check('forgot: goto-forgot, goto-login and resend-code anchors all exist',
     anchorActions.includes('goto-forgot') && anchorActions.includes('goto-login')
     && anchorActions.includes('resend-code'));

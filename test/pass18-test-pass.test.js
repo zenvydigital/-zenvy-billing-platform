@@ -159,6 +159,22 @@ async function main() {
   const app = require('../src/index');
   const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
+  // Pass 21: the test-pass request now verifies the NPI live against the
+  // NPPES registry. Mock it (a real registry call has no place in a
+  // unit test) — 1234567890 is a valid active NPI, anything else is
+  // unknown.
+  const { __setNppesFetchForTests } = require('../src/npi');
+  __setNppesFetchForTests(async () => ({
+    ok: true,
+    json: async () => ({
+      result_count: 1,
+      results: [{
+        basic: { name: 'Sunrise ABA Therapy', status: 'A' },
+        addresses: [{ address_1: '123 Main St', city: 'Dallas', state: 'TX', postal_code: '75201' }],
+        taxonomies: [{ desc: 'Behavior Analyst' }],
+      }],
+    }),
+  }));
   async function req(method, p, body, useCookie, headers) {
     const h = { 'Content-Type': 'application/json', ...(headers || {}) };
     if (useCookie) h.Cookie = useCookie;
@@ -179,7 +195,7 @@ async function main() {
 
   // --- public request: validation ---------------------------------------
   r = await req('POST', '/api/public/test-pass-request',
-    { clinicName: 'Sunrise ABA Therapy', doctorName: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', phone: '2145550100', preferredDurationHours: 24 },
+    { clinicName: 'Sunrise ABA Therapy', doctorName: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', phone: '2145550100', npi: '1234567890', businessEmail: 'ana@sunriseaba.com', preferredDurationHours: 24 },
     null, ip(11));
   check('request: a valid request stores a pending row (201 + requestId)',
     r.status === 201 && r.json.ok === true && Number.isInteger(r.json.requestId));
@@ -241,7 +257,7 @@ async function main() {
 
   // --- a second request for the same email reuses the clinic --------------
   r = await req('POST', '/api/public/test-pass-request',
-    { clinicName: 'Sunrise ABA Therapy', doctorName: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', phone: '2145550100', preferredDurationHours: 72 },
+    { clinicName: 'Sunrise ABA Therapy', doctorName: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', phone: '2145550100', npi: '1234567890', businessEmail: 'ana@sunriseaba.com', preferredDurationHours: 72 },
     null, ip(16));
   check('request: a second request for the same email is accepted', r.status === 201);
   const requestId2 = r.json.requestId;
@@ -257,7 +273,7 @@ async function main() {
 
   // --- reject ---------------------------------------------------------------
   r = await req('POST', '/api/public/test-pass-request',
-    { clinicName: 'Nope Clinic', doctorName: 'Dr. No', email: 'no@nopeclinic.com', phone: '2145550100', preferredDurationHours: 24 },
+    { clinicName: 'Nope Clinic', doctorName: 'Dr. No', email: 'no@nopeclinic.com', phone: '2145550100', npi: '1234567890', businessEmail: 'no@nopeclinic.com', preferredDurationHours: 24 },
     null, ip(17));
   const requestId3 = r.json.requestId;
   r = await req('POST', `/api/admin/test-pass-requests/${requestId3}/reject`, {}, ownerCookie);
@@ -269,7 +285,7 @@ async function main() {
 
   // --- signup reuses the approved Test Pass clinic -------------------------
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Sunrise ABA Therapy', name: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', password: 'password123' },
+    { clinicName: 'Sunrise ABA Therapy', name: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' },
     null, ip(18));
   check('signup: reuses the approved Test Pass clinic (same id, no new clinic)',
     r.status === 201 && r.json.clinic.id === clinicId);
@@ -284,7 +300,7 @@ async function main() {
   // Verify the clinic user in the DB (no Resend key in tests — same
   // pattern as pass11) and sign in.
   await q("UPDATE users SET email_verified = TRUE WHERE email = 'ana@sunriseaba.com'");
-  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' });
   check('clinic user can sign in after verification', r.status === 200 && !!r.setCookie);
   const clinicCookie = r.setCookie;
 

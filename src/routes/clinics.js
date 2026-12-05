@@ -13,6 +13,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { authUsageAlerts } = require('../auth-units');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -29,7 +30,18 @@ router.get('/', async (req, res, next) => {
   try {
     let rows;
     if (req.user.clinic_id === null) {
-      rows = (await query('SELECT * FROM clinics ORDER BY name')).rows;
+      // Pass 21 — an agency user (role 'agency') sees ONLY their own
+      // agency's clinics (the clinic-switcher list). The platform
+      // owner (role 'owner', clinic_id NULL) still sees everything.
+      if (req.user.role === 'agency') {
+        rows = (await query(
+          `SELECT c.* FROM clinics c JOIN agencies a ON a.id = c.agency_id
+            WHERE a.owner_user_id = $1 ORDER BY c.name`,
+          [req.user.id]
+        )).rows;
+      } else {
+        rows = (await query('SELECT * FROM clinics ORDER BY name')).rows;
+      }
     } else {
       rows = (await query('SELECT * FROM clinics WHERE id = $1', [req.user.clinic_id])).rows;
     }
@@ -289,6 +301,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
           [cid, date14]
         ),
       ]);
+      // Pass 20: 80%/90% authorization-unit usage (computed live
+      // from the sessions + claims linked to each auth).
+      const authUsage = await authUsageAlerts(query, cid);
       return {
         authExpiries: auths.rows.map((a) => cleanRow({
           ...a,
@@ -298,8 +313,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       };
-    }, { authExpiries: [], appealDeadlines: [] }),
+    }, { authExpiries: [], appealDeadlines: [], authUsage: [] }),
     safe(async () => {
       // Same bands as GET /credentials/expiring (credentialing.js):
       // status is computed from expiry_date, never stored.
@@ -515,6 +531,8 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
        ORDER BY d.appeal_deadline ASC`,
       [cid, new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)]
     );
+    // Pass 20: 80%/90% authorization-unit usage (computed live).
+    const authUsage = await authUsageAlerts(query, cid);
     res.json({
       ok: true,
       alerts: {
@@ -526,6 +544,7 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       },
     });
   } catch (err) {

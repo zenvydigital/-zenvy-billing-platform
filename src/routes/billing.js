@@ -25,6 +25,10 @@ const { audit } = require('../audit');
 const { runScrub } = require('../scrub');
 const { scoreClaim } = require('../risk');
 const { build837P, validateProvider } = require('../edi837p');
+const { computeUsageByAuth } = require('../auth-units');
+const { ROLES } = require('../cpt');
+const { isValidTime, findOverlappingSession, overlapMessage } = require('../session-overlap');
+const { minutesBetween } = require('../timesheet');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -112,14 +116,25 @@ router.get('/authorizations', async (req, res, next) => {
     }
     sql += ' ORDER BY a.end_date ASC NULLS LAST';
     const { rows } = await query(sql, params);
-    res.json({
-      ok: true,
-      authorizations: rows.map((a) => cleanRow({
+    // Live computed usage (Pass 20): the stored units_used is what
+    // the biller maintains by hand; the computed fields come from
+    // the sessions + claims actually linked to the auth, so the
+    // 80%/90% alerts fire on the honest number. One batched query
+    // for the whole clinic — never one query per auth.
+    const byAuth = await computeUsageByAuth(query, req.clinic.id);
+    const authorizations = rows.map((a) => {
+      const usage = byAuth.get(a.id);
+      return cleanRow({
         ...a,
         days_left: daysUntil(a.end_date),
         units_remaining: (a.total_units || 0) - (a.units_used || 0),
-      }, [], ['start_date', 'end_date'])),
+        used_units_computed: usage ? usage.used : (a.units_used || 0),
+        units_remaining_computed: usage ? usage.remaining : (a.total_units || 0) - (a.units_used || 0),
+        usage_pct: usage ? usage.pct : null,
+        usage_level: usage ? usage.level : 'ok',
+      }, [], ['start_date', 'end_date']);
     });
+    res.json({ ok: true, authorizations });
   } catch (err) {
     next(err);
   }
@@ -199,6 +214,40 @@ router.delete('/authorizations/:id', requireWrite, async (req, res, next) => {
 
 // ----------------------------------------------------------------- sessions
 
+/** Validate a session's start/end times (Pass 20). Both or neither;
+ *  end must be after start. Returns { start, end } (nulls when absent). */
+function cleanSessionTimes(body) {
+  // Normalise to HH:MM — a TIME read back from the database arrives
+  // as 'HH:MM:SS', and the converter only accepts HH:MM.
+  const start = body.start_time !== undefined && body.start_time !== null && String(body.start_time).trim() !== ''
+    ? String(body.start_time).trim().slice(0, 5) : null;
+  const end = body.end_time !== undefined && body.end_time !== null && String(body.end_time).trim() !== ''
+    ? String(body.end_time).trim().slice(0, 5) : null;
+  if ((start && !end) || (!start && end)) {
+    throw new ApiError(400, 'Give both a start time and an end time — or neither.');
+  }
+  if (start && !isValidTime(start)) throw new ApiError(400, 'Start time must be a time in HH:MM format (24-hour).');
+  if (end && !isValidTime(end)) throw new ApiError(400, 'End time must be a time in HH:MM format (24-hour).');
+  if (start && end) {
+    try { minutesBetween(start, end); } catch (err) { throw new ApiError(400, err.message); }
+  }
+  return { start, end };
+}
+
+/** Validate the rendering role when one is given (RBT / BCaBA / BCBA). */
+function cleanProviderRole(body) {
+  if (body.provider_role === undefined || body.provider_role === null || String(body.provider_role).trim() === '') return null;
+  const role = String(body.provider_role).trim();
+  if (!ROLES.includes(role)) throw new ApiError(400, `Role must be one of: ${ROLES.join(', ')}.`);
+  return role;
+}
+
+/** Refuse when the same therapist already has an overlapping session. */
+async function assertNoOverlap(clinicId, { therapist, sessionDate, startTime, endTime, excludeId }) {
+  const conflict = await findOverlappingSession(query, clinicId, { therapist, sessionDate, startTime, endTime, excludeId });
+  if (conflict) throw new ApiError(400, overlapMessage(therapist, sessionDate, conflict));
+}
+
 router.get('/sessions', async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -224,13 +273,21 @@ router.post('/sessions', requireWrite, async (req, res, next) => {
       if (a.rows.length === 0) throw new ApiError(400, 'That authorization does not exist in this clinic.');
       authId = a.rows[0].id;
     }
+    const { start, end } = cleanSessionTimes(req.body);
+    const providerRole = cleanProviderRole(req.body);
+    const therapist = req.body.therapist !== undefined && req.body.therapist !== null && String(req.body.therapist).trim() !== ''
+      ? String(req.body.therapist).trim() : null;
+    await assertNoOverlap(req.clinic.id, { therapist, sessionDate: req.body.session_date, startTime: start, endTime: end });
     const ins = await query(
-      `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status, notes, start_time, end_time, therapist, provider_role, supervised_by, note_text)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
       [
         req.clinic.id, patient.id, authId, req.body.session_date, req.body.cpt_code,
         toInt(req.body.units, 0), req.body.duration_min ? toInt(req.body.duration_min) : null,
         req.body.status || 'scheduled', req.body.notes || null,
+        start, end, therapist, providerRole,
+        req.body.supervised_by ? String(req.body.supervised_by).trim() : null,
+        req.body.note_text ? String(req.body.note_text).trim() : null,
       ]
     );
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: ins.rows[0].id, action: 'create', detail: { patient: patient.initials, cpt_code: req.body.cpt_code } });
@@ -250,9 +307,63 @@ router.patch('/sessions/:id', requireWrite, async (req, res, next) => {
     if (req.body.status !== undefined && !['scheduled', 'completed', 'cancelled', 'billed'].includes(req.body.status)) {
       throw new ApiError(400, 'Status must be scheduled, completed, cancelled or billed.');
     }
-    const updated = await applyMerge(query, 'sessions', rows[0], ['session_date', 'cpt_code', 'units', 'duration_min', 'status', 'notes', 'authorization_id'], req.body);
+    if (req.body.provider_role !== undefined) cleanProviderRole(req.body);
+    // Times + overlap are validated on the MERGED row (a PATCH that
+    // only changes the therapist still re-checks the stored times).
+    const merged = { ...rows[0], ...req.body };
+    const { start, end } = cleanSessionTimes(merged);
+    const therapist = merged.therapist !== undefined && merged.therapist !== null && String(merged.therapist).trim() !== ''
+      ? String(merged.therapist).trim() : null;
+    await assertNoOverlap(req.clinic.id, {
+      therapist, sessionDate: isoDate(merged.session_date), startTime: start, endTime: end, excludeId: rows[0].id,
+    });
+    const updated = await applyMerge(query, 'sessions', rows[0], ['session_date', 'cpt_code', 'units', 'duration_min', 'status', 'notes', 'authorization_id', 'start_time', 'end_time', 'therapist', 'provider_role', 'supervised_by', 'note_text'], req.body);
     await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: updated.id, action: 'update', detail: { changed: Object.keys(req.body) } });
     res.json({ ok: true, session: cleanRow(updated, [], ['session_date']) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Write (or replace) a session note. Editing a signed note clears
+ *  the signature — the signed content changed, so it must be
+ *  re-signed. The note itself is never the claim; it is the record
+ *  the "No Signed Note = No Bill" lock checks. */
+router.post('/sessions/:id/note', requireWrite, async (req, res, next) => {
+  try {
+    const { rows } = await query('SELECT * FROM sessions WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
+    if (rows.length === 0) throw new ApiError(404, 'Session not found.');
+    const noteText = String(req.body.note_text || '').trim();
+    if (!noteText) throw new ApiError(400, 'Write the session note first — an empty note cannot be saved.');
+    const updated = await query(
+      `UPDATE sessions SET note_text = $1, note_signed_by = NULL, note_signed_at = NULL, updated_at = now()
+        WHERE id = $2 RETURNING *`,
+      [noteText, rows[0].id]
+    );
+    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: updated.rows[0].id, action: 'note', detail: { signed_before: Boolean(rows[0].note_signed_at) } });
+    res.json({ ok: true, session: cleanRow(updated.rows[0], [], ['session_date']) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Sign a session note — stamps who signed and when. A note must
+ *  exist first; signing an empty note is refused. */
+router.post('/sessions/:id/sign-note', requireWrite, async (req, res, next) => {
+  try {
+    const { rows } = await query('SELECT * FROM sessions WHERE id = $1 AND clinic_id = $2', [req.params.id, req.clinic.id]);
+    if (rows.length === 0) throw new ApiError(404, 'Session not found.');
+    if (!String(rows[0].note_text || '').trim()) {
+      throw new ApiError(400, 'Write the session note first, then sign it — an empty note cannot be signed.');
+    }
+    const signer = req.user.name || req.user.email || 'clinic user';
+    const updated = await query(
+      `UPDATE sessions SET note_signed_by = $1, note_signed_at = now(), updated_at = now()
+        WHERE id = $2 RETURNING *`,
+      [signer, rows[0].id]
+    );
+    await audit(query, { actor: req.user, clinicId: req.clinic.id, entity: 'session', entityId: updated.rows[0].id, action: 'sign-note', detail: { signed_by: signer } });
+    res.json({ ok: true, session: cleanRow(updated.rows[0], [], ['session_date']) });
   } catch (err) {
     next(err);
   }

@@ -61,6 +61,8 @@ const {
   eligibilityVerdict,
 } = require('../stedi');
 const { postEraLine, autoMatch } = require('./era');
+const { chargeOverageForSubmit, refundOverage } = require('../wallet');
+const { LIVE_STEDI_LOCKED_MESSAGE } = require('../npi');
 
 const router = express.Router({ mergeParams: true });
 router.use(requireAuth, loadClinic, requireActiveSubscription);
@@ -174,6 +176,19 @@ router.post('/submit', requireWrite, async (req, res, next) => {
   try {
     const creds = await getStediCredentials(req.clinic.id);
     const environment = creds.environment;
+    // Pass 21 — live-Stedi lock (PRODUCTION only). A production submit
+    // is a REAL claim to a REAL payer, so it stays locked until the
+    // clinic has passed all three gates (NPI verified + paid +
+    // wallet topped up + BAA signed — see checkLiveStediUnlocked in
+    // src/npi.js). A sandbox submit is the demo/evaluation path (no
+    // real claim, no real money) and stays open, so a test-pass
+    // clinic can evaluate the Stedi integration; the built-in
+    // simulation submit stays open too. The Test Pass gate already
+    // ran (requireActiveSubscription on this router), so an expired
+    // pass never reaches this line — its 402 stands.
+    if (environment === 'production' && !req.clinic.live_stedi_unlocked) {
+      throw new ApiError(402, LIVE_STEDI_LOCKED_MESSAGE);
+    }
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map((v) => Number(v)).filter(Number.isInteger) : [];
     if (ids.length === 0) throw new ApiError(400, 'Choose at least one claim to submit via Stedi.');
     const payerId = String(req.body.payerId || '').trim();
@@ -249,10 +264,28 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     // 105-char ISA is exactly the kind of thing a strict parser
     // rejects as MALFORMED_X12.
     const x12ForStedi = x12.replace(/\r?\n/g, '');
+    // Pass 19 — wallet overage gate (zero-loss): BEFORE Stedi is called,
+    // charge the overage for this batch (included claims are free; only
+    // claims beyond the tier's included allowance deduct the tier's
+    // overage rate from the prepaid wallet). BYOK clinics skip the
+    // wallet entirely (their own Stedi key — Stedi bills them directly).
+    // If the wallet cannot cover the overage, this throws 402 and
+    // Stedi is NEVER called (no Stedi credit is burned). The Test Pass
+    // gate already ran (requireActiveSubscription on this router), so
+    // an expired pass never reaches this line — its 402 stands.
+    let overage = null;
+    overage = await chargeOverageForSubmit(query, req.clinic.id, claimRows.length, ids);
     let result;
     try {
       result = await submitRawX12({ apiKey: creds.apiKey, x12: x12ForStedi, idempotencyKey });
     } catch (err) {
+      // A Stedi HTTP error — the submission never happened, so the
+      // overage is refunded in full (a failed claim never costs the
+      // clinic). The refund must never mask the Stedi error, so it is
+      // guarded like the audit below.
+      if (overage && !overage.skipped) {
+        try { await refundOverage(query, req.clinic.id, { claimCount: claimRows.length, amountCents: overage.deductedCents, claimIds: ids }); } catch { /* refund failure must not mask the Stedi error */ }
+      }
       // A Stedi HTTP error (e.g. a 400 X12 validation refusal) throws
       // here — audit it the same as a success-path rejection, or the
       // Audit Log shows nothing at all for a failed submit and the
@@ -269,6 +302,12 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     if ((result.editStatus && String(result.editStatus).toUpperCase() === 'REJECTED')
       || (result.status && ['ERROR', 'REJECTED'].includes(String(result.status).toUpperCase()))
       || (result.errors.length > 0 && !result.submissionId)) {
+      // Stedi's edit check rejected the file — the claims were NOT
+      // submitted, so the overage is refunded in full (a rejected
+      // claim never costs the clinic money or allowance).
+      if (overage && !overage.skipped) {
+        try { await refundOverage(query, req.clinic.id, { claimCount: claimRows.length, amountCents: overage.deductedCents, claimIds: ids }); } catch { /* refund failure must not mask the rejection */ }
+      }
       await audit(query, {
         actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claimRows[0].id,
         action: 'stedi-submit-rejected', detail: { claim_ids: ids, payer_id: payerId, environment, errors: result.errors, edit_status: result.editStatus },

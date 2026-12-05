@@ -38,6 +38,7 @@ const { query } = require('../db');
 const { isoDate, toMoney } = require('../util');
 const { audit } = require('../audit');
 const { verifyWebhookSignature, mapPaddleStatus, PRICE_MONTHLY } = require('../paddle');
+const { maybeCreditReferral } = require('../referrals');
 const { sendPaymentConfirmation } = require('../payment-emails');
 
 const router = express.Router();
@@ -204,9 +205,24 @@ router.post('/', async (req, res) => {
      WHERE id = $7`,
     [next, trialEndsAt, data.id || null, data.customer_id || null, nextBilledAt, cancelAtPeriodEnd, clinic.id]
   );
+  // Pass 21 — a clinic that arrived with a referral link earns its
+  // referrer $50 the moment its subscription becomes paid. Only a
+  // flip TO active counts (a renewal is already active), and
+  // maybeCreditReferral only processes a 'pending' referral, so a
+  // clinic can never credit twice. A referral failure must never
+  // fail the webhook (Paddle would retry forever).
+  let referralCredited = false;
+  if (next === 'active' && clinic.subscription_status !== 'active') {
+    try {
+      const credited = await maybeCreditReferral(query, clinic.id);
+      referralCredited = !!credited;
+    } catch (err) {
+      console.error(`[webhook] referral credit failed for clinic ${clinic.id}: ${err.message}`);
+    }
+  }
   await audit(query, {
     actor: null, clinicId, entity: 'subscription', entityId: clinic.id,
-    action: 'webhook', detail: { event_type: type, paddle_status: data.status, from: clinic.subscription_status, to: next, paddle_subscription_id: data.id || null, cancel_at_period_end: cancelAtPeriodEnd },
+    action: 'webhook', detail: { event_type: type, paddle_status: data.status, from: clinic.subscription_status, to: next, paddle_subscription_id: data.id || null, cancel_at_period_end: cancelAtPeriodEnd, referralCredited },
   });
   return res.json({ ok: true, handled: true, status: next });
 });

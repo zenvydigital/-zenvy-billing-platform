@@ -104,6 +104,10 @@ function requireClinicOwner(req, res, next) {
 /**
  * Load :clinicId and check the caller may touch it. Zenvy owners
  * (clinic_id NULL) may access any clinic; clinic users only their own.
+ * Pass 21 — an agency user (role 'agency', clinic_id NULL) may access
+ * ONLY the clinics of the agencies they own (clinics.agency_id in an
+ * agency whose owner_user_id is them). Anything else is a 403 — the
+ * multi-tenant rule holds for agencies too.
  */
 async function loadClinic(req, res, next) {
   // Pass 13.4 — idempotent per request (see requireAuth above): an
@@ -117,6 +121,15 @@ async function loadClinic(req, res, next) {
     const clinic = rows[0];
     if (req.user.clinic_id !== null && req.user.clinic_id !== clinic.id) {
       throw new ApiError(403, 'You can only access your own clinic’s data.');
+    }
+    if (req.user.role === 'agency' && req.user.clinic_id === null) {
+      const agency = (await query(
+        `SELECT 1 FROM agencies WHERE id = $1 AND owner_user_id = $2`,
+        [clinic.agency_id, req.user.id]
+      )).rows[0];
+      if (!agency) {
+        throw new ApiError(403, 'That clinic is not in your agency — you can only access your own agency’s clinics.');
+      }
     }
     req.clinic = clinic;
     next();
@@ -170,6 +183,15 @@ function subscriptionActive(clinic) {
 
 function requireActiveSubscription(req, res, next) {
   if (req.user && req.user.clinic_id === null) return next();
+  // Pass 22 — a FROZEN clinic (Super Admin Freeze/Ban) keeps READ
+  // access (the clinic can see its own data) but every write is
+  // refused. The check runs FIRST: a frozen PAID clinic must be
+  // blocked too, and subscription_status 'active' alone would
+  // otherwise sail straight through subscriptionActive below.
+  if (req.clinic && req.clinic.is_frozen) {
+    if (req.method === 'GET') return next();
+    return next(new ApiError(402, 'This clinic is frozen — contact Zenvy to restore access.'));
+  }
   if (subscriptionActive(req.clinic)) return next();
   // Pass 18 auto-lock: an expired Test Pass keeps READ access (the
   // clinic can see its own data) but blocks every write with the
