@@ -159,11 +159,13 @@ app.use('/api/clinics/:clinicId/vendor-credentials', require('./routes/vendor-cr
 app.use('/api/clinics/:clinicId/connections', require('./routes/clinic-connections'));
 app.use('/api/clinics/:clinicId/stedi', require('./routes/stedi')); // Pass 17: Stedi live clearinghouse
 app.use('/api/admin', require('./routes/test-pass')); // Pass 18: Test Pass Super Admin (platform owner only)
+app.use('/api/admin', require('./routes/signup-sessions')); // Pass 22: Signup & Risk Queue + Abandonment Recovery (platform owner only)
 app.use('/api/clinics/:clinicId', require('./routes/wallet').router); // Pass 19: Prepaid Claim Wallet + 3-tier pricing
 app.use('/api/admin', require('./routes/wallet').adminRouter); // Pass 19: wallet oversight (platform owner only)
 app.use('/api/reference', require('./routes/reference')); // Pass 20: CPT reference (read-only)
 app.use('/api/clinics/:clinicId', require('./routes/appeal-pdf')); // Pass 20: One-Click AI Appeal PDF
 app.use('/api/clinics/:clinicId', require('./routes/baa')); // Pass 21: HIPAA BAA digital signing
+app.use('/api/clinics/:clinicId', require('./routes/go-live')); // Pass 22: Go-Live checklist (BAA + plan/card + wallet top-up)
 app.use('/api/clinics/:clinicId', require('./routes/referrals')); // Pass 21: Referral system ("Refer & Earn $50")
 app.use('/api/agencies', require('./routes/agencies').router); // Pass 21: Agency / multi-clinic mode
 app.use('/api/admin', require('./routes/admin')); // Pass 21: Super Admin audit log (all clinics)

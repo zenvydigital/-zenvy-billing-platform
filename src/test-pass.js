@@ -102,6 +102,8 @@ function isTestPassExpired(clinic, nowMs) {
 /**
  * Grant (or re-grant / extend) a Test Pass for a clinic.
  * started_at = now, expires_at = now + duration. Returns the clinic row.
+ * Pass 22 — re-granting a pass also clears a freeze (is_frozen): the
+ * owner's unfreeze path is re-granting a pass or activating paid.
  */
 async function grantTestPass(q, clinicId, durationHours, grantedBy) {
   if (!isValidDuration(durationHours)) {
@@ -112,7 +114,7 @@ async function grantTestPass(q, clinicId, durationHours, grantedBy) {
   const { rows } = await q(
     `UPDATE clinics SET access_status = 'test_pass', test_pass_started_at = $2,
        test_pass_expires_at = $3, test_pass_duration_hours = $4,
-       test_pass_granted_by = $5, updated_at = now()
+       test_pass_granted_by = $5, is_frozen = FALSE, updated_at = now()
      WHERE id = $1 RETURNING *`,
     [clinicId, now.toISOString(), expires.toISOString(), durationHours, grantedBy || null]
   );
@@ -125,12 +127,13 @@ async function grantTestPass(q, clinicId, durationHours, grantedBy) {
  * that paid another way — the Paddle webhook is the normal path).
  * Clears the Test Pass expiry and marks the subscription active, so
  * every existing gate treats the clinic as paid.
+ * Pass 22 — activating paid also clears a freeze (is_frozen).
  */
 async function activatePaid(q, clinicId) {
   const { rows } = await q(
     `UPDATE clinics SET access_status = 'paid', subscription_status = 'active',
        test_pass_started_at = NULL, test_pass_expires_at = NULL,
-       test_pass_duration_hours = NULL, updated_at = now()
+       test_pass_duration_hours = NULL, is_frozen = FALSE, updated_at = now()
      WHERE id = $1 RETURNING *`,
     [clinicId]
   );
