@@ -1734,6 +1734,43 @@ function auditDetailText(a) {
 }
 
 async function renderAudit() {
+  // Pass 21 — the Super Admin sees ALL clinics' entries (GET
+  // /api/admin/audit-log) with a filter bar (text, action, clinic,
+  // date range). A clinic user keeps the old view: their own clinic
+  // only, newest first, no filters.
+  if (isZenvyOwner()) {
+    const f = state.auditFilters || {};
+    const params = new URLSearchParams();
+    if (f.q) params.set('q', f.q);
+    if (f.action) params.set('action', f.action);
+    if (f.clinicId) params.set('clinicId', f.clinicId);
+    if (f.from) params.set('from', f.from);
+    if (f.to) params.set('to', f.to);
+    params.set('limit', '200');
+    const { audit: rows, total } = await get(`/api/admin/audit-log?${params.toString()}`);
+    return `
+  <div class="card">
+    <h2>Audit log <span class="pill">append-only — entries are never edited or deleted</span></h2>
+    <p class="muted">All clinics · ${total} entr${total === 1 ? 'y' : 'ies'} match${total === 1 ? 'es' : ''} · logins (with IP), patient record access, claim submissions, BAA signings, admin actions.</p>
+    <div class="btnrow">
+      <label>Search <input id="auditQ" type="text" placeholder="name, action, or entity" value="${esc(f.q || '')}"></label>
+      <label>Action <input id="auditAction" type="text" placeholder="e.g. login, stedi-submit" value="${esc(f.action || '')}"></label>
+      <label>Clinic ID <input id="auditClinic" type="number" min="1" placeholder="any" value="${esc(f.clinicId || '')}"></label>
+      <label>From <input id="auditFrom" type="date" value="${esc(f.from || '')}"></label>
+      <label>To <input id="auditTo" type="date" value="${esc(f.to || '')}"></label>
+      <button class="btn" type="button" data-action="audit-search">Search</button>
+      <button class="btn ghost" type="button" data-action="audit-clear">Clear</button>
+    </div>
+    <table><thead><tr><th>When</th><th>Who</th><th>Role</th><th>Clinic</th><th>IP</th><th>What</th><th>Detail</th></tr></thead>
+    <tbody>${rows.map((a) => `<tr>
+      <td>${esc((a.created_at || '').slice(0, 19).replace('T', ' '))}</td>
+      <td>${esc(a.actor_name)}</td><td>${esc(a.actor_role)}</td>
+      <td>${a.clinic_id ? '#' + a.clinic_id : '—'}</td><td>${esc(a.ip_address || '—')}</td>
+      <td>${esc(a.action)} ${esc(a.entity)}${a.entity_id ? ' #' + a.entity_id : ''}</td>
+      <td class="muted">${esc(auditDetailText(a))}</td>
+    </tr>`).join('') || '<tr class="empty-row"><td colspan="7">No audit entries match.</td></tr>'}</tbody></table>
+  </div>`;
+  }
   const { audit: rows } = await get(`/api/clinics/${cid()}/audit?limit=200`);
   return `
   <div class="card">
@@ -2042,9 +2079,58 @@ function walletSectionHtml(w) {
   </div>`;
 }
 
+// Pass 21 — HIPAA BAA & Terms signing (rendered inside the Subscribe
+// tab, below the Billing & Wallet section). `b` is the GET /baa view.
+// The BAA text is shown in full before signing; after signing it shows
+// who signed and when, with the signed PDF to download.
+function baaSectionHtml(b) {
+  if (!b) return '';
+  if (b.signed && b.signature) {
+    const s = b.signature;
+    return `
+  <div class="card">
+    <h2>HIPAA BAA &amp; Terms <span class="pill ok">Signed</span></h2>
+    <p><strong>BAA signed on ${esc((s.signed_at || '').slice(0, 10))} by ${esc(s.signed_by_name)}${s.signed_by_title ? ` (${esc(s.signed_by_title)})` : ''}</strong> — terms version ${esc(b.termsVersion || 'v1')}.</p>
+    <p class="muted">Signing the BAA is the third gate of the live-Stedi unlock (NPI verified + paid + wallet topped up + BAA signed). Your signed copy: ${b.pdfUrl ? `<a href="${esc(b.pdfUrl)}" target="_blank" rel="noopener">Download the signed BAA (PDF)</a>` : 'available on request.'}</p>
+  </div>`;
+  }
+  return `
+  <div class="card">
+    <h2>Sign the HIPAA BAA &amp; Terms</h2>
+    <p>Live Stedi billing unlocks only after your NPI is verified, your subscription is paid, your wallet is topped up, <strong>and this agreement is signed</strong>. Read it, then sign with your name.</p>
+    <div style="max-height:220px;overflow:auto;border:1px solid var(--line,#e0e3e7);border-radius:8px;padding:12px;white-space:pre-wrap;font-size:13px">${esc(b.text || '')}</div>
+    <div class="btnrow" style="margin-top:12px">
+      <label>Your name <input id="baaName" type="text" autocomplete="name" placeholder="Full name"></label>
+      <label>Title <input id="baaTitle" type="text" placeholder="Owner / Administrator"></label>
+    </div>
+    <div class="btnrow">
+      <label>Your email <input id="baaEmail" type="email" autocomplete="email" placeholder="you@yourclinic.com"></label>
+      <label>Type your name as your signature <input id="baaSignature" type="text" placeholder="Type your full name"></label>
+    </div>
+    <div class="btnrow"><button class="btn" type="button" data-action="baa-sign">Sign HIPAA BAA &amp; Terms</button></div>
+    <p class="muted">Your signature, the date and time, and your IP address are recorded as the signed agreement. The clinic is solely legally responsible for the accuracy of its medical claims; consumed claim credits are non-refundable.</p>
+  </div>`;
+}
+
+// Pass 21 — "Refer & Earn $50" (rendered inside the Subscribe tab,
+// below the BAA section). `r` is the GET /referral view.
+function referralCardHtml(r) {
+  if (!r) return '';
+  return `
+  <div class="card">
+    <h2>Refer &amp; Earn $50</h2>
+    <p>Share your link with another US ABA clinic. When they subscribe and pay, <strong>$50 is credited to your Prepaid Claim Wallet</strong>.</p>
+    <div class="btnrow">
+      <input id="referralLink" type="text" readonly value="${esc(r.link)}" style="flex:1;min-width:220px">
+      <button class="btn" type="button" data-action="copy-referral-link">Copy link</button>
+    </div>
+    <p class="muted">Earned so far: <strong>${money((r.earnedCents || 0) / 100)}</strong> (${r.creditedCount || 0} clinic(s) subscribed${(r.pendingCount || 0) > 0 ? ` · ${r.pendingCount} signed up, not paid yet` : ''}).</p>
+  </div>`;
+}
+
 async function renderSubscribe() {
   const c = clinic();
-  const [{ subscription: s }, cfg, walletRes] = await Promise.all([
+  const [{ subscription: s }, cfg, walletRes, baaRes, refRes] = await Promise.all([
     get(`/api/clinics/${cid()}/subscription`),
     get('/api/config'),
     // Pass 19 — the wallet is fetched alongside the subscription so
@@ -2053,8 +2139,15 @@ async function renderSubscribe() {
     // deployment): the tab still renders, with a short note instead
     // of the wallet section.
     get(`/api/clinics/${cid()}/wallet`).catch(() => null),
+    // Pass 21 — the BAA status + the referral link render below the
+    // wallet section. Both are allowed to fail (migration 032 not
+    // run yet): the tab still renders without them.
+    get(`/api/clinics/${cid()}/baa`).catch(() => null),
+    get(`/api/clinics/${cid()}/referral`).catch(() => null),
   ]);
   const wallet = walletRes && walletRes.wallet;
+  const baa = baaRes && baaRes.ok ? baaRes : null;
+  const referral = refRes && refRes.ok && refRes.referral ? refRes.referral : null;
   // Status pill: plain English, never a raw internal status. An expired
   // legacy trial reads as "Trial ended", not "trial" (Pass 16).
   const pill = { none: ['', 'Not subscribed'], trial: s.trialExpired ? ['bad', 'Trial ended'] : ['warn', 'Trial'], active: ['ok', 'Active'], paused: ['warn', 'Paused'], cancelled: ['bad', 'Cancelled'] }[s.status] || ['', s.status];
@@ -2142,7 +2235,9 @@ async function renderSubscribe() {
   <div class="card">
     <h2>Billing &amp; Wallet</h2>
     <p class="muted">The Prepaid Claim Wallet (overage claims, top-ups, plan tiers) is being set up — it appears here once the wallet tables are ready.</p>
-  </div>`}`;
+  </div>`}
+  ${baaSectionHtml(baa)}
+  ${referralCardHtml(referral)}`;
 }
 
 // ------------------------------------------------------------ automation
@@ -2264,13 +2359,16 @@ async function renderTestPasses() {
 
   <div class="card">
     <h3>Pending requests</h3>
-    ${pending.length === 0 ? '<p class="muted">No pending requests.</p>' : `<table><thead><tr><th>Clinic</th><th>Doctor / admin</th><th>Email</th><th>Phone</th><th>Asked for</th><th>Requested</th><th>Actions</th></tr></thead><tbody>${pending.map((r) => `<tr>
-      <td><strong>${esc(r.clinic_name)}</strong></td><td>${esc(r.doctor_name)}</td><td>${esc(r.email)}</td><td>${esc(r.phone)}</td>
+    ${pending.length === 0 ? '<p class="muted">No pending requests.</p>' : `<table><thead><tr><th>Clinic</th><th>Doctor / admin</th><th>Email</th><th>Phone</th><th>NPI</th><th>NPI check</th><th>Asked for</th><th>Requested</th><th>Actions</th></tr></thead><tbody>${pending.map((r) => `<tr>
+      <td><strong>${esc(r.clinic_name)}</strong></td><td>${esc(r.doctor_name)}</td><td>${esc(r.email)}${r.business_email && r.business_email !== r.email ? `<br><span class="muted">business: ${esc(r.business_email)}</span>` : ''}</td><td>${esc(r.phone)}</td>
+      <td>${esc(r.npi || '—')}</td>
+      <td>${r.npi_verification_status === 'verified' ? '<span class="pill ok">NPI verified</span>' : r.npi_verification_status === 'manual_review' ? '<span class="pill warn">Free email — manual review</span>' : r.npi_verification_status === 'failed' ? '<span class="pill bad">NPI failed</span>' : '<span class="pill">Pending</span>'}</td>
       <td>${r.preferred_duration_hours === 24 ? '1 day (24h)' : '3 days (72h)'}</td><td>${fmtDate(r.created_at)}</td>
       <td><div class="btnrow">
         <button class="btn small" type="button" data-action="tp-approve" data-id="${r.id}" data-duration="24">Approve 24h</button>
         <button class="btn small" type="button" data-action="tp-approve" data-id="${r.id}" data-duration="72">Approve 72h</button>
         <button class="btn ghost small" type="button" data-action="tp-reject" data-id="${r.id}">Reject</button>
+        ${(r.npi_verification_status === 'manual_review' || r.npi_verification_status === 'failed') ? `<button class="btn ghost small" type="button" data-action="tp-verify-npi" data-id="${r.id}">Mark NPI verified</button>` : ''}
       </div></td></tr>`).join('')}</tbody></table>`}
     ${decided.length > 0 ? `<h3>Decided requests</h3><table><thead><tr><th>Clinic</th><th>Doctor / admin</th><th>Email</th><th>Status</th><th>Decided</th></tr></thead><tbody>${decided.map((r) => `<tr>
       <td><strong>${esc(r.clinic_name)}</strong></td><td>${esc(r.doctor_name)}</td><td>${esc(r.email)}</td>
@@ -2295,7 +2393,7 @@ async function renderTestPasses() {
       <td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${fmtDate(c.test_pass_expires_at)}</td>
       <td><div class="btnrow"><button class="btn small" type="button" data-action="tp-activate-paid" data-id="${c.id}">Activate paid</button></div></td></tr>`).join('')}</tbody></table>`}
     <h3>Paid clinics</h3>
-    ${over.paid.length === 0 ? '<p class="muted">No paid clinics yet.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th></tr></thead><tbody>${over.paid.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td></tr>`).join('')}</tbody></table>`}
+    ${over.paid.length === 0 ? '<p class="muted">No paid clinics yet.</p>' : `<table><thead><tr><th>Clinic</th><th>Contact email</th><th>Live Stedi</th><th>Actions</th></tr></thead><tbody>${over.paid.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${esc(c.contact_email)}</td><td>${c.live_stedi_unlocked ? '<span class="pill ok">Unlocked</span>' : '<span class="pill warn">Locked</span>'}</td><td><div class="btnrow">${c.live_stedi_unlocked ? '' : `<button class="btn small" type="button" data-action="tp-unlock-live" data-id="${c.id}">Unlock live Stedi</button>`}</div></td></tr>`).join('')}</tbody></table>`}
   </div>`;
 }
 
@@ -3736,7 +3834,49 @@ document.addEventListener('click', async (e) => {
       toast(`Test pass extended for ${r.clinic.name} — ${btn.dataset.duration} hours from now.`);
     } else if (action === 'tp-activate-paid') {
       const r = await post(`/api/admin/clinics/${id}/activate-paid`, {});
-      toast(`${r.clinic.name} is now on the paid $500/month plan.`);
+      toast(`${r.clinic.name} is now on the paid $500/month plan.${r.referralCredited ? ' A $50 referral credit was paid to the referrer.' : ''}`);
+    } else if (action === 'tp-verify-npi') {
+      // Pass 21 — the Super Admin's manual NPI decision (the registry
+      // lookup failed, or the clinic was verified by hand).
+      const r = await post(`/api/admin/test-pass-requests/${id}/verify-npi`, { status: 'verified' });
+      toast(`NPI marked verified for ${r.request.clinic_name}.`);
+    } else if (action === 'tp-unlock-live') {
+      // Pass 21 — re-check the three live-Stedi gates and unlock when
+      // all three pass; otherwise the server names the missing gates.
+      const r = await post(`/api/admin/clinics/${id}/unlock-live-stedi`, {});
+      toast(r.note || `Live Stedi unlocked for ${r.clinic.name}.`);
+    } else if (action === 'baa-sign') {
+      // Pass 21 — the 1-click BAA e-signature (name + title + email
+      // + typed signature). The server records the timestamp + IP.
+      const name = ($('#baaName') || {}).value || '';
+      const title = ($('#baaTitle') || {}).value || '';
+      const email = ($('#baaEmail') || {}).value || '';
+      const signature = ($('#baaSignature') || {}).value || '';
+      const r = await post(`/api/clinics/${cid()}/baa-sign`, { signedByName: name, signedByTitle: title, signedByEmail: email, signature });
+      toast(r.note || 'BAA & Terms signed.');
+    } else if (action === 'copy-referral-link') {
+      // Pass 21 — copy the clinic's referral link to the clipboard.
+      const el = $('#referralLink');
+      if (el) {
+        el.select();
+        try { await navigator.clipboard.writeText(el.value); toast('Referral link copied.'); }
+        catch { document.execCommand('copy'); toast('Referral link copied.'); }
+      }
+    } else if (action === 'audit-search') {
+      // Pass 21 — the Super Admin audit-log filter (text / action /
+      // clinic / date range). Re-renders the Audit Log tab with the
+      // filters applied (state.auditFilters survives the re-render).
+      state.auditFilters = {
+        q: ($('#auditQ') || {}).value || '',
+        action: ($('#auditAction') || {}).value || '',
+        clinicId: ($('#auditClinic') || {}).value || '',
+        from: ($('#auditFrom') || {}).value || '',
+        to: ($('#auditTo') || {}).value || '',
+      };
+      await renderTab();
+    } else if (action === 'audit-clear') {
+      state.auditFilters = null;
+      await renderTab();
     } else if (action === 'send-digest') {
       const r = await post(`/api/clinics/${cid()}/alerts/send-digest`, {});
       toast(r.sent ? `Digest sent (${r.items} item(s)).` : r.note, !!(r.digest && r.digest.status === 'failed'));

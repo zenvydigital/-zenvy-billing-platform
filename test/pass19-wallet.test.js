@@ -373,12 +373,12 @@ async function main() {
     && r.json.counts.total === 1 && r.json.counts.lowBalance === 1);
   // A clinic user (signed up against the same clinic by email) is 403 on admin.
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Sunrise ABA Therapy', name: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', password: 'password123' },
+    { clinicName: 'Sunrise ABA Therapy', name: 'Dr. Ana Ray', email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' },
     null);
   check('setup: clinic user signed up against the same clinic (no duplicate clinic)',
     r.status === 201 && r.json.clinic.id === clinicId);
   await q("UPDATE users SET email_verified = TRUE WHERE email = 'ana@sunriseaba.com'");
-  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' });
   check('setup: clinic user can sign in', r.status === 200 && !!r.setCookie);
   const clinicCookie = r.setCookie;
   r = await req('GET', '/api/admin/wallets', undefined, clinicCookie);
@@ -387,7 +387,7 @@ async function main() {
   check('GET /api/admin/wallets with no session: 401', r.status === 401);
   // A viewer can READ the wallet but cannot WRITE it.
   await q("UPDATE users SET role = 'viewer' WHERE email = 'ana@sunriseaba.com'");
-  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' });
   const viewerCookie = r.setCookie;
   r = await req('GET', `/api/clinics/${clinicId}/wallet`, undefined, viewerCookie);
   check('GET /wallet as a viewer: 200 (reads are allowed)', r.status === 200);
@@ -528,7 +528,7 @@ async function main() {
   // pass must lock THEM out. A fresh sign-in (the role was flipped to
   // 'viewer' and back to 'clinic' earlier in this file).
   await q("UPDATE clinics SET subscription_status = 'none', access_status = 'expired', test_pass_expires_at = '2020-01-01T00:00:00Z' WHERE id = $1", [clinicId]);
-  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'ana@sunriseaba.com', password: 'Zenvy!2026-Secure' });
   const clinicCookie2 = r.setCookie;
   const callsBeforeExpired = callsTo('/raw-x12-submission').length;
   const claim7 = await mkReadyClaim();

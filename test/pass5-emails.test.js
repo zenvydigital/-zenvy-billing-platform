@@ -102,7 +102,7 @@ async function main() {
   // --- Phase A: no Resend key — signup still 201 ----------------------
   check('RESEND_API_KEY is unset for the no-key phase', !process.env.RESEND_API_KEY);
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'No Key Clinic', name: 'Ana NoKey', email: 'nokey@example.com', password: 'password123' },
+    { clinicName: 'No Key Clinic', name: 'Ana NoKey', email: 'nokey@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(1));
   check('signup returns 201 with no Resend key', r.status === 201 && r.json.clinic.subscription_status === 'none');
   check('no-key signup needs verification and does NOT sign in', r.status === 201 && r.json.needsVerification === true && !r.setCookie);
@@ -114,7 +114,7 @@ async function main() {
   // verified directly in the DB and signs in — the verify endpoint
   // itself is covered in Phase B and in pass8-auth.
   await memPool.query("UPDATE users SET email_verified = TRUE WHERE email = 'nokey@example.com'");
-  r = await req('POST', '/api/auth/login', { email: 'nokey@example.com', password: 'password123' });
+  r = await req('POST', '/api/auth/login', { email: 'nokey@example.com', password: 'Zenvy!2026-Secure' });
   check('new user signs in once verified', r.status === 200 && !!r.setCookie);
   const trialCookie = r.setCookie;
   // Pass 11 gate: activate before the dashboard/patient checks.
@@ -156,7 +156,7 @@ async function main() {
 
   // --- duplicate email + rate limit unchanged ---------------------------
   r = await req('POST', '/api/public/start-signup',
-    { clinicName: 'Other Clinic', name: 'Second Try', email: 'nokey@example.com', password: 'password123' },
+    { clinicName: 'Other Clinic', name: 'Second Try', email: 'nokey@example.com', password: 'Zenvy!2026-Secure' },
     null, ip(2));
   check('duplicate email rejected with a clear message', r.status === 400 && /already exists/.test(r.json.error || ''));
   for (let i = 0; i < 5; i += 1) {
@@ -179,7 +179,7 @@ async function main() {
   };
   try {
     r = await req('POST', '/api/public/start-signup',
-      { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed@example.com', password: 'password123' },
+      { clinicName: 'Mailed Clinic', name: 'Mia Mailed', email: 'mailed@example.com', password: 'Zenvy!2026-Secure' },
       null, ip(3));
     check('signup with Resend key returns 201', r.status === 201 && r.json.clinic.subscription_status === 'none');
     check('signup reports the code email as sent', r.status === 201 && r.json.codeEmailSent === true);
@@ -218,7 +218,7 @@ async function main() {
       return realFetch(url, opts);
     };
     r = await req('POST', '/api/public/start-signup',
-      { clinicName: 'Rejected Clinic', name: 'Rex Rejected', email: 'rejected@example.com', password: 'password123' },
+      { clinicName: 'Rejected Clinic', name: 'Rex Rejected', email: 'rejected@example.com', password: 'Zenvy!2026-Secure' },
       null, ip(4));
     check('signup still returns 201 when Resend rejects', r.status === 201 && r.json.clinic.subscription_status === 'none');
     check('rejected code send reported as not sent (honest)', r.status === 201 && r.json.codeEmailSent === false);

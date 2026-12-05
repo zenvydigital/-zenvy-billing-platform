@@ -30,7 +30,18 @@ router.get('/', async (req, res, next) => {
   try {
     let rows;
     if (req.user.clinic_id === null) {
-      rows = (await query('SELECT * FROM clinics ORDER BY name')).rows;
+      // Pass 21 — an agency user (role 'agency') sees ONLY their own
+      // agency's clinics (the clinic-switcher list). The platform
+      // owner (role 'owner', clinic_id NULL) still sees everything.
+      if (req.user.role === 'agency') {
+        rows = (await query(
+          `SELECT c.* FROM clinics c JOIN agencies a ON a.id = c.agency_id
+            WHERE a.owner_user_id = $1 ORDER BY c.name`,
+          [req.user.id]
+        )).rows;
+      } else {
+        rows = (await query('SELECT * FROM clinics ORDER BY name')).rows;
+      }
     } else {
       rows = (await query('SELECT * FROM clinics WHERE id = $1', [req.user.clinic_id])).rows;
     }
