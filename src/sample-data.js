@@ -59,14 +59,21 @@ async function loadClinicSampleData(q, clinicId) {
     [clinicId, tk.id, daysFromNow(-30), daysFromNow(60)]
   )).rows[0];
 
+  // Pass 20: a completed session carries a signed note, a therapist and
+  // a supervising BCBA — the "No Signed Note = No Bill" lock means a
+  // sample session without one would block its claim at scrub time.
   const s1 = (await q(
-    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status)
-     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed') RETURNING *`,
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed',
+       '09:00', '10:00', 'Sara', 'RBT', 'Dr. Ana', 'Direct 1:1 session, protocol followed, parent present.', 'Sara', now()) RETURNING *`,
     [clinicId, lm.id, auth1.id, daysFromNow(-3)]
   )).rows[0];
   const s2 = (await q(
-    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status)
-     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed') RETURNING *`,
+    `INSERT INTO sessions (clinic_id, patient_id, authorization_id, session_date, cpt_code, units, duration_min, status,
+       start_time, end_time, therapist, provider_role, supervised_by, note_text, note_signed_by, note_signed_at)
+     VALUES ($1, $2, $3, $4, '97153', 4, 60, 'completed',
+       '09:00', '10:00', 'Omar', 'RBT', 'Dr. Ana', 'Direct 1:1 session, protocol followed.', 'Omar', now()) RETURNING *`,
     [clinicId, tk.id, auth2.id, daysFromNow(-4)]
   )).rows[0];
 

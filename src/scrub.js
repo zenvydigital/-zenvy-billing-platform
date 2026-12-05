@@ -16,6 +16,17 @@
  *      rules (modifier-required, units-max, auth-required, cpt-allowed,
  *      note). No payer rule is ever invented by Zenvy; a clinic with no
  *      rules configured gets no extra checks here.
+ *   7. "No Signed Note = No Bill" (Pass 20) — every session behind
+ *      this claim must have a signed note. A claim with no sessions
+ *      at all has no note to check (direct claims); the lock covers
+ *      session-backed claims, which is the standard flow.
+ *   8. Session overlap (Pass 20) — two sessions behind one claim for
+ *      the same therapist at overlapping times is a billing error.
+ *   9. CPT role + BCBA supervision (Pass 20) — the rendering role
+ *      recorded on the session must be allowed to bill the CPT, and
+ *      a non-BCBA rendering a supervision-required code (97153/97154)
+ *      needs the supervising BCBA recorded. Sessions with no role
+ *      recorded are skipped (the scrub never invents a role).
  *
  * A claim CANNOT be marked submitted until scrub passes (enforced in the
  * submit route, not just the UI). Scrub results are stored on the claim
@@ -24,6 +35,23 @@
 
 const { isValidCpt, isoDate, daysUntil } = require('./util');
 const { runPayerRules } = require('./payer-rules');
+const { getCpt, validateCptForRole, validateSupervision } = require('./cpt');
+const { timesOverlap, timeToMinutes } = require('./session-overlap');
+
+/**
+ * The sessions behind a claim: the claim's own session_id plus any
+ * session already linked to the claim (claim_id). A prospective
+ * claim (id 0, from the Timesheet Converter) has none.
+ */
+async function loadLinkedSessions(q, clinicId, claim) {
+  if (!claim || !claim.id) return [];
+  const sessionId = Number(claim.session_id) || -1;
+  const { rows } = await q(
+    `SELECT * FROM sessions WHERE clinic_id = $1 AND (id = $2 OR claim_id = $3)`,
+    [clinicId, sessionId, claim.id]
+  );
+  return rows;
+}
 
 async function runScrub(q, clinicId, claim) {
   const errors = [];
@@ -173,7 +201,55 @@ async function runScrub(q, clinicId, claim) {
   errors.push(...payerResult.errors);
   warnings.push(...payerResult.warnings);
 
+  // 7. "No Signed Note = No Bill" + 8. overlap + 9. role/supervision.
+  // These need the sessions behind the claim; a prospective claim
+  // (Timesheet Converter, id 0) has none, so all three are skipped
+  // there — the converter runs its own role check instead.
+  const linkedSessions = await loadLinkedSessions(q, clinicId, claim);
+  for (const s of linkedSessions) {
+    // 7. Signed-note lock.
+    if (!s.note_signed_at) {
+      errors.push({
+        code: 'signed-note',
+        severity: 'error',
+        message: `No Signed Note = No Bill — session on ${isoDate(s.session_date)} has no signed note. Sign the note before submitting.`,
+      });
+    }
+    // 9. CPT role + BCBA supervision (only when the session records
+    // who rendered it — without a role nothing can be checked).
+    if (s.provider_role) {
+      const roleCheck = validateCptForRole(claim.cpt_code, s.provider_role);
+      if (!roleCheck.allowed) {
+        errors.push({ code: 'cpt-role', severity: 'error', message: roleCheck.message });
+      }
+      const cpt = getCpt(claim.cpt_code);
+      if (cpt && cpt.requires_supervision && s.provider_role !== 'BCBA' && !String(s.supervised_by || '').trim()) {
+        const sup = validateSupervision(claim.cpt_code, null);
+        errors.push({ code: 'cpt-supervision', severity: 'error', message: sup.message });
+      }
+    }
+  }
+  // 8. Overlapping sessions behind one claim (same therapist, same
+  // date, overlapping times) — one therapist cannot bill the same
+  // time twice.
+  const timed = linkedSessions.filter((s) => s.therapist && s.start_time && s.end_time);
+  for (let i = 0; i < timed.length; i += 1) {
+    for (let j = i + 1; j < timed.length; j += 1) {
+      const a = timed[i];
+      const b = timed[j];
+      if (String(a.therapist).trim() !== String(b.therapist).trim()) continue;
+      if (isoDate(a.session_date) !== isoDate(b.session_date)) continue;
+      if (timesOverlap(timeToMinutes(a.start_time), timeToMinutes(a.end_time), timeToMinutes(b.start_time), timeToMinutes(b.end_time))) {
+        errors.push({
+          code: 'session-overlap',
+          severity: 'error',
+          message: `Sessions for ${String(a.therapist).trim()} on ${isoDate(a.session_date)} overlap (${String(a.start_time).slice(0, 5)}–${String(a.end_time).slice(0, 5)} and ${String(b.start_time).slice(0, 5)}–${String(b.end_time).slice(0, 5)}) — one therapist cannot bill the same time twice.`,
+        });
+      }
+    }
+  }
+
   return { passed: errors.length === 0, errors: [...errors, ...warnings] };
 }
 
-module.exports = { runScrub };
+module.exports = { runScrub, loadLinkedSessions };

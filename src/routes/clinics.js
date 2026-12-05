@@ -13,6 +13,7 @@ const { query } = require('../db');
 const { ApiError, cleanRow, applyMerge, toMoney, isoDate, daysUntil, OPEN_AR_SQL } = require('../util');
 const { requireAuth, requireWrite, requirePlatformOwner, requireClinicOwner, loadClinic, requireActiveSubscription } = require('../middleware');
 const { audit } = require('../audit');
+const { authUsageAlerts } = require('../auth-units');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -289,6 +290,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
           [cid, date14]
         ),
       ]);
+      // Pass 20: 80%/90% authorization-unit usage (computed live
+      // from the sessions + claims linked to each auth).
+      const authUsage = await authUsageAlerts(query, cid);
       return {
         authExpiries: auths.rows.map((a) => cleanRow({
           ...a,
@@ -298,8 +302,9 @@ router.get('/:clinicId/dashboard', loadClinic, requireActiveSubscription, async 
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       };
-    }, { authExpiries: [], appealDeadlines: [] }),
+    }, { authExpiries: [], appealDeadlines: [], authUsage: [] }),
     safe(async () => {
       // Same bands as GET /credentials/expiring (credentialing.js):
       // status is computed from expiry_date, never stored.
@@ -515,6 +520,8 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
        ORDER BY d.appeal_deadline ASC`,
       [cid, new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)]
     );
+    // Pass 20: 80%/90% authorization-unit usage (computed live).
+    const authUsage = await authUsageAlerts(query, cid);
     res.json({
       ok: true,
       alerts: {
@@ -526,6 +533,7 @@ router.get('/:clinicId/alerts', loadClinic, async (req, res, next) => {
         appealDeadlines: denials.rows.map((d) => cleanRow({
           ...d, days_left: daysUntil(d.appeal_deadline),
         }, [], ['appeal_deadline', 'date_of_service'])),
+        authUsage,
       },
     });
   } catch (err) {
