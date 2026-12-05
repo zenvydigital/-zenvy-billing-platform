@@ -253,6 +253,17 @@ router.post('/submit', requireWrite, async (req, res, next) => {
     try {
       result = await submitRawX12({ apiKey: creds.apiKey, x12: x12ForStedi, idempotencyKey });
     } catch (err) {
+      // A Stedi HTTP error (e.g. a 400 X12 validation refusal) throws
+      // here — audit it the same as a success-path rejection, or the
+      // Audit Log shows nothing at all for a failed submit and the
+      // biller cannot tell whether the click even reached Stedi. The
+      // audit must never mask the real error, so it is guarded.
+      try {
+        await audit(query, {
+          actor: req.user, clinicId: req.clinic.id, entity: 'claim', entityId: claimRows[0].id,
+          action: 'stedi-submit-rejected', detail: { claim_ids: ids, payer_id: payerId, environment, errors: [err.message || String(err)] },
+        });
+      } catch { /* audit failure must not mask the Stedi error */ }
       throw stediToApiError(err);
     }
     if ((result.editStatus && String(result.editStatus).toUpperCase() === 'REJECTED')

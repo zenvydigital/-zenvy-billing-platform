@@ -468,6 +468,24 @@ async function main() {
     stediFile.indexOf('PRV*BI') < stediFile.indexOf('NM1*85'));
   check('edi837p Loop 2300 has no DTP*472 (service date lives on the 2400 line only)',
     !stediFile.split('CLM*')[1].split('LX*')[0].includes('DTP*472'));
+  // Pass 17 fix (5 Dec, live-proven against Stedi): in Loop 2300 the
+  // REF*G1 prior-authorization segment comes BEFORE the HI diagnosis
+  // segment. The old order (HI first, REF*G1 after) made Stedi's
+  // parser lose Loop 2400 entirely ("Loop 2400 has fewer than the
+  // minimum of 1 items") even though LX/SV1/DTP were all present —
+  // and the submit then failed silently (no toast, no audit entry).
+  // A claim with an authorization must therefore build CLM, REF*G1,
+  // HI, LX in that order.
+  const authFile = build837P({
+    clinic, provider: PROVIDER,
+    claims: [{ ...claims[0], authorization_id: 7, auth_number: 'AUTH-DEMO-1' }],
+    receiver: { name: 'Cigna', id: '62308' },
+    interchange: { receiverId: 'STEDITEST', usage: 'T' },
+  });
+  check('edi837p Loop 2300 puts REF*G1 (prior auth) BEFORE HI (diagnosis) — reversed order makes Stedi lose Loop 2400',
+    authFile.includes('REF*G1*AUTH-DEMO-1')
+    && authFile.indexOf('REF*G1*AUTH-DEMO-1') < authFile.indexOf('HI*ABK:')
+    && authFile.indexOf('HI*ABK:') < authFile.indexOf('LX*1'));
   check('edi837p SBR carries the filing indicator in SBR09 (five stars before CI)',
     stediFile.includes('SBR*P*18**CIGNA*****CI'));
   check('edi837p SV1 diagnosis pointer is 1 (not the place-of-service code)',

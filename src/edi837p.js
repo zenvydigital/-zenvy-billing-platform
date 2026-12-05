@@ -285,15 +285,20 @@ function build837P({ clinic, provider, claims, receiver, interchange }) {
     body.push(`N4*${patCity}*${patState}*${patZip}`);
     body.push(`DMG*D8*${dob}*${gender}`);
     body.push(`NM1*PR*2*${payer}*****PI*${payerId}`);
-    // Loop 2300 — claim. NO DTP here: DTP*472 (service date) is only
-    // valid in Loop 2400 — in Loop 2300 Stedi rejects it ("Element
-    // DTP-01 must equal '050'/'444'/...; value found was '472'"). The
-    // service date is already on the 2400 line below.
+    // Loop 2300 — claim. ORDER matters: in Loop 2300 the REF segment
+    // (prior authorization, G1) comes BEFORE the HI diagnosis segment.
+    // The old code pushed HI first and REF*G1 after it — Stedi's parser
+    // then could not find Loop 2400 at all ("Loop 2400 has fewer than
+    // the minimum of 1 items"), even though LX/SV1/DTP were all present.
+    // NO DTP here: DTP*472 (service date) is only valid in Loop 2400 —
+    // in Loop 2300 Stedi rejects it ("Element DTP-01 must equal
+    // '050'/'444'/...; value found was '472'"). The service date is
+    // already on the 2400 line below.
     body.push(`CLM*${claim.id}*${amount}***${pos}:B:1*Y*A*Y*Y`);
-    body.push(`HI*ABK:${prov.diagnosis}`);
     if (claim.authorization_id && claim.auth_number) {
       body.push(`REF*G1*${x12(claim.auth_number, 30)}`);
     }
+    body.push(`HI*ABK:${prov.diagnosis}`);
     // Loop 2400 — service line. The diagnosis pointer (SV107) points
     // at the HI diagnosis list — this app carries exactly ONE diagnosis
     // (F84.0 etc.), so it is always "1". The old code put ${pos} (the
